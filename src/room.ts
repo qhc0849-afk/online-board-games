@@ -48,12 +48,30 @@ export const RECONNECT_MS = 60_000;
 export const CHAT_LIMIT = 50;
 /** 昵称最大长度 */
 export const NAME_MAX_LEN = 20;
+/** 房间名最大长度 */
+export const ROOM_NAME_MAX_LEN = 24;
+/** 房间密码最大长度（字符） */
+export const PASSWORD_MAX_LEN = 64;
 /** 聊天单条最大字符数 */
 export const CHAT_MAX_LEN = 200;
+/** 服务端心跳间隔（毫秒）：Room DO 每隔这么久给全部连接发一次 { t:'ping' } */
+export const HEARTBEAT_MS = 25_000;
+/** 心跳失联判定（毫秒）：连接超过这么久没有任何消息（pong / 着法 / 聊天都算），
+ * 视为真正失联，服务端主动关闭它（随后走正常断线流程：60 秒内可重连回座）。 */
+export const HEARTBEAT_TIMEOUT_MS = 75_000; // 约 3 次 ping 无回应
 
 export const GAME_TYPES: readonly GameType[] = ['gomoku', 'xiangqi', 'go'];
+/** 棋种中文名（默认房间名用，如“五子棋房间”） */
+export const GAME_NAMES: Record<GameType, string> = {
+  gomoku: '五子棋',
+  xiangqi: '象棋',
+  go: '围棋',
+};
 export const GO_SIZES: readonly number[] = [9, 13, 19];
 export const DEFAULT_GO_SIZE = 19;
+export const GOMOKU_SIZES: readonly number[] = [9, 13, 15];
+export const DEFAULT_GOMOKU_SIZE = 15;
+export const XIANGQI_SIZE = 9;
 
 /** 棋种 -> 座位颜色（第一个为先行方） */
 export const FIRST_COLORS: Record<GameType, [Color, Color]> = {
@@ -68,6 +86,51 @@ export function resolveGoSize(size: unknown): number | null {
   const n = typeof size === 'string' ? Number(size) : size;
   if (typeof n === 'number' && Number.isInteger(n) && GO_SIZES.includes(n)) return n;
   return null;
+}
+
+/** 校验 size：五子棋只接受 9/13/15，未传则默认 15；非法返回 null。 */
+export function resolveGomokuSize(size: unknown): number | null {
+  if (size === undefined || size === null || size === '') return DEFAULT_GOMOKU_SIZE;
+  const n = typeof size === 'string' ? Number(size) : size;
+  if (typeof n === 'number' && Number.isInteger(n) && GOMOKU_SIZES.includes(n)) return n;
+  return null;
+}
+
+/** 校验 size：象棋固定 9 列，只接受 9 或不传；非法返回 null。 */
+export function resolveXiangqiSize(size: unknown): number | null {
+  if (size === undefined || size === null || size === '') return XIANGQI_SIZE;
+  const n = typeof size === 'string' ? Number(size) : size;
+  if (typeof n === 'number' && Number.isInteger(n) && n === XIANGQI_SIZE) return n;
+  return null;
+}
+
+/** 按棋种校验棋盘大小：围棋 9/13/19、五子棋 9/13/15、象棋固定 9；非法返回 null。 */
+export function resolveSize(game: GameType, size: unknown): number | null {
+  if (game === 'go') return resolveGoSize(size);
+  if (game === 'gomoku') return resolveGomokuSize(size);
+  return resolveXiangqiSize(size);
+}
+
+/** 房间名归一化：去空格、截断，空则用默认名「{棋种}房间」。 */
+export function normalizeRoomName(raw: unknown, game: GameType): string {
+  const name = typeof raw === 'string' ? raw.trim().slice(0, ROOM_NAME_MAX_LEN) : '';
+  return name.length > 0 ? name : `${GAME_NAMES[game]}房间`;
+}
+
+/** SHA-256 摘要（hex）：房间密码只存这个，原始密码绝不落盘、不进日志、不回显。 */
+export async function sha256Hex(text: string): Promise<string> {
+  const data = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(data))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/** 比较两个 hex 摘要（不提前返回，避免时序泄露）。 */
+export function hashesEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
 }
 
 type ServerGameModule = Pick<GameModule, 'createGame' | 'legalMoves' | 'applyMove' | 'status'>;
@@ -97,6 +160,9 @@ function createGameState(game: GameType, size?: number): GameState {
   if (game === 'go') {
     return GAME_MODULES.go.createGame({ size: size ?? DEFAULT_GO_SIZE, komi: 7.5 });
   }
+  if (game === 'gomoku') {
+    return GAME_MODULES.gomoku.createGame({ size });
+  }
   return GAME_MODULES[game].createGame({});
 }
 
@@ -119,6 +185,12 @@ interface Spectator {
 interface RoomSnapshot {
   id: string;
   code: string;
+  /** 房间名（列表与房间头显示用） */
+  name: string;
+  /** 是否公开：false 为私密房，不进 GET /api/rooms 列表 */
+  isPublic: boolean;
+  /** 入房密码的 SHA-256 摘要（hex）；没设密码时为空串。原始密码永不保存。 */
+  passwordHash: string;
   game: GameType;
   size?: number;
   gameState: GameState;
@@ -138,7 +210,8 @@ interface ConnInfo {
 }
 
 export interface RoomEnv {
-  // Room 不需要任何绑定；保留 env 参数以符合 DO 构造签名。
+  /** Room 用它向 Lobby 同步座位数、注销空房间（见 notifyLobby / unregisterFromLobby）。 */
+  LOBBY: DurableObjectNamespace;
 }
 
 /** 着法是否为合法形状（深层校验交给 legalMoves） */
@@ -196,12 +269,20 @@ function json(data: unknown, status = 200): Response {
 
 export class Room {
   private readonly ctx: DurableObjectState;
+  private readonly env: RoomEnv;
   private snap: RoomSnapshot | null = null;
   /** 内存中的连接表；DO 被唤醒后凭 tags 重新找回。 */
   private readonly conns = new Map<WebSocket, ConnInfo>();
+  /**
+   * 心跳：每条连接最后一次有消息的时间（pong / 着法 / 聊天都算）。
+   * 内存态，DO 被唤醒后为空——闹钟里对没有记录的连接先按“刚见到”宽限，
+   * 只有确实记录到、且超时未活动的连接才会被关闭，不会误杀刚唤醒的连接。
+   */
+  private readonly lastSeen = new Map<WebSocket, number>();
 
-  constructor(ctx: DurableObjectState, _env: RoomEnv) {
+  constructor(ctx: DurableObjectState, env: RoomEnv) {
     this.ctx = ctx;
+    this.env = env;
     // 先恢复快照，再处理任何请求/消息。
     this.ctx.blockConcurrencyWhile(async () => {
       const saved = await this.ctx.storage.get<RoomSnapshot>('room');
@@ -244,16 +325,62 @@ export class Room {
       return this.handleInit(request);
     }
 
+    // --- 内部接口：校验入房密码（由 Lobby 的 join 流程调用）---
+    // 没设密码的房间永远返回 ok；设了密码的，摘要比对通过才 ok。
+    if (request.method === 'POST' && url.pathname.endsWith('/verify')) {
+      return this.handleVerify(request);
+    }
+
+    // --- 内部接口：房间存活探针（由 Lobby 的过期清理调用）---
+    if (request.method === 'GET' && url.pathname.endsWith('/status')) {
+      return this.handleStatus();
+    }
+
     return json({ error: 'not found' }, 404);
   }
 
-  /** POST /init { roomId, code, game, size?, players?: [{name, color}] } */
+  /** POST /verify { password? } -> { ok: true } 或 403 { error: 'wrong_password' } */
+  private async handleVerify(request: Request): Promise<Response> {
+    const snap = this.snap;
+    if (!snap) return json({ error: 'room not found' }, 404);
+    if (!snap.passwordHash) return json({ ok: true });
+    let body: { password?: unknown };
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      return json({ error: 'wrong_password' }, 403);
+    }
+    const password = typeof body.password === 'string' ? body.password : '';
+    const hash = await sha256Hex(password);
+    if (hashesEqual(hash, snap.passwordHash)) return json({ ok: true });
+    return json({ error: 'wrong_password' }, 403);
+  }
+
+  /** GET /status -> { players, connected, game, size }；房间未初始化返回 404 */
+  private async handleStatus(): Promise<Response> {
+    const snap = this.snap;
+    if (!snap) return json({ error: 'room not found' }, 404);
+    return json({
+      players: snap.seats.length,
+      connected: snap.seats.filter((s) => s.connected).length,
+      game: snap.game,
+      size: snap.size ?? null,
+    });
+  }
+
+  /**
+   * POST /init { roomId, code, game, size?, name?, public?, password?, players?: [{name, color}] }
+   * 密码只在内存里算一次 SHA-256 摘要后存进快照，原始密码不保存、不记日志。
+   */
   private async handleInit(request: Request): Promise<Response> {
     let body: {
       roomId?: unknown;
       code?: unknown;
       game?: unknown;
       size?: unknown;
+      name?: unknown;
+      public?: unknown;
+      password?: unknown;
       players?: unknown;
     };
     try {
@@ -272,11 +399,16 @@ export class Room {
       return json({ error: 'invalid game' }, 400);
     }
     const gameType = game as GameType;
-    let resolvedSize: number | undefined;
-    if (gameType === 'go') {
-      const s = resolveGoSize(size);
-      if (s === null) return json({ error: 'invalid size' }, 400);
-      resolvedSize = s;
+    const resolvedSize = resolveSize(gameType, size);
+    if (resolvedSize === null) return json({ error: 'invalid size' }, 400);
+    const name = normalizeRoomName(body.name, gameType);
+    const isPublic = typeof body.public === 'boolean' ? body.public : true;
+    let passwordHash = '';
+    if (typeof body.password === 'string' && body.password.length > 0) {
+      if (body.password.length > PASSWORD_MAX_LEN) {
+        return json({ error: 'password too long' }, 400);
+      }
+      passwordHash = await sha256Hex(body.password);
     }
 
     // 已建房且已有对局/玩家时拒绝重复初始化；
@@ -308,6 +440,9 @@ export class Room {
     this.snap = {
       id: roomId,
       code,
+      name,
+      isPublic,
+      passwordHash,
       game: gameType,
       size: resolvedSize,
       gameState,
@@ -336,6 +471,7 @@ export class Room {
     // 其次补空座；都没了就观战。
     let color: Color | null = null;
     let spectating = false;
+    let seatAdded = false;
     const ownSeat = snap.seats.find((s) => s.name === name);
     if (ownSeat) {
       color = ownSeat.color;
@@ -347,6 +483,7 @@ export class Room {
       if (free !== undefined) {
         snap.seats.push({ name, color: free, connected: true, disconnectedAt: null });
         color = free;
+        seatAdded = true;
       } else {
         spectating = true;
         if (!snap.spectators.some((s) => s.name === name)) {
@@ -358,6 +495,7 @@ export class Room {
     // 只打 name tag：颜色不进 tag（rematch 换先后会变，见 ensureConn）。
     this.ctx.acceptWebSocket(server, [`name:${name}`]);
     this.conns.set(server, { name, color });
+    this.lastSeen.set(server, Date.now());
     // 同名新连接顶掉旧连接（例如玩家开了第二个标签页，或 DO 唤醒后残留的旧连接）。
     // 先把旧连接从连接表里摘掉再关闭，这样随后的 webSocketClose 会被忽略，
     // 不会把刚回座的玩家又标成掉线。
@@ -374,6 +512,8 @@ export class Room {
 
     await this.save();
     await this.scheduleAlarm();
+    // 新占了座位才同步 Lobby（重连回座不改变人数，不用同步）。
+    if (seatAdded) this.notifyLobby();
 
     try {
       server.send(JSON.stringify({ t: 'joined', color, spectating } satisfies ServerMessage));
@@ -395,7 +535,8 @@ export class Room {
     const conn = this.ensureConn(ws);
     if (!conn || !this.snap) return;
 
-    // 收到消息即证明该连接还活着：断线标记自愈。
+    // 收到任何消息都证明该连接还活着：更新心跳时间戳，断线标记自愈。
+    this.lastSeen.set(ws, Date.now());
     const seat = this.snap.seats.find((s) => s.name === conn.name);
     if (seat && !seat.connected) {
       seat.connected = true;
@@ -435,12 +576,15 @@ export class Room {
         await this.handleRematchVote(ws, conn);
         break;
       case 'leave':
-        // 优雅离开：关连接，走断线流程（60 秒内可凭同名重连回座）。
-        try {
-          ws.close(1000, 'leave');
-        } catch {
-          // ignore
-        }
+        // 干净离开（区别于断连）：释放座位、通知对方、本局作废，不走 60 秒断线宽限。
+        await this.handleLeave(ws, conn);
+        break;
+      case 'ping':
+        // 客户端发起的心跳：回 pong（客户端据此判断连接还活着）。
+        this.send(ws, { t: 'pong' });
+        break;
+      case 'pong':
+        // 回服务端 ping：上面已更新 lastSeen，这里不用再做什么。
         break;
       default:
         this.sendError(ws, '未知消息类型');
@@ -449,10 +593,12 @@ export class Room {
   }
 
   async webSocketClose(ws: WebSocket): Promise<void> {
+    this.lastSeen.delete(ws);
     await this.handleSocketGone(ws);
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
+    this.lastSeen.delete(ws);
     await this.handleSocketGone(ws);
   }
 
@@ -483,25 +629,109 @@ export class Room {
     }
   }
 
-  /** 闹钟：检查掉线超 60 秒的座位，判对方胜。 */
+  /**
+   * 干净离开（客户端主动发 { t:'leave' }，区别于意外断连）：
+   * - 座位立即释放（不走 60 秒断线宽限），对方收到 { t:'player_left', name }；
+   * - 进行中的对局作废（不判胜负，winner 为 null），房间可被新玩家加入开新局；
+   * - 座位清零后房间从 Lobby 列表注销。
+   * 座位先删、后关连接：随后的 webSocketClose 里已找不到座位，
+   * 不会再把它标成掉线。
+   */
+  private async handleLeave(ws: WebSocket, conn: ConnInfo): Promise<void> {
+    const snap = this.snap;
+    if (!snap) return;
+    if (conn.color !== null) {
+      const idx = snap.seats.findIndex((s) => s.name === conn.name);
+      if (idx === -1) {
+        try {
+          ws.close(1000, 'leave');
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      snap.seats.splice(idx, 1);
+      snap.rematchVotes = snap.rematchVotes.filter((c) => c !== conn.color);
+      const wasPlaying = snap.status.phase === 'playing';
+      if (wasPlaying) {
+        snap.status = { phase: 'finished', winner: null, reason: `${conn.name} 离开了房间，对局作废` };
+      }
+      await this.save();
+      this.broadcast({ t: 'player_left', name: conn.name });
+      this.broadcast({ t: 'system', text: `${conn.name} 离开了房间` });
+      if (wasPlaying) {
+        this.broadcast({ t: 'gameover', winner: null, reason: snap.status.reason });
+      }
+      this.broadcastState();
+      this.broadcast({ t: 'players', players: this.publicPlayers() });
+      this.notifyLobby();
+      if (snap.seats.length === 0) this.unregisterFromLobby();
+      await this.scheduleAlarm();
+    } else {
+      const before = snap.spectators.length;
+      snap.spectators = snap.spectators.filter((s) => s.name !== conn.name);
+      if (snap.spectators.length !== before) {
+        await this.save();
+        this.broadcast({ t: 'players', players: this.publicPlayers() });
+      }
+    }
+    try {
+      ws.close(1000, 'leave');
+    } catch {
+      // ignore
+    }
+  }
+
+  /**
+   * 统一闹钟（心跳 + 掉线判负，二者共用一个闹钟）：
+   * 1. 心跳：给全部连接发 { t:'ping' }；超过 HEARTBEAT_TIMEOUT_MS 没有任何消息
+   *    （pong / 着法 / 聊天都算）的连接视为真正失联，主动关闭它
+   *    （随后走正常断线流程：60 秒内可重连回座）。
+   *    DO 被唤醒后 lastSeen 为空的连接先按“刚见到”宽限，不会误杀。
+   * 2. 掉线判负：掉线超 60 秒且对方在线，判对方胜（原有逻辑不变）。
+   * 3. 按需排下一个闹钟（见 scheduleAlarm）。
+   */
   async alarm(): Promise<void> {
     const snap = this.snap;
-    if (!snap || snap.status.phase !== 'playing') {
+    if (!snap) {
       await this.scheduleAlarm();
       return;
     }
     const now = Date.now();
-    for (const seat of snap.seats) {
-      if (seat.connected || seat.disconnectedAt === null) continue;
-      if (now - seat.disconnectedAt < RECONNECT_MS) continue;
-      const opponent = snap.seats.find((s) => s.color !== seat.color);
-      if (!opponent || !opponent.connected) continue; // 双方都掉线不判
-      snap.status = { phase: 'finished', winner: opponent.color, reason: '对方掉线超时' };
-      await this.save();
-      this.broadcast({ t: 'system', text: `${seat.name} 掉线超时` });
-      this.broadcast({ t: 'gameover', winner: opponent.color, reason: snap.status.reason });
-      this.broadcastState();
-      break;
+    // --- 心跳 ---
+    const sockets = this.ctx.getWebSockets();
+    for (const ws of sockets) {
+      const last = this.lastSeen.get(ws);
+      if (last === undefined) {
+        this.lastSeen.set(ws, now);
+        continue;
+      }
+      if (now - last > HEARTBEAT_TIMEOUT_MS) {
+        this.lastSeen.delete(ws);
+        try {
+          ws.close(1001, 'heartbeat timeout');
+        } catch {
+          // 关闭失败由 close 回调兜底。
+        }
+      }
+    }
+    if (sockets.length > 0) {
+      this.broadcast({ t: 'ping' });
+    }
+    // --- 掉线判负（仅进行中的对局）---
+    if (snap.status.phase === 'playing') {
+      for (const seat of snap.seats) {
+        if (seat.connected || seat.disconnectedAt === null) continue;
+        if (now - seat.disconnectedAt < RECONNECT_MS) continue;
+        const opponent = snap.seats.find((s) => s.color !== seat.color);
+        if (!opponent || !opponent.connected) continue; // 双方都掉线不判
+        snap.status = { phase: 'finished', winner: opponent.color, reason: '对方掉线超时' };
+        await this.save();
+        this.broadcast({ t: 'system', text: `${seat.name} 掉线超时` });
+        this.broadcast({ t: 'gameover', winner: opponent.color, reason: snap.status.reason });
+        this.broadcastState();
+        break;
+      }
     }
     await this.scheduleAlarm();
   }
@@ -646,28 +876,80 @@ export class Room {
     }
   }
 
-  /** 按掉线座位的截止时间排闹钟；无须判负时清掉闹钟。 */
+  /** 向 Lobby 同步座位数（fire-and-forget：列表人数变化时调用，不阻塞客户端响应）。 */
+  private notifyLobby(): void {
+    const snap = this.snap;
+    if (!snap) return;
+    try {
+      const stub = this.env.LOBBY.get(this.env.LOBBY.idFromName('global'));
+      this.ctx.waitUntil(
+        stub
+          .fetch(
+            new Request('http://do/sync', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ roomId: snap.id, players: snap.seats.length }),
+            }),
+          )
+          .catch(() => undefined),
+      );
+    } catch {
+      // Lobby 同步失败不影响对局本身，靠 Lobby 的过期清理兜底。
+    }
+  }
+
+  /** 座位清零时从 Lobby 列表注销房间（fire-and-forget）。 */
+  private unregisterFromLobby(): void {
+    const snap = this.snap;
+    if (!snap) return;
+    try {
+      const stub = this.env.LOBBY.get(this.env.LOBBY.idFromName('global'));
+      this.ctx.waitUntil(
+        stub
+          .fetch(
+            new Request('http://do/unregister', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ roomId: snap.id }),
+            }),
+          )
+          .catch(() => undefined),
+      );
+    } catch {
+      // 注销失败由 Lobby 的过期清理兜底。
+    }
+  }
+
+  /**
+   * 排下一个闹钟：只要还有在线连接（需要心跳保活），或进行中的对局里有
+   * 待判负的掉线座位，就排闹钟；否则清掉闹钟，空房不空转。
+   * 下次响铃取心跳间隔与最近判负截止时间二者中较早的，
+   * 这样 60 秒判负仍能准时执行，不会被 25 秒心跳节拍拖后。
+   */
   private async scheduleAlarm(): Promise<void> {
     const snap = this.snap;
-    if (!snap || snap.status.phase !== 'playing') {
+    if (!snap) {
       await this.ctx.storage.deleteAlarm().catch(() => undefined);
       return;
     }
-    let earliest: number | null = null;
-    for (const seat of snap.seats) {
-      if (seat.connected || seat.disconnectedAt === null) continue;
-      const opponent = snap.seats.find((s) => s.color !== seat.color);
-      if (!opponent || !opponent.connected) continue;
-      const deadline = seat.disconnectedAt + RECONNECT_MS;
-      if (earliest === null || deadline < earliest) earliest = deadline;
+    const hasLiveSocket = this.ctx.getWebSockets().length > 0;
+    let nextTick = Date.now() + HEARTBEAT_MS;
+    let pendingJudgment = false;
+    if (snap.status.phase === 'playing') {
+      for (const seat of snap.seats) {
+        if (seat.connected || seat.disconnectedAt === null) continue;
+        const opponent = snap.seats.find((s) => s.color !== seat.color);
+        if (!opponent || !opponent.connected) continue;
+        pendingJudgment = true;
+        const deadline = seat.disconnectedAt + RECONNECT_MS;
+        if (deadline < nextTick) nextTick = Math.max(deadline, Date.now() + 1000);
+      }
     }
-    if (earliest === null) {
+    if (!hasLiveSocket && !pendingJudgment) {
       await this.ctx.storage.deleteAlarm().catch(() => undefined);
-    } else {
-      await this.ctx.storage
-        .setAlarm(Math.max(earliest, Date.now() + 1000))
-        .catch(() => undefined);
+      return;
     }
+    await this.ctx.storage.setAlarm(nextTick).catch(() => undefined);
   }
 
   private publicPlayers(): PlayerInfo[] {
@@ -688,6 +970,7 @@ export class Room {
     const room: RoomPublic = {
       id: snap.id,
       code: snap.code,
+      name: snap.name,
       game: snap.game,
       players: this.publicPlayers(),
       state: toJSONable(snap.gameState) as GameState,

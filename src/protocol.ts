@@ -70,6 +70,8 @@ export interface ChatMsg {
 export interface RoomPublic {
   id: string;
   code: string;
+  /** 房主起的房间名（建房时可自定义，见 CreateRoomRequest） */
+  name?: string;
   game: GameType;
   size?: number;
   players: PlayerInfo[];
@@ -78,6 +80,64 @@ export interface RoomPublic {
   history: Move[];
   chat: ChatMsg[];
   status: GameStatus;
+}
+
+/** 房间列表项（GET /api/rooms 返回；只含公开且可加入的房间） */
+export interface RoomListItem {
+  roomId: string;
+  code: string;
+  name: string;
+  game: GameType;
+  size?: number;
+  /** 已占座位数（0..2）；列表只含 < 2 的房间 */
+  players: number;
+  /** 是否设置了入房密码 */
+  hasPassword: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// REST 接口（见 .contract-backend.md）
+// ---------------------------------------------------------------------------
+
+/** POST /api/rooms 请求 */
+export interface CreateRoomRequest {
+  game: GameType;
+  /** 棋盘大小（客户端传已解析的数字）：围棋 9/13/19，五子棋 9/13/15，象棋固定 9；不传用各棋默认值 */
+  size?: number;
+  /** 房间名（可自定义，默认“{棋种}房间”）；超长会被截断 */
+  name?: string;
+  /** 6 位数字房间码（可自定义；已被占用时返回 400 { error: 'code_taken' }）；不传由服务端随机生成 */
+  code?: string;
+  /** 入房密码（可选；服务端只存 SHA-256 摘要，绝不回显、不进日志） */
+  password?: string;
+  /** 是否公开列入房间列表（默认 true；false 为私密房，不出现在列表里） */
+  public?: boolean;
+}
+
+/** POST /api/rooms 返回 */
+export interface CreateRoomResponse {
+  roomId: string;
+  code: string;
+  name: string;
+  public: boolean;
+}
+
+/** POST /api/rooms/join 请求（code 与 roomId 二选一） */
+export interface JoinRoomRequest {
+  code?: string;
+  roomId?: string;
+  /** 密码房必填；密码错误返回 403 { error: 'wrong_password' } */
+  password?: string;
+}
+
+/** POST /api/rooms/join 返回 */
+export interface JoinRoomResponse {
+  roomId: string;
+}
+
+/** GET /api/rooms 返回 */
+export interface RoomListResponse {
+  rooms: RoomListItem[];
 }
 
 // ---------------------------------------------------------------------------
@@ -91,7 +151,11 @@ export type ClientMessage =
   | { t: 'resign' }
   | { t: 'rematch' }
   | { t: 'ready' }
-  | { t: 'leave' };
+  | { t: 'leave' }
+  /** 心跳：客户端发给服务端，服务端回 { t: 'pong' } */
+  | { t: 'ping' }
+  /** 心跳：客户端回服务端的 ping；任何消息都算作“还活着”，pong 只是最轻量的那种 */
+  | { t: 'pong' };
 
 // ---------------------------------------------------------------------------
 // 服务端 -> 客户端
@@ -107,4 +171,10 @@ export type ServerMessage =
   | { t: 'players'; players: PlayerInfo[] }
   | { t: 'error'; msg: string }
   | { t: 'matched'; roomId: string; code: string }
-  | { t: 'waiting'; position: number };
+  | { t: 'waiting'; position: number }
+  /** 对方主动离开房间（干净离开，不是断连）：座位已释放，本局作废，可等新玩家加入开新局 */
+  | { t: 'player_left'; name: string }
+  /** 心跳：服务端每 ~25 秒发给全部连接，客户端应回 { t: 'pong' } */
+  | { t: 'ping' }
+  /** 心跳：服务端回客户端的 ping */
+  | { t: 'pong' };

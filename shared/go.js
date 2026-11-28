@@ -254,8 +254,131 @@ export function score(state) {
   };
 }
 
-// ---- AI：启发式贪心（吃子、打吃、避免自杀与自陷、占角占边、随机扰动） ----
+// ---- AI：启发式贪心 + 档位搜索 ----
+// 难度 1..5（1 拉完了、2 NPC、3 人上人、4 顶级、5 夯），强度单调递增：
+//   L1：30% 随手走棋（合法点中均匀随机）+ 1 层贪心、大扰动
+//   L2：1 层贪心、扰动 6（旧 2 档）
+//   L3：1 层贪心、扰动 2（旧 3 档）
+//   L4：2 层搜索（我方着法 − 对方最佳应对的 0.9 倍），无扰动
+//   L5：3 层搜索（在 L4 基础上，对方每次应对后我方后续着法的最差情形修正）
+// 1 层评分见 evalGoMove（提子、打吃、避自陷、占角占边）；超时返回已找到的着法
 
+const LEVEL_LIMIT_MS = { 1: 200, 2: 200, 3: 800, 4: 2000, 5: 2000 };
+const LEVEL_JITTER = { 1: 15, 2: 6, 3: 2, 4: 0, 5: 0 };
+const BLUNDER_RATE = 0.3; // L1 随手走棋的概率
+const GO_TIMEOUT = { timeout: true };
+
+// 全部合法落子点的 1 层评分，按分从高到低排（不含 pass，不含扰动）
+// 每 32 个评估点检查一次 deadline，超时抛 GO_TIMEOUT
+function onePlyScores(state, deadline) {
+  const scored = [];
+  let n = 0;
+  for (let y = 0; y < state.size; y++) {
+    for (let x = 0; x < state.size; x++) {
+      if (!isLegalPoint(state, x, y)) continue;
+      if ((++n & 31) === 0 && Date.now() > deadline) throw GO_TIMEOUT;
+      scored.push({ move: { x, y }, score: evalGoMove(state, { x, y }) });
+    }
+  }
+  scored.sort((a, b) => b.score - a.score);
+  return scored;
+}
+
+// 轮到走棋方 1 层最佳着法的分值（用于评估对方的应对强度）；无合法点返回 0
+function bestReplyScore(state, deadline) {
+  let best = -Infinity;
+  let n = 0;
+  for (let y = 0; y < state.size; y++) {
+    for (let x = 0; x < state.size; x++) {
+      if (!isLegalPoint(state, x, y)) continue;
+      if ((++n & 31) === 0 && Date.now() > deadline) throw GO_TIMEOUT;
+      const s = evalGoMove(state, { x, y });
+      if (s > best) best = s;
+    }
+  }
+  return best === -Infinity ? 0 : best;
+}
+
+export function aiMove(state, level = 2) {
+  if (state.winner) return null;
+  const lv = Math.max(1, Math.min(5, level | 0));
+  const deadline = Date.now() + (LEVEL_LIMIT_MS[lv] || 200);
+  const jitter = LEVEL_JITTER[lv];
+  // L1：随手走棋——30% 概率在合法落子点中均匀随机
+  if (lv === 1 && Math.random() < BLUNDER_RATE) {
+    const pts = [];
+    for (let y = 0; y < state.size; y++) {
+      for (let x = 0; x < state.size; x++) {
+        if (isLegalPoint(state, x, y)) pts.push({ x, y });
+      }
+    }
+    if (pts.length > 0) return pts[(Math.random() * pts.length) | 0];
+  }
+  let best = null;
+  let bestScore = -Infinity;
+  try {
+    if (lv <= 3) {
+      // 旧行为：1 层贪心 + 随机扰动
+      for (let y = 0; y < state.size; y++) {
+        for (let x = 0; x < state.size; x++) {
+          if (!isLegalPoint(state, x, y)) continue;
+          const s = evalGoMove(state, { x, y }) + Math.random() * jitter;
+          if (s > bestScore) {
+            bestScore = s;
+            best = { x, y };
+          }
+        }
+      }
+    } else {
+      // L4/L5：多层搜索（候选数随棋盘大小收紧，保证 19 路也不超时）
+      const scored = onePlyScores(state, deadline);
+      if (scored.length === 0) return { pass: true };
+      bestScore = scored[0].score;
+      best = scored[0].move;
+      const topN = state.size >= 19 ? 16 : 24;
+      const cands = scored.slice(0, topN);
+      // L4：着法价值 = 己方 1 层分 − 对方最佳应对分 × 0.9
+      const ranked = [];
+      for (const { move, score } of cands) {
+        const ns = applyMove(state, move).state;
+        const oppBest = bestReplyScore(ns, deadline);
+        const value = score - oppBest * 0.9;
+        ranked.push({ move, value });
+      }
+      ranked.sort((a, b) => b.value - a.value);
+      best = ranked[0].move;
+      if (lv === 5) {
+        // L5：在 L4 前几名上再看一层——对方每次应对后，我方后续最佳着法的最差情形
+        const topM = state.size >= 19 ? 8 : 10;
+        const topK = state.size >= 19 ? 4 : 6;
+        for (const entry of ranked.slice(0, topM)) {
+          const ns = applyMove(state, entry.move).state;
+          const replies = onePlyScores(ns, deadline).slice(0, topK);
+          let worstFollow = Infinity;
+          for (const r of replies) {
+            const ns2 = applyMove(ns, r.move).state;
+            const follow = bestReplyScore(ns2, deadline);
+            if (follow < worstFollow) worstFollow = follow;
+          }
+          if (worstFollow === Infinity) worstFollow = 0;
+          entry.value += worstFollow * 0.3;
+        }
+        ranked.sort((a, b) => b.value - a.value);
+        best = ranked[0].move;
+      }
+    }
+  } catch (e) {
+    if (e !== GO_TIMEOUT) throw e;
+    // 超时：用已找到的着法（best 为 1 层最佳或 L4 已排好的最优）
+  }
+  if (!best) return { pass: true };
+  // 残局无好棋时停一手（避免无意义填单眼）
+  const filled = state.board.filter((v) => v !== EMPTY).length;
+  if (bestScore < -10 && filled > state.size * state.size * 0.5) return { pass: true };
+  return best;
+}
+
+// 1 层着法评分（吃子、打吃、避免自杀与自陷、占角占边）
 function evalGoMove(state, move) {
   const { state: ns, events } = applyMove(state, move);
   if (events.illegal) return -Infinity;
@@ -296,29 +419,6 @@ function evalGoMove(state, move) {
     s += 2;
   }
   return s;
-}
-
-export function aiMove(state, level = 2) {
-  if (state.winner) return null;
-  // 难度档位只影响随机扰动幅度：简单扰动大，困难几乎不扰动
-  const jitter = level <= 1 ? 15 : level === 2 ? 6 : 2;
-  let best = null;
-  let bestScore = -Infinity;
-  for (let y = 0; y < state.size; y++) {
-    for (let x = 0; x < state.size; x++) {
-      if (!isLegalPoint(state, x, y)) continue;
-      const s = evalGoMove(state, { x, y }) + Math.random() * jitter;
-      if (s > bestScore) {
-        bestScore = s;
-        best = { x, y };
-      }
-    }
-  }
-  if (!best) return { pass: true };
-  // 残局无好棋时停一手（避免无意义填单眼）
-  const filled = state.board.filter((v) => v !== EMPTY).length;
-  if (bestScore < -10 && filled > state.size * state.size * 0.5) return { pass: true };
-  return best;
 }
 
 // 着法字符串：列字母（跳过 I）+ 行号（行 1 在棋盘上方，y+1），如 "D4"；停一手为 "pass"

@@ -450,6 +450,32 @@ function evaluate(board) {
   return s;
 }
 
+// 增强评估（L4/L5 用）：在 evaluate 基础上加位置分，
+// 马/炮/车居中、马过河、兵居中有额外加分，位置感优于基础评估
+function evaluateEx(board) {
+  let s = evaluate(board);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const p = board[idx(x, y)];
+      if (!p) continue;
+      let v = 0;
+      if (p.t === 'N') {
+        if (x >= 2 && x <= 6) v += 4;
+        if ((p.c === 'red' && y <= 4) || (p.c === 'black' && y >= 5)) v += 10; // 马过河
+      } else if (p.t === 'C') {
+        if (x >= 3 && x <= 5) v += 8; // 炮居中
+      } else if (p.t === 'R') {
+        if (x >= 2 && x <= 6) v += 6;
+        if ((p.c === 'red' && y <= 4) || (p.c === 'black' && y >= 5)) v += 6; // 车过河
+      } else if (p.t === 'P') {
+        if (x >= 3 && x <= 5) v += 4;
+      }
+      s += p.c === 'red' ? v : -v;
+    }
+  }
+  return s;
+}
+
 // 超时哨兵（用异常中断搜索，根部捕获后用已完成的层数结果）
 const TIMEOUT = { timeout: true };
 
@@ -480,13 +506,38 @@ function orderMoves(board, moves) {
     .map((o) => o.m);
 }
 
-// 负极大值搜索；side: 红 +1 / 黑 -1；deadline: Date.now() 毫秒时间戳
+// 静态搜索（L5 用）：只延伸吃子着法，避免“吃子后局面被误判”的视野效应；
+// 吃子链上限 3 层，超时抛 TIMEOUT 由根部捕获
+function quiesce(board, alpha, beta, side, q, ctx) {
+  if ((++ctx.nodes & 255) === 0 && Date.now() > ctx.deadline) throw TIMEOUT;
+  const standPat = side * ctx.evalFn(board);
+  if (standPat >= beta) return beta;
+  if (standPat > alpha) alpha = standPat;
+  if (q >= 3) return alpha;
+  const color = side === 1 ? 'red' : 'black';
+  const caps = orderMoves(
+    board,
+    legalMovesOnBoard(board, color).filter((m) => board[idx(m.to[0], m.to[1])]),
+  );
+  for (const m of caps) {
+    const captured = makeMove(board, m);
+    const score = -quiesce(board, -beta, -alpha, -side, q + 1, ctx);
+    unmakeMove(board, m, captured);
+    if (score > alpha) alpha = score;
+    if (alpha >= beta) break;
+  }
+  return alpha;
+}
+
+// 负极大值搜索；side: 红 +1 / 黑 -1；ctx: { deadline, nodes, evalFn, quiesce }
 function negamax(board, depth, alpha, beta, side, ply, ctx) {
-  if ((++ctx.nodes & 1023) === 0 && Date.now() > ctx.deadline) throw TIMEOUT;
+  if ((++ctx.nodes & 255) === 0 && Date.now() > ctx.deadline) throw TIMEOUT;
   const color = side === 1 ? 'red' : 'black';
   const moves = orderMoves(board, legalMovesOnBoard(board, color));
   if (moves.length === 0) return -MATE + ply; // 绝杀/困毙：轮到走棋方输
-  if (depth === 0) return side * evaluate(board);
+  if (depth === 0) {
+    return ctx.quiesce ? quiesce(board, alpha, beta, side, 0, ctx) : side * ctx.evalFn(board);
+  }
   let best = -Infinity;
   for (const m of moves) {
     const captured = makeMove(board, m);
@@ -499,21 +550,35 @@ function negamax(board, depth, alpha, beta, side, ply, ctx) {
   return best;
 }
 
-const LEVEL_DEPTH = { 1: 2, 2: 2, 3: 3 };
-const LEVEL_LIMIT_MS = { 1: 200, 2: 800, 3: 2000 };
+// 难度 1..5（1 拉完了、2 NPC、3 人上人、4 顶级、5 夯），强度单调递增：
+//   L1：深度 1 + 25% 随手走棋（合法着法中均匀随机）
+//   L2：深度 2、基础评估（旧 2 档）
+//   L3：深度 3、基础评估（旧 3 档）
+//   L4：深度 4、增强评估（位置分）
+//   L5：深度 4、增强评估 + 吃子静态搜索
+// 迭代加深：先浅后深，超时用上一层已完成的结果；单步耗时上限见 LEVEL_LIMIT_MS
+const LEVEL_DEPTH = { 1: 1, 2: 2, 3: 3, 4: 4, 5: 4 };
+const LEVEL_LIMIT_MS = { 1: 200, 2: 200, 3: 800, 4: 2000, 5: 2000 };
+const BLUNDER_RATE = 0.25; // L1 随手走棋的概率
 
 export function aiMove(state, level = 2) {
   if (state.winner) return null;
+  const lv = Math.max(1, Math.min(5, level | 0));
   const moves = legalMoves(state);
   if (moves.length === 0) return null;
-  const targetDepth = LEVEL_DEPTH[level] || 2;
-  const deadline = Date.now() + (LEVEL_LIMIT_MS[level] || 800);
+  // L1：随手走棋——25% 概率在合法着法中均匀随机
+  if (lv === 1 && Math.random() < BLUNDER_RATE) {
+    return moves[(Math.random() * moves.length) | 0];
+  }
+  const targetDepth = LEVEL_DEPTH[lv] || 2;
+  const deadline = Date.now() + (LEVEL_LIMIT_MS[lv] || 800);
   const board = state.board.slice(); // 搜索在副本上进行，不动入参
   const side = state.turn === 'red' ? 1 : -1;
+  const evalFn = lv >= 4 ? evaluateEx : evaluate;
   let bestMove = moves[0]; // 兜底：总有合法着法可走
   // 迭代加深：先浅后深，超时则用上一层已完成的结果
   for (let depth = 1; depth <= targetDepth; depth++) {
-    const ctx = { deadline, nodes: 0 };
+    const ctx = { deadline, nodes: 0, evalFn, quiesce: lv === 5 };
     let alpha = -Infinity;
     let depthBest = null;
     try {

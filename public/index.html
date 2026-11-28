@@ -34,25 +34,15 @@
         <h2>五子棋</h2>
         <p class="game-desc">15×15 棋盘，黑先白后，先连成五子者胜。规则简单，上手最快。</p>
         <div class="game-actions">
-          <button class="btn primary" data-action="match">快速匹配</button>
+          <div class="match-row">
+            <button class="btn primary" data-action="match">快速匹配</button>
+          </div>
           <button class="btn" data-action="create">创建房间</button>
           <div class="join-row">
             <input class="join-code" inputmode="numeric" maxlength="6" placeholder="输入 6 位房间码">
             <button class="btn" data-action="join">加入</button>
           </div>
-          <div class="ai-row">
-            <select class="ai-level" aria-label="难度">
-              <option value="1">简单</option>
-              <option value="2" selected>中等</option>
-              <option value="3">困难</option>
-            </select>
-            <select class="ai-side" aria-label="执子">
-              <option value="black" selected>执黑</option>
-              <option value="white">执白</option>
-              <option value="random">随机</option>
-            </select>
-            <button class="btn" data-action="ai">人机对战</button>
-          </div>
+          <button class="btn" data-action="ai">人机对战</button>
           <button class="btn ghost" data-action="tutorial">新手教程</button>
         </div>
       </article>
@@ -62,25 +52,15 @@
         <h2>象棋</h2>
         <p class="game-desc">楚河汉界，马走日、象走田、炮打隔子。红先黑后，将死对方获胜。</p>
         <div class="game-actions">
-          <button class="btn primary" data-action="match">快速匹配</button>
+          <div class="match-row">
+            <button class="btn primary" data-action="match">快速匹配</button>
+          </div>
           <button class="btn" data-action="create">创建房间</button>
           <div class="join-row">
             <input class="join-code" inputmode="numeric" maxlength="6" placeholder="输入 6 位房间码">
             <button class="btn" data-action="join">加入</button>
           </div>
-          <div class="ai-row">
-            <select class="ai-level" aria-label="难度">
-              <option value="1">简单</option>
-              <option value="2" selected>中等</option>
-              <option value="3">困难</option>
-            </select>
-            <select class="ai-side" aria-label="执子">
-              <option value="red" selected>执红</option>
-              <option value="black">执黑</option>
-              <option value="random">随机</option>
-            </select>
-            <button class="btn" data-action="ai">人机对战</button>
-          </div>
+          <button class="btn" data-action="ai">人机对战</button>
           <button class="btn ghost" data-action="tutorial">新手教程</button>
         </div>
       </article>
@@ -90,42 +70,43 @@
         <h2>围棋</h2>
         <p class="game-desc">黑先白后，围地多者胜。支持 9 / 13 / 19 路棋盘，中国规则数子。</p>
         <div class="game-actions">
-          <button class="btn primary" data-action="match">快速匹配</button>
+          <div class="match-row">
+            <button class="btn primary" data-action="match">快速匹配</button>
+            <select class="go-size" aria-label="匹配棋盘大小">
+              <option value="9" selected>9 路</option>
+              <option value="13">13 路</option>
+              <option value="19">19 路</option>
+            </select>
+          </div>
           <button class="btn" data-action="create">创建房间</button>
           <div class="join-row">
             <input class="join-code" inputmode="numeric" maxlength="6" placeholder="输入 6 位房间码">
             <button class="btn" data-action="join">加入</button>
           </div>
-          <div class="ai-row">
-            <select class="go-size" aria-label="棋盘大小">
-              <option value="9" selected>9 路</option>
-              <option value="13">13 路</option>
-              <option value="19">19 路</option>
-            </select>
-            <select class="ai-level" aria-label="难度">
-              <option value="1">简单</option>
-              <option value="2" selected>中等</option>
-              <option value="3">困难</option>
-            </select>
-            <select class="ai-side" aria-label="执子">
-              <option value="black" selected>执黑</option>
-              <option value="white">执白</option>
-              <option value="random">随机</option>
-            </select>
-            <button class="btn" data-action="ai">人机对战</button>
-          </div>
+          <button class="btn" data-action="ai">人机对战</button>
           <button class="btn ghost" data-action="tutorial">新手教程</button>
         </div>
       </article>
     </div>
 
+    <section id="server-zone" class="server-zone">
+      <div class="server-head">
+        <h3>在线服务器区</h3>
+        <span id="server-count" class="muted"></span>
+        <button id="btn-refresh-rooms" class="btn small">刷新</button>
+      </div>
+      <p class="muted server-note">这里是大家公开的房间，点“加入”直接开局；带 🔒 的房间需要密码。私密房间不会出现在这里，只能凭房间码加入。</p>
+      <div id="room-list" class="room-list"><p class="muted">正在加载房间列表…</p></div>
+    </section>
+
     <div class="howto">
       <h3>怎么玩</h3>
       <ol>
-        <li><b>快速匹配</b>：点一下，系统自动找水平相近的对手，配对成功直接开局。</li>
-        <li><b>创建房间</b>：生成 6 位房间码，分享给朋友，对方输入房间码即可加入。</li>
-        <li><b>人机对战</b>：三个难度，可悔棋，适合练手；完全本地运行，不用联网。</li>
-        <li><b>对战中</b>：棋盘旁有聊天栏和着法记录；轮到你时棋盘边缘会发光并有提示音。</li>
+        <li><b>快速匹配</b>：点一下，系统自动找对手，配对成功直接开局。</li>
+        <li><b>创建房间</b>：可以自定义房间名、6 位房间码、密码和是否公开；公开的房间会出现在“在线服务器区”。</li>
+        <li><b>在线服务器区</b>：看看有哪些公开房间，直接点“加入”就能和真人对战。</li>
+        <li><b>人机对战</b>：点开后先选棋盘大小（小/中/大）、难度（拉完了 → 夯，共五档）和执子；可悔棋，适合练手；完全本地运行，不用联网。</li>
+        <li><b>对战中</b>：棋盘旁有聊天栏和着法记录；轮到你时棋盘边缘会发光并有提示音；中途离开会先问你确认。</li>
       </ol>
     </div>
     <footer class="foot">棋友汇 · 在线对战由 Cloudflare Workers + Durable Objects 驱动</footer>
@@ -138,6 +119,7 @@
         <div class="room-topbar">
           <button id="btn-back-home" class="btn small">‹ 首页</button>
           <h2 id="room-title">五子棋</h2>
+          <span id="room-name" class="room-name"></span>
           <span id="room-code" class="room-code"></span>
           <button id="btn-copy-code" class="btn small">复制房间码</button>
         </div>

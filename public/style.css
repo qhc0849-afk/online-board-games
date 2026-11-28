@@ -136,9 +136,43 @@ main { max-width: 1180px; margin: 0 auto; padding: 0 16px 48px; }
 .xq-piece.black { color: #1d1d1f; }
 
 .game-actions { display: flex; flex-direction: column; gap: 8px; margin-top: auto; }
-.join-row, .ai-row { display: flex; gap: 8px; }
+.join-row { display: flex; gap: 8px; }
 .join-row input { flex: 1; min-width: 0; }
-.ai-row select { flex: 1; min-width: 0; }
+.match-row { display: flex; gap: 8px; }
+.match-row .btn { flex: 1; }
+.match-row select { width: auto; }
+
+/* ---------- 在线服务器区 ---------- */
+.server-zone {
+  margin-top: 28px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 18px 22px;
+}
+.server-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.server-head h3 { margin: 0; flex: 1; }
+.server-note { margin: 8px 0 12px; font-size: 13px; }
+.room-list { display: flex; flex-direction: column; gap: 8px; }
+.room-row {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  background: #1c150a;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 10px 12px;
+}
+.room-game {
+  font-weight: 700; color: var(--gold2);
+  border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px;
+  white-space: nowrap;
+}
+.room-row-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 280px; }
+.room-row-meta { color: var(--muted); font-size: 13px; }
+.room-row .btn { margin-left: auto; }
+.room-lock { color: var(--gold2); }
+
+/* ---------- 房间顶栏 ---------- */
+.room-name { color: var(--text); font-size: 14px; font-weight: 600; }
 
 .howto {
   margin-top: 28px;
@@ -338,6 +372,30 @@ main { max-width: 1180px; margin: 0 auto; padding: 0 16px 48px; }
 .modal h3 { margin: 0 0 10px; }
 .modal input { width: 100%; margin: 8px 0; }
 .modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; flex-wrap: wrap; }
+.game-eval { font-size: 19px; font-weight: 700; color: var(--gold2); margin: 8px 0; }
+
+/* ---------- 弹窗表单 ---------- */
+.form-group { margin: 14px 0; }
+.form-label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+.form-note { font-size: 13px; color: var(--muted); margin: 4px 0 0; }
+.radio-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.radio-pill input { position: absolute; opacity: 0; pointer-events: none; }
+.radio-pill span {
+  display: inline-block;
+  border: 1px solid var(--line);
+  background: #1c150a;
+  border-radius: 9px;
+  padding: 8px 14px;
+  cursor: pointer;
+  user-select: none;
+}
+.radio-pill input:checked + span {
+  background: linear-gradient(180deg, var(--gold2), var(--gold));
+  color: #241a05; font-weight: 700; border-color: #a97c2e;
+}
+.radio-pill input:focus-visible + span { box-shadow: 0 0 0 2px rgba(212, 162, 78, 0.4); }
+.check-row { display: flex; align-items: center; gap: 8px; margin: 14px 0; font-size: 14px; }
+.check-row input { width: auto; margin: 0; accent-color: var(--gold); }
 
 #toast-root {
   position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);

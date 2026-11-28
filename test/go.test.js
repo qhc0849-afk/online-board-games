@@ -186,6 +186,88 @@ test('数子等价性：黑子数超过半数+3.75 即黑胜', () => {
   assert.equal(score(s2).winner, 'white');
 });
 
+test('AI 5 档：开局与中局每档返回合法着法且不超时（9 路）', () => {
+  // 中局：9 路星位附近 8 手
+  let mid = createGame({ size: 9 });
+  for (const m of [
+    { x: 2, y: 2 }, { x: 6, y: 2 },
+    { x: 2, y: 6 }, { x: 6, y: 6 },
+    { x: 4, y: 4 }, { x: 3, y: 5 },
+    { x: 5, y: 3 }, { x: 4, y: 6 },
+  ]) {
+    mid = applyMove(mid, m).state;
+  }
+  // 耗时上限：1-2 档 200ms、3 档 800ms、4-5 档目标 2000ms（最坏不超过 3000ms）
+  const limit = { 1: 200, 2: 200, 3: 800, 4: 3000, 5: 3000 };
+  for (const s of [createGame({ size: 9 }), mid]) {
+    const legal = legalMoves(s);
+    for (let level = 1; level <= 5; level++) {
+      const t0 = Date.now();
+      const mv = aiMove(s, level);
+      const dt = Date.now() - t0;
+      assert.ok(mv, `level${level} 应返回着法`);
+      assert.ok(
+        legal.some((m) => (m.pass === true && mv.pass === true) || (m.x === mv.x && m.y === mv.y)),
+        `level${level} 的着法必须合法：${JSON.stringify(mv)}`,
+      );
+      assert.ok(dt <= limit[level], `level${level} 耗时 ${dt}ms 超限（上限 ${limit[level]}ms）`);
+    }
+  }
+});
+
+test('AI 5 档：19 路开局每档返回合法着法且不超时', () => {
+  const s = createGame({ size: 19 });
+  const limit = { 1: 200, 2: 200, 3: 800, 4: 3000, 5: 3000 };
+  const legal = legalMoves(s);
+  for (let level = 1; level <= 5; level++) {
+    const t0 = Date.now();
+    const mv = aiMove(s, level);
+    const dt = Date.now() - t0;
+    assert.ok(mv && mv.pass !== true, `level${level} 开局应落子而非停一手`);
+    assert.ok(
+      legal.some((m) => m.x === mv.x && m.y === mv.y),
+      `level${level} 的着法必须合法：${JSON.stringify(mv)}`,
+    );
+    assert.ok(dt <= limit[level], `level${level} 耗时 ${dt}ms 超限（上限 ${limit[level]}ms）`);
+  }
+});
+
+test('AI L5：救被打吃的棋串而非贪吃；L3 会贪吃', () => {
+  // 黑两子 (4,4)(5,4) 只剩 (5,5) 一气；白子 (1,1) 只剩 (1,2) 一气。
+  // 1 层贪心会走 (1,2) 提掉白子（+100），却放任己方两子下手被提；
+  // L4/L5 应走 (5,5) 救棋
+  const s = mkState([
+    [4, 4, 'black'], [5, 4, 'black'],
+    [3, 4, 'white'], [6, 4, 'white'], [4, 3, 'white'], [5, 3, 'white'], [4, 5, 'white'],
+    [1, 1, 'white'],
+    [0, 1, 'black'], [2, 1, 'black'], [1, 0, 'black'],
+  ]);
+  const mv3 = aiMove(s, 3);
+  assert.deepEqual([mv3.x, mv3.y], [1, 2], `L3 应贪吃 (1,2)，实际走了 ${JSON.stringify(mv3)}`);
+  for (const level of [4, 5]) {
+    const mv = aiMove(s, level);
+    assert.deepEqual([mv.x, mv.y], [5, 5], `level${level} 应救棋 (5,5)，实际走了 ${JSON.stringify(mv)}`);
+  }
+});
+
+test('AI L1：会随手走棋，L5 每次走同一着法', () => {
+  // 9 路中局 L1 跑 40 次：30% 随手棋，着法应不止一种；L5 无随机性，走法应确定
+  let mid = createGame({ size: 9 });
+  for (const m of [
+    { x: 2, y: 2 }, { x: 6, y: 2 },
+    { x: 2, y: 6 }, { x: 6, y: 6 },
+    { x: 4, y: 4 }, { x: 3, y: 5 },
+    { x: 5, y: 3 }, { x: 4, y: 6 },
+  ]) {
+    mid = applyMove(mid, m).state;
+  }
+  const seen = new Set();
+  for (let i = 0; i < 40; i++) seen.add(JSON.stringify(aiMove(mid, 1)));
+  assert.ok(seen.size >= 2, `L1 40 次应走出至少两种着法，实际 ${seen.size} 种`);
+  const first = JSON.stringify(aiMove(mid, 5));
+  for (let i = 0; i < 2; i++) assert.equal(JSON.stringify(aiMove(mid, 5)), first, 'L5 走法应确定');
+});
+
 test('AI：返回合法着法；有提子机会时优先提子', () => {
   // 白子 (1,1) 只剩 (1,2) 一气，轮到黑方，AI 应提掉
   const s = mkState([

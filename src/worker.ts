@@ -1,8 +1,9 @@
 // Worker 入口：路由 /api/* 与 /ws/*，其余走静态资源。
 //
-// 路由（见 CONTRACT.md）：
-// - POST /api/rooms        建房 -> { roomId, code }（经 Lobby 统一分配房间码）
-// - POST /api/rooms/join   { code } -> { roomId }
+// 路由（见 CONTRACT.md 与 .contract-backend.md）：
+// - POST /api/rooms        建房 -> { roomId, code, name, public }（经 Lobby 统一分配/校验房间码）
+// - GET  /api/rooms?game=  房间列表 -> { rooms: [...] }（只含公开且可加入的房）
+// - POST /api/rooms/join   { code?, roomId?, password? } -> { roomId }
 // - GET  /api/health      健康检查
 // - GET  /ws?room=&name=  进房 WS，升级后转给 Room DO（ROOM.idFromName(roomId)）
 // - GET  /ws/match?...    匹配 WS，升级后转给 Lobby DO 单例（LOBBY.idFromName('global')）
@@ -10,7 +11,7 @@
 // 非 WS 请求访问 /ws* 返回 426。
 
 import type { GameType } from './protocol';
-import { GAME_TYPES, resolveGoSize } from './room';
+import { GAME_TYPES, resolveSize } from './room';
 
 export { Room } from './room';
 export { Lobby } from './lobby';
@@ -29,7 +30,14 @@ function json(data: unknown, status = 200): Response {
 }
 
 async function handleCreateRoom(request: Request, env: Env): Promise<Response> {
-  let body: { game?: unknown; size?: unknown };
+  let body: {
+    game?: unknown;
+    size?: unknown;
+    name?: unknown;
+    code?: unknown;
+    password?: unknown;
+    public?: unknown;
+  };
   try {
     body = (await request.json()) as typeof body;
   } catch {
@@ -39,39 +47,69 @@ async function handleCreateRoom(request: Request, env: Env): Promise<Response> {
     return json({ error: 'invalid game' }, 400);
   }
   const game = body.game as GameType;
-  if (game === 'go' && resolveGoSize(body.size) === null) {
+  // 棋盘大小由客户端传已解析的数字（围棋 9/13/19、五子棋 9/13/15、象棋固定 9），
+  // 后端只做校验，不做“小/中/大”映射。
+  if (resolveSize(game, body.size) === null) {
     return json({ error: 'invalid size' }, 400);
   }
-  // 建房经由 Lobby：统一分配 6 位房间码、调 Room DO 初始化、登记映射。
+  // 建房经由 Lobby：统一分配/校验 6 位房间码、调 Room DO 初始化、登记映射与列表。
+  // name / code / password / public 原样透传给 Lobby（密码只在 Room DO 里算摘要保存）。
   const lobby = env.LOBBY.get(env.LOBBY.idFromName('global'));
   return lobby.fetch(
     new Request('http://do/create', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ game, size: body.size }),
+      body: JSON.stringify({
+        game,
+        size: body.size,
+        name: body.name,
+        code: body.code,
+        password: body.password,
+        public: body.public,
+      }),
     }),
   );
 }
 
 async function handleJoinRoom(request: Request, env: Env): Promise<Response> {
-  let body: { code?: unknown };
+  let body: { code?: unknown; roomId?: unknown; password?: unknown };
   try {
     body = (await request.json()) as typeof body;
   } catch {
     return json({ error: 'invalid JSON' }, 400);
   }
-  const code = String(body.code ?? '');
-  if (!/^\d{6}$/.test(code)) {
+  // code 与 roomId 二选一：列表里点房间用 roomId，手动输码用 code。
+  const code = typeof body.code === 'string' && body.code !== '' ? body.code : undefined;
+  const roomId = typeof body.roomId === 'string' && body.roomId !== '' ? body.roomId : undefined;
+  if (code !== undefined && !/^\d{6}$/.test(code)) {
     return json({ error: 'invalid code' }, 400);
+  }
+  if (code === undefined && roomId === undefined) {
+    return json({ error: 'code or roomId required' }, 400);
   }
   const lobby = env.LOBBY.get(env.LOBBY.idFromName('global'));
   return lobby.fetch(
     new Request('http://do/lookup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code }),
+      body: JSON.stringify({
+        code,
+        roomId,
+        password: typeof body.password === 'string' ? body.password : '',
+      }),
     }),
   );
+}
+
+async function handleListRooms(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  const game = url.searchParams.get('game');
+  if (game !== null && game !== '' && !GAME_TYPES.includes(game as GameType)) {
+    return json({ error: 'invalid game' }, 400);
+  }
+  const lobby = env.LOBBY.get(env.LOBBY.idFromName('global'));
+  const qs = game ? `?game=${encodeURIComponent(game)}` : '';
+  return lobby.fetch(new Request(`http://do/list${qs}`, { method: 'GET' }));
 }
 
 function isWebSocketUpgrade(request: Request): boolean {
@@ -87,6 +125,10 @@ async function handleFetch(request: Request, env: Env): Promise<Response> {
 
   if (url.pathname === '/api/rooms' && request.method === 'POST') {
     return handleCreateRoom(request, env);
+  }
+
+  if (url.pathname === '/api/rooms' && request.method === 'GET') {
+    return handleListRooms(request, env);
   }
 
   if (url.pathname === '/api/rooms/join' && request.method === 'POST') {

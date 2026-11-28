@@ -18,7 +18,9 @@ export function normalizeBoard(game, state) {
       if (p) pieces.push({ x: i % 9, y: Math.floor(i / 9), color: p.c, piece: p });
     }
   } else {
-    const size = game === 'gomoku' ? 15 : (state.size || 9);
+    // 五子棋：逻辑侧以后可能支持 createGame({ size })（9/13/15），
+    // 棋盘大小跟 state.size 走；当前逻辑固定 15 路时 state.size 为空， fallback 15。
+    const size = game === 'gomoku' ? (state.size || 15) : (state.size || 9);
     const b = state.board;
     if (Array.isArray(b) || (b && typeof b.length === 'number')) {
       const flat = Array.isArray(b) && Array.isArray(b[0]) ? b.flat() : b;
@@ -452,7 +454,11 @@ export function createBoard(canvas, opts = {}) {
 
     // 最后一手标记
     if (meta.lastMove) {
-      const lm = meta.lastMove.to || meta.lastMove;
+      // lastMove 可能是 {x,y}（五子棋/围棋），也可能是象棋着法 {from:[x,y], to:[x,y]}，
+      // to 可能是 [x,y] 数组或 {x,y} 对象——三种形状都要归一化成 {x, y} 再画，
+      // 否则象棋的标记会因 lm.x 为 undefined 而画不出来。
+      const raw = meta.lastMove.to || meta.lastMove;
+      const lm = Array.isArray(raw) ? { x: raw[0], y: raw[1] } : raw;
       if (lm && typeof lm.x === 'number') {
         const { px, py } = pointToPixel(lm.x, lm.y);
         ctx.save();

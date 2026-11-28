@@ -223,6 +223,79 @@ test('AI：各档返回合法着法；开局不超时', () => {
   }
 });
 
+test('AI 5 档：开局与中局每档返回合法着法且不超时', () => {
+  // 中局：红炮二平五、黑马 8 进 7、红马二进三、黑车 9 平 8 之后
+  let mid = createGame();
+  for (const m of [
+    { from: [1, 7], to: [4, 7] },
+    { from: [7, 0], to: [6, 2] },
+    { from: [1, 9], to: [2, 7] },
+    { from: [8, 0], to: [7, 0] },
+  ]) {
+    const r = applyMove(mid, m);
+    assert.equal(r.events.illegal, undefined, `中局着法 ${JSON.stringify(m)} 应合法`);
+    mid = r.state;
+  }
+  // 耗时上限：1-2 档 200ms、3 档 800ms、4-5 档目标 2000ms（最坏不超过 3000ms）
+  const limit = { 1: 200, 2: 200, 3: 800, 4: 3000, 5: 3000 };
+  for (const s of [createGame(), mid]) {
+    const legal = legalMoves(s);
+    for (let level = 1; level <= 5; level++) {
+      const t0 = Date.now();
+      const mv = aiMove(s, level);
+      const dt = Date.now() - t0;
+      assert.ok(mv, `level${level} 应返回着法`);
+      assert.ok(
+        legal.some(
+          (m) =>
+            m.from[0] === mv.from[0] && m.from[1] === mv.from[1] &&
+            m.to[0] === mv.to[0] && m.to[1] === mv.to[1],
+        ),
+        `level${level} 的着法必须合法：${JSON.stringify(mv)}`,
+      );
+      assert.ok(dt <= limit[level], `level${level} 耗时 ${dt}ms 超限（上限 ${limit[level]}ms）`);
+    }
+  }
+});
+
+test('AI L4/L5：一步将死时能将死', () => {
+  // 红车 (4,4) 沿将帅线走到任意一格都将军成绝杀（双马封住黑将逃路）；
+  // AI 走出的着法必须立即将死黑方（不指定具体一格）
+  const s = mkState([
+    [4, 9, 'K', 'red'],
+    [4, 0, 'K', 'black'],
+    [4, 4, 'R', 'red'],
+    [2, 2, 'N', 'red'],
+    [6, 2, 'N', 'red'],
+  ]);
+  for (const level of [4, 5]) {
+    const mv = aiMove(s, level);
+    const r = applyMove(s, mv);
+    assert.equal(r.state.winner, 'red', `level${level} 应一步将死，实际走了 ${JSON.stringify(mv)}`);
+    assert.equal(r.events.reason, '将死');
+  }
+});
+
+test('AI L1：会随手走棋，L5 每次走同一着法', () => {
+  // 开局 L1 跑 40 次：25% 随手棋，着法应不止一种；L5 无随机性，走法应确定
+  const s = createGame();
+  const seen = new Set();
+  for (let i = 0; i < 40; i++) seen.add(JSON.stringify(aiMove(s, 1)));
+  assert.ok(seen.size >= 2, `L1 40 次应走出至少两种着法，实际 ${seen.size} 种`);
+  // 中局 L5 确定性（开局 L5 每次约 2 秒，用中局测）
+  let mid = createGame();
+  for (const m of [
+    { from: [1, 7], to: [4, 7] },
+    { from: [7, 0], to: [6, 2] },
+    { from: [1, 9], to: [2, 7] },
+    { from: [8, 0], to: [7, 0] },
+  ]) {
+    mid = applyMove(mid, m).state;
+  }
+  const first = JSON.stringify(aiMove(mid, 5));
+  for (let i = 0; i < 2; i++) assert.equal(JSON.stringify(aiMove(mid, 5)), first, 'L5 走法应确定');
+});
+
 test('AI：有吃子机会时倾向吃子；着法字符串往返', () => {
   // 红炮可吃黑马（隔子），AI 应优先考虑吃子（双将不在同列，避免将帅照面干扰）
   const s = mkState([
