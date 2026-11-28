@@ -1,0 +1,4 @@
+node_modules/
+.wrangler/
+# 生成物：scripts/sync-shared.mjs 在 build/dev/deploy 前自动生成，不提交
+public/shared/

@@ -1,0 +1,32 @@
+# 在线象棋 / 围棋 / 五子棋真人对战
+# Cloudflare Workers + Durable Objects（Room、Lobby）+ 静态资源
+name = "online-board-games"
+main = "src/worker.ts"
+compatibility_date = "2025-01-01"
+
+# Durable Objects：ROOM 一个房间一个实例；LOBBY 全局单例（匹配队列 + 房间码映射）
+[[durable_objects.bindings]]
+name = "ROOM"
+class_name = "Room"
+
+[[durable_objects.bindings]]
+name = "LOBBY"
+class_name = "Lobby"
+
+# 注意：wrangler 4.169 不再接受旧式 [[durable_objects.migrations]] 写法
+#（config schema 里已无 migrations 字段，写了会被当作“意外字段”忽略，
+# 导致 DO 类不被创建）。新式写法是在顶层 [exports] 声明 DO 导出，
+# 与 migrations 互斥。见 README.md「部署说明」。
+[exports.Room]
+type = "durable-object"
+storage = "sqlite"
+
+[exports.Lobby]
+type = "durable-object"
+storage = "sqlite"
+
+# 静态资源：public/ 直接托管（无前端构建），SPA 单页回退
+[assets]
+directory = "./public"
+binding = "ASSETS"
+not_found_handling = "single-page-application"

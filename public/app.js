@@ -1,0 +1,1065 @@
+// app.js —— SPA 入口：首页 / 房间 / 教程三视图，联机 WS 接线 + 人机对战
+// 联机协议以 CONTRACT.md 为准；后端未就绪时人机与教程仍可离线使用。
+
+import { sound } from './sound.js';
+import { createBoard } from './boards.js';
+import {
+  loadShared, TUTORIALS, lessonsFor, createTutorialRunner,
+  isLessonDone, GAME_NAMES,
+} from './tutorial.js';
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+
+const NAME_KEY = 'obg_name';
+const COLOR_LABEL = { black: '黑方', white: '白方', red: '红方', draw: '和棋' };
+
+// ---------- 昵称 ----------
+function randomName() {
+  return '棋友' + String(Math.floor(1000 + Math.random() * 9000));
+}
+function getNickname() {
+  try { return localStorage.getItem(NAME_KEY) || ''; } catch (e) { return ''; }
+}
+function setNickname(name) {
+  try { localStorage.setItem(NAME_KEY, name); } catch (e) {}
+  const el = $('#nickname-display');
+  if (el) el.textContent = '你好，' + name;
+}
+
+// ---------- 提示 ----------
+function toast(msg, ms = 2600) {
+  const root = $('#toast-root');
+  if (!root) return;
+  const t = document.createElement('div');
+  t.className = 'toast';
+  t.textContent = msg;
+  root.appendChild(t);
+  requestAnimationFrame(() => t.classList.add('show'));
+  setTimeout(() => {
+    t.classList.remove('show');
+    setTimeout(() => t.remove(), 300);
+  }, ms);
+}
+
+// ---------- 视图切换 ----------
+const VIEWS = ['home', 'room', 'tutorial'];
+function showView(name) {
+  for (const v of VIEWS) {
+    const el = $('#view-' + v);
+    if (el) el.classList.toggle('active', v === name);
+  }
+  window.scrollTo({ top: 0 });
+}
+
+// ---------- 连接状态 ----------
+function setConn(status, text) {
+  const dot = $('#conn-dot');
+  const label = $('#conn-text');
+  if (dot) dot.className = 'conn-dot ' + status;
+  if (label) label.textContent = text;
+}
+
+// ---------- 对话框 ----------
+function showModal(html) {
+  const root = $('#modal-root');
+  root.innerHTML = `<div class="modal-mask"><div class="modal">${html}</div></div>`;
+  root.hidden = false;
+  return root.querySelector('.modal');
+}
+function closeModal() {
+  const root = $('#modal-root');
+  root.hidden = true;
+  root.innerHTML = '';
+}
+
+// ---------- 昵称弹窗 ----------
+function askNickname() {
+  const current = getNickname();
+  const modal = showModal(`
+    <h3>给自己起个昵称</h3>
+    <p class="muted">昵称会显示给对手和聊天栏里，保存在本机浏览器。</p>
+    <input id="input-nickname" maxlength="16" placeholder="例如：棋友9527" value="${current.replace(/"/g, '&quot;')}">
+    <div class="modal-actions">
+      <button class="btn" id="btn-random-name">随机一个</button>
+      <button class="btn primary" id="btn-save-name">确定</button>
+    </div>`);
+  const input = modal.querySelector('#input-nickname');
+  input.focus();
+  input.select();
+  const save = () => {
+    const name = (input.value.trim() || randomName()).slice(0, 16);
+    setNickname(name);
+    closeModal();
+  };
+  modal.querySelector('#btn-save-name').addEventListener('click', save);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); });
+  modal.querySelector('#btn-random-name').addEventListener('click', () => {
+    input.value = randomName();
+    input.focus();
+  });
+}
+
+// ---------- 会话状态 ----------
+const session = {
+  mode: null, // 'online' | 'ai'
+  game: null,
+  size: 9,
+  roomId: null,
+  code: null,
+  ws: null,
+  matchWs: null,
+  myColor: null,
+  spectating: false,
+  players: [],
+  state: null,
+  history: [],
+  chat: [],
+  status: null,
+  selected: null,
+  mod: null,
+  ai: null, // { level, humanColor, aiColor, states: [], moves: [], thinking: false }
+  reconnectAttempts: 0,
+  shouldReconnect: false,
+  over: false,
+};
+
+let board = null; // createBoard 实例
+let lastMove = null;
+let myTurnNotified = false;
+
+// ---------- 棋盘 ----------
+function ensureBoard() {
+  if (board) return board;
+  const canvas = $('#board-canvas');
+  board = createBoard(canvas, {
+    game: session.game,
+    size: session.size,
+    onPoint: handleBoardPoint,
+  });
+  return board;
+}
+
+function turnOf(state, game) {
+  if (!state) return null;
+  if (state.turn) return state.turn;
+  if (state.current) return state.current;
+  if (typeof state.moveCount === 'number') {
+    if (game === 'xiangqi') return state.moveCount % 2 === 0 ? 'red' : 'black';
+    return state.moveCount % 2 === 0 ? 'black' : 'white';
+  }
+  return null;
+}
+
+function isMyTurn() {
+  if (!session.state || !session.myColor) return false;
+  return turnOf(session.state, session.game) === session.myColor;
+}
+
+function turnColorOf(state) {
+  return turnOf(state, session.game);
+}
+
+function syncBoard(meta = {}) {
+  if (!board || !session.state) return;
+  const turn = turnColorOf(session.state);
+  board.setState(session.state, {
+    lastMove,
+    selected: session.selected,
+    myTurn: isMyTurn() && !session.over,
+    interactive: !session.spectating && !session.over,
+    turnColor: turn,
+    ...meta,
+  });
+}
+
+// ---------- 着法记录 ----------
+function moveLabel(move) {
+  if (!move) return '';
+  if (move.pass) return '停一手';
+  try {
+    if (session.mod && session.mod.moveToString) return session.mod.moveToString(move);
+  } catch (e) {}
+  if (move.from) return `(${move.from[0]},${move.from[1]})→(${move.to[0]},${move.to[1]})`;
+  return `(${move.x},${move.y})`;
+}
+
+function renderHistory() {
+  const list = $('#moves-list');
+  if (!list) return;
+  list.innerHTML = session.history.map((m, i) =>
+    `<li class="${i === session.history.length - 1 ? 'latest' : ''}">
+      <span class="move-no">${i + 1}</span>
+      <span class="move-text">${escapeHtml(moveLabel(m))}</span>
+    </li>`).join('') || '<li class="empty">暂无着法</li>';
+  list.scrollTop = list.scrollHeight;
+  const count = $('#moves-count');
+  if (count) count.textContent = `共 ${session.history.length} 手`;
+}
+
+// ---------- 双方信息 ----------
+function renderPlayers() {
+  const box = $('#players-box');
+  if (!box) return;
+  const turn = turnOf(session.state, session.game);
+  const mk = (p, fallbackName) => {
+    const name = p ? p.name : fallbackName;
+    const color = p ? p.color : null;
+    const isMe = p && p.name === getNickname() && !session.spectating;
+    const isTurn = color && turn === color && !session.over;
+    const conn = p ? (p.connected === false ? '已断线' : '在线') : '等待加入';
+    return `<div class="player ${isTurn ? 'turn' : ''} ${isMe ? 'me' : ''}">
+      <span class="piece-dot ${color || 'empty'}"></span>
+      <span class="player-name">${escapeHtml(name)}${isMe ? '（你）' : ''}</span>
+      <span class="player-meta">${color ? COLOR_LABEL[color] + ' · ' : ''}${conn}</span>
+    </div>`;
+  };
+  if (session.mode === 'ai') {
+    const human = { name: getNickname(), color: session.ai.humanColor, connected: true };
+    const aiName = '电脑 · ' + ['简单', '中等', '困难'][session.ai.level - 1];
+    const ai = { name: aiName, color: session.ai.aiColor, connected: true };
+    const first = session.ai.humanColor === firstColor(session.game) ? human : ai;
+    const second = first === human ? ai : human;
+    box.innerHTML = mk(first) + mk(second);
+  } else {
+    const first = session.players[0];
+    const second = session.players[1];
+    box.innerHTML = mk(first, '等待对手…') + mk(second, '等待对手…');
+  }
+}
+
+function firstColor(game) {
+  return game === 'xiangqi' ? 'red' : 'black';
+}
+function otherColor(game, color) {
+  if (game === 'xiangqi') return color === 'red' ? 'black' : 'red';
+  return color === 'black' ? 'white' : 'black';
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c]));
+}
+
+// ---------- 聊天 ----------
+function addChatMsg({ name, text, ts, system }) {
+  const log = $('#chat-log');
+  if (!log) return;
+  const time = ts ? new Date(ts).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) : '';
+  const div = document.createElement('div');
+  div.className = 'chat-msg' + (system ? ' system' : '') + (name === getNickname() ? ' mine' : '');
+  div.innerHTML = system
+    ? `<span class="chat-text">${escapeHtml(text)}</span>`
+    : `<div class="chat-head"><span class="chat-name">${escapeHtml(name)}</span><span class="chat-time">${time}</span></div>
+       <div class="chat-text">${escapeHtml(text)}</div>`;
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+}
+
+function sendChat() {
+  const input = $('#chat-input');
+  const text = input.value.trim();
+  if (!text) return;
+  if (text.length > 200) { toast('聊天消息最多 200 字'); return; }
+  if (session.mode === 'ai') { toast('人机对战暂不支持聊天'); return; }
+  if (!session.ws || session.ws.readyState !== WebSocket.OPEN) { toast('未连接到房间，消息发不出去'); return; }
+  session.ws.send(JSON.stringify({ t: 'chat', text: text.slice(0, 200) }));
+  input.value = '';
+}
+
+// ---------- 回合横幅 / 遮罩 ----------
+function renderTurnBanner() {
+  const banner = $('#turn-banner');
+  if (!banner) return;
+  if (session.over) { banner.textContent = ''; banner.hidden = true; return; }
+  if (session.mode === 'ai' && session.ai && session.ai.thinking) {
+    banner.hidden = false;
+    banner.textContent = '电脑思考中…';
+    return;
+  }
+  if (!session.state) { banner.hidden = true; return; }
+  if (session.spectating) { banner.hidden = false; banner.textContent = '观战中'; return; }
+  if (isMyTurn()) {
+    banner.hidden = false;
+    banner.textContent = '轮到你了';
+    banner.classList.add('your-turn');
+    if (!myTurnNotified) {
+      myTurnNotified = true;
+      sound.play('turn');
+    }
+  } else {
+    banner.hidden = false;
+    banner.textContent = '对方思考中…';
+    banner.classList.remove('your-turn');
+    myTurnNotified = false;
+  }
+}
+
+function renderWaitingOverlay() {
+  const overlay = $('#board-overlay');
+  if (!overlay) return;
+  if (session.mode === 'online' && session.players.length < 2 && !session.over) {
+    overlay.hidden = false;
+    overlay.innerHTML = `<div class="waiting-box">
+      <div class="spinner"></div>
+      <p>等待对手加入…</p>
+      <p class="room-code-big">房间码：<b>${escapeHtml(session.code || '')}</b></p>
+      <button class="btn" id="btn-copy-code-2">复制房间码</button>
+    </div>`;
+    const btn = overlay.querySelector('#btn-copy-code-2');
+    if (btn) btn.addEventListener('click', copyRoomCode);
+  } else {
+    overlay.hidden = true;
+    overlay.innerHTML = '';
+  }
+}
+
+// ---------- 房间视图 ----------
+function enterRoomView() {
+  showView('room');
+  $('#room-title').textContent = GAME_NAMES[session.game] +
+    (session.game === 'go' ? `（${session.size} 路）` : '');
+  $('#room-code').textContent = session.code ? `房间码 ${session.code}` : '人机对战';
+  $('#btn-copy-code').style.display = session.code ? '' : 'none';
+  $('#btn-undo').style.display = session.mode === 'ai' ? '' : 'none';
+  $('#btn-pass').style.display = session.game === 'go' ? '' : 'none';
+  $('#chat-input').disabled = session.mode === 'ai';
+  $('#chat-input').placeholder = session.mode === 'ai' ? '人机模式暂不支持聊天' : '输入消息，Enter 发送（最多 200 字）';
+  $('#chat-log').innerHTML = '';
+  session.history = [];
+  renderHistory();
+  renderPlayers();
+  renderTurnBanner();
+  renderWaitingOverlay();
+  setRoomTab('board');
+  if (board) {
+    board.setGame(session.game, session.size);
+  }
+  ensureBoard();
+  syncBoard();
+}
+
+function setRoomTab(tab) {
+  const view = $('#view-room');
+  if (view) view.dataset.tab = tab;
+  $$('.mtab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+}
+
+// ---------- 棋盘点按 ----------
+function handleBoardPoint(x, y) {
+  if (!session.state || session.over) return;
+  if (session.spectating) { toast('观战中不能落子'); return; }
+  if (!isMyTurn()) { toast('还没轮到你'); return; }
+
+  if (session.game === 'xiangqi') {
+    handleXiangqiPoint(x, y);
+    return;
+  }
+  const move = { x, y };
+  if (session.mode === 'ai') {
+    applyLocalMove(move);
+  } else {
+    if (session.mod) {
+      const legal = session.mod.legalMoves(session.state);
+      if (!legal.some((m) => JSON.stringify(m) === JSON.stringify(move))) {
+        sound.play('error');
+        toast('这步不合法');
+        return;
+      }
+    }
+    sendMove(move);
+  }
+}
+
+function handleXiangqiPoint(x, y) {
+  const myColor = session.myColor;
+  const piece = session.state.board[y * 9 + x];
+  if (session.selected) {
+    const [sx, sy] = session.selected;
+    if (sx === x && sy === y) {
+      session.selected = null;
+      syncBoard();
+      return;
+    }
+    if (piece && piece.c === myColor) {
+      session.selected = [x, y];
+      sound.play('select');
+      syncBoard({ hints: legalTargetsFrom(sx, sy) });
+      return;
+    }
+    const move = { from: [sx, sy], to: [x, y] };
+    session.selected = null;
+    if (session.mode === 'ai') {
+      applyLocalMove(move);
+    } else {
+      if (session.mod) {
+        const legal = session.mod.legalMoves(session.state);
+        if (!legal.some((m) => JSON.stringify(m) === JSON.stringify(move))) {
+          sound.play('error');
+          toast('这步不合法');
+          syncBoard();
+          return;
+        }
+      }
+      sendMove(move);
+    }
+    return;
+  }
+  if (piece && piece.c === myColor) {
+    session.selected = [x, y];
+    sound.play('select');
+    syncBoard({ hints: legalTargetsFrom(x, y) });
+  }
+}
+
+function legalTargetsFrom(x, y) {
+  if (!session.mod) return [];
+  try {
+    return session.mod.legalMoves(session.state)
+      .filter((m) => m.from && m.from[0] === x && m.from[1] === y)
+      .map((m) => ({ x: m.to[0], y: m.to[1] }));
+  } catch (e) { return []; }
+}
+
+function sendMove(move) {
+  if (!session.ws || session.ws.readyState !== WebSocket.OPEN) {
+    toast('未连接到房间');
+    return;
+  }
+  session.ws.send(JSON.stringify({ t: 'move', move }));
+}
+
+// ---------- 人机对战 ----------
+async function startAiGame(game, level, side, size) {
+  let mod;
+  try {
+    mod = await loadShared(game);
+  } catch (e) {
+    toast('棋类逻辑模块尚未就绪（./shared/' + game + '.js 加载失败）');
+    return;
+  }
+  session.mode = 'ai';
+  session.game = game;
+  session.size = size || 9;
+  session.code = null;
+  session.roomId = null;
+  session.mod = mod;
+  session.over = false;
+  session.myColor = null;
+  session.spectating = false;
+  session.players = [];
+  const humanColor = side === 'random'
+    ? (Math.random() < 0.5 ? firstColor(game) : otherColor(game, firstColor(game)))
+    : side;
+  const options = game === 'go' ? { size: session.size, komi: 7.5 } : {};
+  const state = mod.createGame(options);
+  session.state = state;
+  session.ai = {
+    level,
+    humanColor,
+    aiColor: otherColor(game, humanColor),
+    states: [state],
+    moves: [],
+    thinking: false,
+  };
+  session.myColor = humanColor;
+  lastMove = null;
+  session.selected = null;
+  myTurnNotified = false;
+  enterRoomView();
+  addChatMsg({ system: true, text: `人机对战开始，你执${COLOR_LABEL[humanColor]}，难度${['简单', '中等', '困难'][level - 1]}。悔棋仅人机可用。` });
+  maybeAiMove();
+}
+
+function applyLocalMove(move) {
+  const mod = session.mod;
+  const legal = mod.legalMoves(session.state);
+  if (!legal.some((m) => JSON.stringify(m) === JSON.stringify(move))) {
+    sound.play('error');
+    toast('这步不合法');
+    return;
+  }
+  const result = mod.applyMove(session.state, move);
+  session.state = result.state;
+  session.ai.states.push(result.state);
+  session.ai.moves.push(move);
+  session.history.push(move);
+  lastMove = move;
+  playMoveSound(result.events);
+  renderHistory();
+  renderPlayers();
+  syncBoard();
+  renderTurnBanner();
+  checkLocalGameOver(result);
+  if (!session.over) maybeAiMove();
+}
+
+function maybeAiMove() {
+  if (!session.ai || session.over) return;
+  if (turnOf(session.state, session.game) !== session.ai.aiColor) return;
+  session.ai.thinking = true;
+  renderTurnBanner();
+  setTimeout(() => {
+    if (!session.ai || session.over) return;
+    const move = session.mod.aiMove(session.state, session.ai.level);
+    session.ai.thinking = false;
+    if (!move) {
+      checkLocalGameOver(null);
+      renderTurnBanner();
+      return;
+    }
+    const result = session.mod.applyMove(session.state, move);
+    session.state = result.state;
+    session.ai.states.push(result.state);
+    session.ai.moves.push(move);
+    session.history.push(move);
+    lastMove = move;
+    playMoveSound(result.events);
+    renderHistory();
+    renderPlayers();
+    syncBoard();
+    renderTurnBanner();
+    checkLocalGameOver(result);
+  }, 350);
+}
+
+function playMoveSound(events) {
+  if (events && Array.isArray(events.captured) && events.captured.length > 0) sound.play('capture');
+  else if (events && events.check) sound.play('check');
+  else sound.play('place');
+}
+
+function checkLocalGameOver(result) {
+  const st = session.mod.status(session.state);
+  if (st.phase === 'finished') {
+    session.over = true;
+    showGameOver(st.winner, st.reason || '');
+  }
+}
+
+function undoAiMove() {
+  if (session.mode !== 'ai' || !session.ai) return;
+  if (session.ai.thinking) { toast('电脑思考中，稍等一下'); return; }
+  const n = session.ai.states.length;
+  if (n <= 1) { toast('没有可悔的棋'); return; }
+  // 退回两手（自己 + 电脑），若电脑还没走则退一手
+  const steps = n >= 3 ? 2 : 1;
+  for (let i = 0; i < steps; i++) {
+    session.ai.states.pop();
+    session.ai.moves.pop();
+    session.history.pop();
+  }
+  session.state = session.ai.states[session.ai.states.length - 1];
+  lastMove = session.history[session.history.length - 1] || null;
+  session.over = false;
+  session.selected = null;
+  renderHistory();
+  renderPlayers();
+  syncBoard();
+  renderTurnBanner();
+  toast('已悔棋');
+}
+
+// ---------- 胜负结算 ----------
+function showGameOver(winner, reason) {
+  session.over = true;
+  renderPlayers();
+  renderTurnBanner();
+  renderWaitingOverlay();
+  const me = session.mode === 'ai' ? session.ai.humanColor : session.myColor;
+  let title = '对局结束';
+  if (winner === 'draw') title = '和棋！';
+  else if (winner && me && winner === me) { title = '你赢了！'; sound.play('win'); }
+  else if (winner) { title = '你输了'; sound.play('lose'); }
+  const modal = showModal(`
+    <h3>${escapeHtml(title)}</h3>
+    <p>${winner && winner !== 'draw' ? escapeHtml(COLOR_LABEL[winner] || winner) + '获胜' : '双方握手言和'}</p>
+    ${reason ? `<p class="muted">${escapeHtml(reason)}</p>` : ''}
+    <div class="modal-actions">
+      <button class="btn" id="btn-over-home">返回首页</button>
+      <button class="btn primary" id="btn-over-rematch">再来一局</button>
+    </div>`);
+  modal.querySelector('#btn-over-home').addEventListener('click', () => { closeModal(); leaveRoom(); });
+  modal.querySelector('#btn-over-rematch').addEventListener('click', () => { closeModal(); rematch(); });
+}
+
+function rematch() {
+  if (session.mode === 'ai') {
+    const { level, humanColor } = session.ai;
+    const nextSide = otherColor(session.game, humanColor); // 换先
+    void startAiGame(session.game, level, nextSide, session.size);
+    return;
+  }
+  if (session.ws && session.ws.readyState === WebSocket.OPEN) {
+    session.ws.send(JSON.stringify({ t: 'rematch' }));
+    toast('已发送重开请求，等对方确认');
+  }
+}
+
+// ---------- 联机 ----------
+function wsBase() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return proto + '//' + location.host;
+}
+
+async function apiPost(path, body) {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return res.json();
+}
+
+function setOnlineMode(game, size) {
+  session.mode = 'online';
+  session.game = game;
+  session.size = size || 9;
+  session.over = false;
+  session.myColor = null;
+  session.spectating = false;
+  session.players = [];
+  session.state = null;
+  session.history = [];
+  session.selected = null;
+  session.reconnectAttempts = 0;
+  session.shouldReconnect = true;
+  lastMove = null;
+  myTurnNotified = false;
+  loadShared(game).then((m) => { session.mod = m; }).catch(() => { session.mod = null; });
+}
+
+function connectRoom(roomId) {
+  const name = getNickname() || randomName();
+  const url = `${wsBase()}/ws?room=${encodeURIComponent(roomId)}&name=${encodeURIComponent(name)}`;
+  setConn('connecting', '连接中…');
+  const ws = new WebSocket(url);
+  session.ws = ws;
+
+  ws.addEventListener('open', () => {
+    session.reconnectAttempts = 0;
+    setConn('online', '已连接');
+    ws.send(JSON.stringify({ t: 'join', name }));
+  });
+
+  ws.addEventListener('message', (ev) => {
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch (e) { return; }
+    handleServerMessage(msg);
+  });
+
+  ws.addEventListener('close', () => {
+    if (!session.shouldReconnect || session.mode !== 'online') {
+      setConn('offline', '未连接');
+      return;
+    }
+    setConn('offline', '连接断开，正在重连…');
+    addChatMsg({ system: true, text: '连接断开，正在重连…（60 秒内重连可回到座位）' });
+    scheduleReconnect(roomId);
+  });
+
+  ws.addEventListener('error', () => {
+    setConn('offline', '连接失败');
+  });
+}
+
+function scheduleReconnect(roomId) {
+  if (session.reconnectAttempts >= 5) {
+    setConn('offline', '连接断开');
+    toast('连接断开，请点击“重新连接”');
+    showReconnectButton(roomId);
+    return;
+  }
+  const delay = Math.min(1000 * 2 ** session.reconnectAttempts, 16000);
+  session.reconnectAttempts += 1;
+  setTimeout(() => {
+    if (session.shouldReconnect && session.mode === 'online') connectRoom(roomId);
+  }, delay);
+}
+
+function showReconnectButton(roomId) {
+  const banner = $('#turn-banner');
+  if (!banner) return;
+  banner.hidden = false;
+  banner.innerHTML = '连接已断开 <button class="btn small" id="btn-reconnect">重新连接</button>';
+  banner.querySelector('#btn-reconnect').addEventListener('click', () => {
+    session.reconnectAttempts = 0;
+    connectRoom(roomId);
+  });
+}
+
+function handleServerMessage(msg) {
+  switch (msg.t) {
+    case 'state': {
+      const room = msg.room;
+      session.roomId = room.id;
+      session.code = room.code;
+      session.game = room.game;
+      session.size = room.size || session.size;
+      session.players = room.players || [];
+      session.state = room.state;
+      session.history = room.history || [];
+      session.status = room.status;
+      lastMove = session.history[session.history.length - 1] || null;
+      if (board) board.setGame(session.game, session.size);
+      ensureBoard();
+      enterRoomView();
+      (room.chat || []).forEach((c) => addChatMsg(c));
+      renderPlayers();
+      renderHistory();
+      syncBoard();
+      renderTurnBanner();
+      renderWaitingOverlay();
+      break;
+    }
+    case 'joined': {
+      session.myColor = msg.color;
+      session.spectating = !!msg.spectating;
+      if (msg.spectating) toast('房间已满，你以观战身份加入');
+      renderPlayers();
+      syncBoard();
+      renderTurnBanner();
+      break;
+    }
+    case 'players': {
+      session.players = msg.players || [];
+      renderPlayers();
+      renderWaitingOverlay();
+      break;
+    }
+    case 'move': {
+      session.state = msg.state;
+      session.history.push(msg.move);
+      lastMove = msg.move;
+      session.selected = null;
+      playMoveSound(msg.events);
+      if (msg.events && msg.events.check) addChatMsg({ system: true, text: '将军！' });
+      renderHistory();
+      renderPlayers();
+      syncBoard();
+      renderTurnBanner();
+      break;
+    }
+    case 'chat': {
+      addChatMsg({ name: msg.name, text: msg.text, ts: msg.ts });
+      if (msg.name !== getNickname()) sound.play('chat');
+      break;
+    }
+    case 'system': {
+      addChatMsg({ system: true, text: msg.text });
+      break;
+    }
+    case 'gameover': {
+      showGameOver(msg.winner, msg.reason || '');
+      break;
+    }
+    case 'error': {
+      sound.play('error');
+      toast(msg.msg || '操作失败');
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+async function createRoom(game, size) {
+  setOnlineMode(game, size);
+  try {
+    const { roomId, code } = await apiPost('/api/rooms', { game, size: game === 'go' ? size : undefined });
+    session.roomId = roomId;
+    session.code = code;
+    enterRoomView();
+    connectRoom(roomId);
+  } catch (e) {
+    toast('服务器未就绪：创建房间失败，请稍后再试，或先试试人机对战');
+    setConn('offline', '未连接');
+  }
+}
+
+async function joinRoomByCode(game, code) {
+  if (!/^\d{6}$/.test(code)) { toast('房间码是 6 位数字'); return; }
+  setOnlineMode(game, 9);
+  try {
+    const { roomId } = await apiPost('/api/rooms/join', { code });
+    session.roomId = roomId;
+    enterRoomView();
+    connectRoom(roomId);
+  } catch (e) {
+    toast('加入失败：房间码不存在或服务器未就绪');
+  }
+}
+
+function startMatch(game, size) {
+  setOnlineMode(game, size);
+  const name = getNickname() || randomName();
+  const params = new URLSearchParams({ game, name });
+  if (game === 'go') params.set('size', String(size));
+  const url = `${wsBase()}/ws/match?${params.toString()}`;
+  setConn('connecting', '匹配中…');
+  const ws = new WebSocket(url);
+  session.matchWs = ws;
+
+  const modal = showModal(`
+    <h3>正在匹配…</h3>
+    <p class="muted">已进入${GAME_NAMES[game]}匹配队列，配对成功后自动进入房间。</p>
+    <p id="match-position">排队中…</p>
+    <div class="modal-actions">
+      <button class="btn" id="btn-cancel-match">取消匹配</button>
+    </div>`);
+  modal.querySelector('#btn-cancel-match').addEventListener('click', () => {
+    try { ws.close(); } catch (e) {}
+    session.matchWs = null;
+    setConn('offline', '未连接');
+    closeModal();
+  });
+
+  ws.addEventListener('open', () => setConn('connecting', '匹配中…'));
+  ws.addEventListener('message', (ev) => {
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch (e) { return; }
+    if (msg.t === 'waiting') {
+      const p = modal.querySelector('#match-position');
+      if (p) p.textContent = `排队中，前面还有 ${msg.position} 人`;
+    } else if (msg.t === 'matched') {
+      try { ws.close(); } catch (e) {}
+      session.matchWs = null;
+      session.roomId = msg.roomId;
+      session.code = msg.code;
+      closeModal();
+      enterRoomView();
+      connectRoom(msg.roomId);
+    } else if (msg.t === 'error') {
+      toast(msg.msg || '匹配失败');
+      closeModal();
+    }
+  });
+  ws.addEventListener('close', () => {
+    if (session.matchWs === ws) {
+      session.matchWs = null;
+      setConn('offline', '未连接');
+      closeModal();
+    }
+  });
+  ws.addEventListener('error', () => {
+    toast('匹配服务未就绪，请稍后再试，或先试试人机对战');
+    closeModal();
+  });
+}
+
+function leaveRoom() {
+  session.shouldReconnect = false;
+  try {
+    if (session.ws && session.ws.readyState === WebSocket.OPEN) {
+      session.ws.send(JSON.stringify({ t: 'leave' }));
+      session.ws.close();
+    }
+  } catch (e) {}
+  try {
+    if (session.matchWs) session.matchWs.close();
+  } catch (e) {}
+  session.ws = null;
+  session.matchWs = null;
+  session.mode = null;
+  session.over = false;
+  if (board) board.destroy();
+  board = null;
+  setConn('offline', '未连接');
+  showView('home');
+}
+
+function resign() {
+  if (session.over) return;
+  const modal = showModal(`
+    <h3>认输？</h3>
+    <p class="muted">认输后本局直接判负。</p>
+    <div class="modal-actions">
+      <button class="btn" id="btn-cancel-resign">取消</button>
+      <button class="btn primary" id="btn-confirm-resign">确认认输</button>
+    </div>`);
+  modal.querySelector('#btn-cancel-resign').addEventListener('click', closeModal);
+  modal.querySelector('#btn-confirm-resign').addEventListener('click', () => {
+    closeModal();
+    if (session.mode === 'ai') {
+      session.over = true;
+      showGameOver(session.ai.aiColor, '你认输了');
+    } else if (session.ws && session.ws.readyState === WebSocket.OPEN) {
+      session.ws.send(JSON.stringify({ t: 'resign' }));
+    }
+  });
+}
+
+function copyRoomCode() {
+  if (!session.code) return;
+  const done = () => toast('房间码已复制：' + session.code);
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(session.code).then(done, () => toast('复制失败，房间码是 ' + session.code));
+  } else {
+    toast('房间码是 ' + session.code);
+  }
+}
+
+// ---------- 教程视图 ----------
+let tutRunner = null;
+let tutGame = 'gomoku';
+
+function renderTutorial() {
+  showView('tutorial');
+  const tabs = $('#tut-game-tabs');
+  tabs.innerHTML = ['gomoku', 'xiangqi', 'go'].map((g) =>
+    `<button class="btn tut-tab ${g === tutGame ? 'active' : ''}" data-game="${g}">${GAME_NAMES[g]}</button>`).join('');
+  $$('.tut-tab', tabs).forEach((b) => b.addEventListener('click', () => {
+    tutGame = b.dataset.game;
+    renderTutorial();
+  }));
+  const list = $('#tut-lesson-list');
+  const lessons = lessonsFor(tutGame);
+  list.innerHTML = lessons.map((l) => {
+    const done = isLessonDone(tutGame, l.id);
+    return `<button class="lesson-item ${done ? 'done' : ''}" data-id="${l.id}">
+      <span class="lesson-check">${done ? '✓' : ''}</span>
+      <span class="lesson-title">${escapeHtml(l.title)}</span>
+    </button>`;
+  }).join('');
+  $$('.lesson-item', list).forEach((b) => b.addEventListener('click', () => {
+    $$('.lesson-item', list).forEach((x) => x.classList.remove('active'));
+    b.classList.add('active');
+    void openLesson(tutGame, b.dataset.id);
+  }));
+  // 默认打开第一课
+  const first = list.querySelector('.lesson-item');
+  if (first) {
+    first.classList.add('active');
+    void openLesson(tutGame, first.dataset.id);
+  }
+}
+
+async function openLesson(game, id) {
+  const detail = $('#tut-detail');
+  if (!tutRunner) {
+    tutRunner = createTutorialRunner(detail);
+    tutRunner.onProgress = () => renderTutorialListOnly();
+    tutRunner.onBackToList = () => renderTutorial();
+  }
+  try {
+    await tutRunner.startLesson(game, id);
+  } catch (e) {
+    detail.innerHTML = `<p class="tut-error">课程加载失败：${escapeHtml(e.message || String(e))}</p>`;
+  }
+}
+
+function renderTutorialListOnly() {
+  const list = $('#tut-lesson-list');
+  if (!list) return;
+  $$('.lesson-item', list).forEach((b) => {
+    const done = isLessonDone(tutGame, b.dataset.id);
+    b.classList.toggle('done', done);
+    const check = b.querySelector('.lesson-check');
+    if (check) check.textContent = done ? '✓' : '';
+  });
+}
+
+// ---------- 首页接线 ----------
+function wireHome() {
+  $$('.game-card').forEach((card) => {
+    const game = card.dataset.game;
+    const sizeSel = card.querySelector('.go-size');
+    const levelSel = card.querySelector('.ai-level');
+    const sideSel = card.querySelector('.ai-side');
+    const codeInput = card.querySelector('.join-code');
+    const getSize = () => (sizeSel ? parseInt(sizeSel.value, 10) : 9);
+
+    card.querySelector('[data-action="match"]').addEventListener('click', () => {
+      sound.play('select');
+      startMatch(game, getSize());
+    });
+    card.querySelector('[data-action="create"]').addEventListener('click', () => {
+      sound.play('select');
+      void createRoom(game, getSize());
+    });
+    card.querySelector('[data-action="join"]').addEventListener('click', () => {
+      sound.play('select');
+      void joinRoomByCode(game, (codeInput.value || '').trim());
+    });
+    if (codeInput) {
+      codeInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') void joinRoomByCode(game, codeInput.value.trim());
+      });
+    }
+    card.querySelector('[data-action="ai"]').addEventListener('click', () => {
+      sound.play('select');
+      const level = parseInt(levelSel.value, 10);
+      const side = sideSel.value;
+      void startAiGame(game, level, side, getSize());
+    });
+    card.querySelector('[data-action="tutorial"]').addEventListener('click', () => {
+      sound.play('select');
+      tutGame = game;
+      renderTutorial();
+    });
+  });
+}
+
+function wireRoom() {
+  $('#btn-leave').addEventListener('click', leaveRoom);
+  $('#btn-resign').addEventListener('click', resign);
+  $('#btn-undo').addEventListener('click', undoAiMove);
+  $('#btn-rematch').addEventListener('click', rematch);
+  $('#btn-copy-code').addEventListener('click', copyRoomCode);
+  $('#btn-pass').addEventListener('click', () => {
+    if (session.game !== 'go' || session.over || !isMyTurn()) return;
+    if (session.mode === 'ai') applyLocalMove({ pass: true });
+    else sendMove({ pass: true });
+  });
+  $('#chat-send').addEventListener('click', sendChat);
+  $('#chat-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') sendChat();
+  });
+  $$('.mtab').forEach((b) => b.addEventListener('click', () => setRoomTab(b.dataset.tab)));
+  $('#btn-back-home').addEventListener('click', () => { showView('home'); });
+}
+
+function wireHeader() {
+  const soundBtn = $('#btn-sound');
+  const updateSoundBtn = () => {
+    soundBtn.textContent = sound.isMuted() ? '音效：关' : '音效：开';
+  };
+  soundBtn.addEventListener('click', () => {
+    sound.setMuted(!sound.isMuted());
+    updateSoundBtn();
+    if (!sound.isMuted()) sound.play('select');
+  });
+  updateSoundBtn();
+  const nickEl = $('#nickname-display');
+  nickEl.addEventListener('click', askNickname);
+  $('#btn-tutorial-home').addEventListener('click', () => renderTutorial());
+  const tutBack = $('#btn-tut-back');
+  if (tutBack) tutBack.addEventListener('click', () => showView('home'));
+}
+
+// ---------- 启动 ----------
+function init() {
+  sound.bindFirstGesture();
+  if (!getNickname()) {
+    setNickname(randomName());
+    askNickname();
+  } else {
+    setNickname(getNickname());
+  }
+  wireHome();
+  wireRoom();
+  wireHeader();
+  showView('home');
+  setConn('offline', '未连接');
+  window.addEventListener('beforeunload', () => {
+    try {
+      if (session.ws && session.ws.readyState === WebSocket.OPEN) {
+        session.ws.send(JSON.stringify({ t: 'leave' }));
+      }
+    } catch (e) {}
+  });
+}
+
+document.addEventListener('DOMContentLoaded', init);

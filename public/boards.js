@@ -1,0 +1,554 @@
+// boards.js —— 三棋 Canvas 渲染器（DPR 适配、鼠标+触摸、落子/走子/提子动画）
+// 本模块只负责“画”和“点到了哪个交叉点”，规则判定一律由 shared/* 或调用方负责。
+
+// ---------- 棋盘状态归一化 ----------
+// 返回 { pieces: [{x, y, color: 'black'|'white'|'red', piece?: {t,c}}], turn }
+// 兼容 shared 模块几种可能的状态形状：
+//   - 象棋：state.board 为长度 90 数组，元素 null 或 { t, c }
+//   - 围棋：state.board 为 Uint8Array/number[]，0 空 1 黑 2 白，state.size
+//   - 五子棋：state.board 为 15x15 扁平或二维数组（1 黑 2 白），
+//     或 state.stones [{x,y,color}]，或从 state.history/moves 推导
+export function normalizeBoard(game, state) {
+  const pieces = [];
+  if (!state) return { pieces, turn: null };
+  if (game === 'xiangqi') {
+    const b = state.board || [];
+    for (let i = 0; i < 90; i++) {
+      const p = b[i];
+      if (p) pieces.push({ x: i % 9, y: Math.floor(i / 9), color: p.c, piece: p });
+    }
+  } else {
+    const size = game === 'gomoku' ? 15 : (state.size || 9);
+    const b = state.board;
+    if (Array.isArray(b) || (b && typeof b.length === 'number')) {
+      const flat = Array.isArray(b) && Array.isArray(b[0]) ? b.flat() : b;
+      for (let i = 0; i < size * size && i < flat.length; i++) {
+        const v = flat[i];
+        if (v === 1 || v === 'black') pieces.push({ x: i % size, y: Math.floor(i / size), color: 'black' });
+        else if (v === 2 || v === 'white') pieces.push({ x: i % size, y: Math.floor(i / size), color: 'white' });
+      }
+    } else if (Array.isArray(state.stones)) {
+      for (const s of state.stones) pieces.push({ x: s.x, y: s.y, color: s.color });
+    } else if (Array.isArray(state.history)) {
+      state.history.forEach((m, i) => {
+        if (m && typeof m.x === 'number') {
+          pieces.push({ x: m.x, y: m.y, color: i % 2 === 0 ? 'black' : 'white' });
+        }
+      });
+    }
+  }
+  const turn = state.turn || state.current || state.side || null;
+  return { pieces, turn };
+}
+
+const XIANGQI_CHAR = {
+  red: { R: '车', N: '马', B: '相', A: '仕', K: '帅', C: '炮', P: '兵' },
+  black: { R: '车', N: '马', B: '象', A: '士', K: '将', C: '炮', P: '卒' },
+};
+
+function easeOutCubic(t) { return 1 - Math.pow(1 - t, 3); }
+function easeInOut(t) { return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2; }
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
+export function createBoard(canvas, opts = {}) {
+  const ctx = canvas.getContext('2d');
+  const game = opts.game || 'gomoku';
+  let size = opts.size || (game === 'gomoku' ? 15 : 9); // 围棋 9/13/19，象棋固定 9 列
+  let currentGame = game;
+  let pieces = []; // 归一化后的棋子
+  let meta = {
+    lastMove: null, // {x,y} 或象棋 {from:[x,y], to:[x,y]}
+    selected: null, // {x,y}
+    hints: [], // [{x,y}]
+    myTurn: false,
+    interactive: false,
+    hover: null,
+  };
+  let anims = []; // {kind:'spawn'|'slide'|'fade', ...}
+  let rafId = 0;
+  let loopRunning = false;
+  let dpr = 1;
+  let layout = null; // {pad, cell, w, h, ox, oy, cols, rows}
+  let hoverPoint = null;
+
+  const onPoint = typeof opts.onPoint === 'function' ? opts.onPoint : () => {};
+  const onHover = typeof opts.onHover === 'function' ? opts.onHover : () => {};
+
+  // ---------- 布局 ----------
+  function computeLayout() {
+    const rect = canvas.getBoundingClientRect();
+    const cssW = Math.max(240, rect.width || 320);
+    const cols = currentGame === 'xiangqi' ? 9 : size;
+    const rows = currentGame === 'xiangqi' ? 10 : size;
+    const pad = Math.max(18, Math.round(cssW * 0.055));
+    const cell = (cssW - pad * 2) / (cols - 1);
+    const cssH = pad * 2 + cell * (rows - 1);
+    layout = { pad, cell, w: cssW, h: cssH, cols, rows, ox: pad, oy: pad };
+    dpr = Math.min(window.devicePixelRatio || 1, 3);
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+    canvas.style.height = cssH + 'px';
+  }
+
+  function pointToPixel(x, y) {
+    return { px: layout.ox + x * layout.cell, py: layout.oy + y * layout.cell };
+  }
+
+  function pixelToPoint(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    const x = (clientX - rect.left - layout.ox) / layout.cell;
+    const y = (clientY - rect.top - layout.oy) / layout.cell;
+    const ix = Math.round(x);
+    const iy = Math.round(y);
+    if (ix < 0 || iy < 0 || ix >= layout.cols || iy >= layout.rows) return null;
+    if (Math.abs(x - ix) > 0.45 || Math.abs(y - iy) > 0.45) return null;
+    return { x: ix, y: iy };
+  }
+
+  // ---------- 动画循环 ----------
+  function needsLoop() {
+    return anims.length > 0 || meta.myTurn;
+  }
+
+  function startLoop() {
+    if (loopRunning) return;
+    loopRunning = true;
+    const tick = () => {
+      render();
+      if (needsLoop()) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        loopRunning = false;
+      }
+    };
+    rafId = requestAnimationFrame(tick);
+  }
+
+  function requestRender() {
+    if (loopRunning) return;
+    render();
+    if (needsLoop()) startLoop();
+  }
+
+  // ---------- 状态更新（含动画差分） ----------
+  function setState(state, newMeta = {}) {
+    Object.assign(meta, newMeta);
+    const { pieces: next } = normalizeBoard(currentGame, state);
+    const key = (p) => p.x + ',' + p.y;
+    const prevMap = new Map(pieces.map((p) => [key(p), p]));
+    const nextMap = new Map(next.map((p) => [key(p), p]));
+    const now = performance.now();
+
+    // 消失的棋子：提子/吃子 → 淡出；走子 → 滑动
+    const removed = pieces.filter((p) => !nextMap.has(key(p)));
+    const added = next.filter((p) => !prevMap.has(key(p)));
+    const usedRemoved = new Set();
+    for (const a of added) {
+      // 象棋走子：同色同类棋子从别处消失 → 滑动
+      if (currentGame === 'xiangqi' && a.piece) {
+        const mover = removed.find(
+          (r) => !usedRemoved.has(r) && r.piece && r.piece.t === a.piece.t && r.piece.c === a.piece.c
+        );
+        if (mover) {
+          usedRemoved.add(mover);
+          anims.push({ kind: 'slide', piece: a, from: { x: mover.x, y: mover.y }, to: { x: a.x, y: a.y }, t0: now, dur: 220 });
+          continue;
+        }
+      }
+      anims.push({ kind: 'spawn', piece: a, t0: now, dur: 180 });
+    }
+    for (const r of removed) {
+      if (usedRemoved.has(r)) continue;
+      // 被吃子的位置若同时有新子落下（吃子），仍画淡出残影
+      anims.push({ kind: 'fade', piece: r, t0: now, dur: 320 });
+    }
+    // 清理过期动画（防止堆积）
+    anims = anims.filter((a) => now - a.t0 < a.dur + 50);
+    pieces = next;
+    requestRender();
+  }
+
+  function setMeta(patch) {
+    Object.assign(meta, patch);
+    requestRender();
+  }
+
+  // ---------- 绘制 ----------
+  function drawWoodBackground() {
+    const g = ctx.createLinearGradient(0, 0, layout.w, layout.h);
+    g.addColorStop(0, '#9a6b35');
+    g.addColorStop(0.5, '#8a5a28');
+    g.addColorStop(1, '#7a4e22');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, layout.w, layout.h);
+    // 木纹
+    ctx.save();
+    ctx.globalAlpha = 0.08;
+    ctx.strokeStyle = '#5d3a17';
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 7; i++) {
+      const y = ((i + 0.5) / 7) * layout.h + Math.sin(i * 2.3) * 6;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.bezierCurveTo(layout.w * 0.3, y + 8, layout.w * 0.7, y - 8, layout.w, y + 4);
+      ctx.stroke();
+    }
+    ctx.restore();
+    // 内框
+    ctx.strokeStyle = 'rgba(40,22,8,0.85)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(3, 3, layout.w - 6, layout.h - 6);
+  }
+
+  function drawGrid() {
+    const { pad, cell, cols, rows, ox, oy } = layout;
+    ctx.strokeStyle = '#3a2410';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    for (let i = 0; i < cols; i++) {
+      const x = ox + i * cell;
+      if (currentGame === 'xiangqi') {
+        // 象棋：竖线在楚河处断开（中间两行之间不断的是边线）
+        ctx.moveTo(x, oy);
+        ctx.lineTo(x, oy + 4 * cell);
+        ctx.moveTo(x, oy + 5 * cell);
+        ctx.lineTo(x, oy + 9 * cell);
+        // 左右边线贯通
+        if (i === 0 || i === cols - 1) {
+          ctx.moveTo(x, oy + 4 * cell);
+          ctx.lineTo(x, oy + 5 * cell);
+        }
+      } else {
+        ctx.moveTo(x, oy);
+        ctx.lineTo(x, oy + (rows - 1) * cell);
+      }
+    }
+    for (let j = 0; j < rows; j++) {
+      const y = oy + j * cell;
+      ctx.moveTo(ox, y);
+      ctx.lineTo(ox + (cols - 1) * cell, y);
+    }
+    ctx.stroke();
+
+    if (currentGame === 'xiangqi') {
+      // 九宫斜线
+      ctx.beginPath();
+      const x1 = ox + 3 * cell, x2 = ox + 5 * cell;
+      ctx.moveTo(x1, oy); ctx.lineTo(x2, oy + 2 * cell);
+      ctx.moveTo(x2, oy); ctx.lineTo(x1, oy + 2 * cell);
+      ctx.moveTo(x1, oy + 7 * cell); ctx.lineTo(x2, oy + 9 * cell);
+      ctx.moveTo(x2, oy + 7 * cell); ctx.lineTo(x1, oy + 9 * cell);
+      ctx.stroke();
+      // 炮位 / 兵位角标
+      const marks = [[1, 2], [7, 2], [1, 7], [7, 7], [0, 3], [2, 3], [4, 3], [6, 3], [8, 3], [0, 6], [2, 6], [4, 6], [6, 6], [8, 6]];
+      drawPositionMarks(marks);
+      // 楚河汉界
+      ctx.fillStyle = 'rgba(58,36,16,0.9)';
+      ctx.font = `bold ${Math.max(13, cell * 0.42)}px serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('楚 河', ox + 2 * cell, oy + 4.5 * cell);
+      ctx.fillText('汉 界', ox + 6 * cell, oy + 4.5 * cell);
+    } else {
+      // 星位
+      const stars = currentGame === 'gomoku'
+        ? [[3, 3], [3, 11], [11, 3], [11, 11], [7, 7]]
+        : size === 9 ? [[2, 2], [2, 6], [6, 2], [6, 6], [4, 4]]
+        : size === 13 ? [[3, 3], [3, 9], [9, 3], [9, 9], [6, 6]]
+        : [[3, 3], [3, 9], [3, 15], [9, 3], [9, 9], [9, 15], [15, 3], [15, 9], [15, 15]];
+      ctx.fillStyle = '#3a2410';
+      for (const [sx, sy] of stars) {
+        const { px, py } = pointToPixel(sx, sy);
+        ctx.beginPath();
+        ctx.arc(px, py, Math.max(2.5, cell * 0.09), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // 边路坐标小字
+      ctx.fillStyle = 'rgba(58,36,16,0.75)';
+      ctx.font = `${Math.max(9, cell * 0.26)}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (let i = 0; i < cols; i++) {
+        const { px } = pointToPixel(i, 0);
+        ctx.fillText(String.fromCharCode(65 + i), px, layout.h - pad / 2 - 1);
+      }
+    }
+  }
+
+  function drawPositionMarks(marks) {
+    const gap = layout.cell * 0.12;
+    const len = layout.cell * 0.14;
+    ctx.strokeStyle = '#3a2410';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    for (const [mx, my] of marks) {
+      const { px, py } = pointToPixel(mx, my);
+      const dirs = [
+        [-1, -1], [1, -1], [-1, 1], [1, 1],
+      ];
+      for (const [dx, dy] of dirs) {
+        // 贴边位置只画棋盘内侧的角
+        if (mx === 0 && dx < 0) continue;
+        if (mx === 8 && dx > 0) continue;
+        ctx.moveTo(px + dx * gap, py + dy * gap);
+        ctx.lineTo(px + dx * (gap + len), py + dy * gap);
+        ctx.moveTo(px + dx * gap, py + dy * gap);
+        ctx.lineTo(px + dx * gap, py + dy * (gap + len));
+      }
+    }
+    ctx.stroke();
+  }
+
+  function drawStone(x, y, color, scale = 1, alpha = 1) {
+    const { px, py } = pointToPixel(x, y);
+    const r = layout.cell * 0.46 * scale;
+    if (r <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.shadowColor = 'rgba(0,0,0,0.45)';
+    ctx.shadowBlur = r * 0.35;
+    ctx.shadowOffsetY = r * 0.12;
+    const g = ctx.createRadialGradient(px - r * 0.35, py - r * 0.4, r * 0.15, px, py, r);
+    if (color === 'black') {
+      g.addColorStop(0, '#5a5a5a');
+      g.addColorStop(0.55, '#232323');
+      g.addColorStop(1, '#000000');
+    } else {
+      g.addColorStop(0, '#ffffff');
+      g.addColorStop(0.7, '#f0ead8');
+      g.addColorStop(1, '#cfc4a8');
+    }
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(px, py, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawXiangqiPiece(x, y, piece, scale = 1, alpha = 1) {
+    const { px, py } = pointToPixel(x, y);
+    const r = layout.cell * 0.46 * scale;
+    if (r <= 0) return;
+    const isRed = piece.c === 'red';
+    const main = isRed ? '#b3271e' : '#1d1d1f';
+    const light = isRed ? '#d94b3c' : '#4a4a4d';
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.shadowColor = 'rgba(0,0,0,0.45)';
+    ctx.shadowBlur = r * 0.3;
+    ctx.shadowOffsetY = r * 0.1;
+    const g = ctx.createRadialGradient(px - r * 0.35, py - r * 0.4, r * 0.15, px, py, r);
+    g.addColorStop(0, '#f7e8c8');
+    g.addColorStop(0.75, '#eed9a8');
+    g.addColorStop(1, '#d9b878');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(px, py, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.strokeStyle = main;
+    ctx.lineWidth = Math.max(1.5, r * 0.09);
+    ctx.beginPath();
+    ctx.arc(px, py, r * 0.8, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = main;
+    ctx.font = `bold ${r * 1.05}px "Noto Serif SC", serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const ch = (XIANGQI_CHAR[piece.c] || XIANGQI_CHAR.red)[piece.t] || piece.t;
+    ctx.fillText(ch, px, py + r * 0.04);
+    ctx.restore();
+    void light;
+  }
+
+  function drawPiece(p, scale = 1, alpha = 1, at = null) {
+    const pos = at || { x: p.x, y: p.y };
+    if (currentGame === 'xiangqi') drawXiangqiPiece(pos.x, pos.y, p.piece, scale, alpha);
+    else drawStone(pos.x, pos.y, p.color, scale, alpha);
+  }
+
+  function render() {
+    if (!layout) computeLayout();
+    const now = performance.now();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, layout.w, layout.h);
+    drawWoodBackground();
+    drawGrid();
+
+    // 轮到你时棋盘边缘微光（呼吸）
+    if (meta.myTurn && meta.interactive) {
+      const pulse = 0.35 + 0.3 * Math.sin(now / 380);
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 205, 110, ${pulse})`;
+      ctx.lineWidth = 3;
+      ctx.shadowColor = 'rgba(255,190,80,0.9)';
+      ctx.shadowBlur = 18;
+      ctx.strokeRect(5, 5, layout.w - 10, layout.h - 10);
+      ctx.restore();
+    }
+
+    // 可落点提示
+    if (meta.hints && meta.hints.length) {
+      for (const h of meta.hints) {
+        const { px, py } = pointToPixel(h.x, h.y);
+        ctx.save();
+        ctx.fillStyle = 'rgba(20,20,20,0.35)';
+        ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(px, py, layout.cell * 0.16, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 选中棋子光环
+    if (meta.selected) {
+      const { px, py } = pointToPixel(meta.selected.x, meta.selected.y);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 205, 110, 0.95)';
+      ctx.lineWidth = 2.5;
+      ctx.shadowColor = 'rgba(255,190,80,0.9)';
+      ctx.shadowBlur = 12;
+      ctx.beginPath();
+      ctx.arc(px, py, layout.cell * 0.52, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 提子 / 吃子淡出残影
+    const liveAnims = [];
+    for (const a of anims) {
+      const t = clamp((now - a.t0) / a.dur, 0, 1);
+      if (a.kind === 'fade') {
+        drawPiece(a.piece, 1, 1 - t);
+      }
+      if (t < 1) liveAnims.push(a);
+    }
+    anims = liveAnims;
+
+    // 棋子（含落子缩放淡入、走子滑动）
+    const slidingTo = new Set();
+    for (const a of anims) {
+      if (a.kind === 'slide') {
+        const t = easeInOut(clamp((now - a.t0) / a.dur, 0, 1));
+        const x = a.from.x + (a.to.x - a.from.x) * t;
+        const y = a.from.y + (a.to.y - a.from.y) * t;
+        drawPiece(a.piece, 1, 1, { x, y });
+        slidingTo.add(a.to.x + ',' + a.to.y);
+      }
+    }
+    for (const p of pieces) {
+      if (slidingTo.has(p.x + ',' + p.y)) continue;
+      const spawn = anims.find((a) => a.kind === 'spawn' && a.piece.x === p.x && a.piece.y === p.y);
+      if (spawn) {
+        const t = easeOutCubic(clamp((now - spawn.t0) / spawn.dur, 0, 1));
+        drawPiece(p, 0.4 + 0.6 * t, t);
+      } else {
+        drawPiece(p, 1, 1);
+      }
+    }
+
+    // 最后一手标记
+    if (meta.lastMove) {
+      const lm = meta.lastMove.to || meta.lastMove;
+      if (lm && typeof lm.x === 'number') {
+        const { px, py } = pointToPixel(lm.x, lm.y);
+        ctx.save();
+        ctx.strokeStyle = currentGame === 'xiangqi' ? 'rgba(255,205,110,0.95)' : 'rgba(255,80,60,0.9)';
+        ctx.lineWidth = 2;
+        const r = layout.cell * 0.2;
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(255,80,60,0.95)';
+        ctx.beginPath();
+        ctx.arc(px, py, Math.max(2, layout.cell * 0.06), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // 悬停预览（可落子且轮到你时）
+    if (hoverPoint && meta.interactive && meta.myTurn) {
+      const occupied = pieces.some((p) => p.x === hoverPoint.x && p.y === hoverPoint.y);
+      if (!occupied && currentGame !== 'xiangqi') {
+        const turnColor = (meta.turnColor || 'black');
+        drawStone(hoverPoint.x, hoverPoint.y, turnColor, 0.9, 0.35);
+      }
+    }
+
+    if (anims.length > 0 || meta.myTurn) {
+      if (!loopRunning) startLoop();
+    }
+  }
+
+  // ---------- 输入 ----------
+  function handlePointerDown(e) {
+    if (!layout) computeLayout();
+    const pt = pixelToPoint(e.clientX, e.clientY);
+    if (!pt) return;
+    e.preventDefault();
+    onPoint(pt.x, pt.y);
+  }
+
+  function handlePointerMove(e) {
+    if (!layout) return;
+    const pt = pixelToPoint(e.clientX, e.clientY);
+    if ((pt && !hoverPoint) || (!pt && hoverPoint) || (pt && hoverPoint && (pt.x !== hoverPoint.x || pt.y !== hoverPoint.y))) {
+      hoverPoint = pt;
+      onHover(pt);
+      requestRender();
+    }
+  }
+
+  function handlePointerLeave() {
+    if (hoverPoint) {
+      hoverPoint = null;
+      onHover(null);
+      requestRender();
+    }
+  }
+
+  canvas.style.touchAction = 'none';
+  canvas.addEventListener('pointerdown', handlePointerDown);
+  canvas.addEventListener('pointermove', handlePointerMove);
+  canvas.addEventListener('pointerleave', handlePointerLeave);
+  canvas.addEventListener('pointercancel', handlePointerLeave);
+
+  const ro = (typeof ResizeObserver !== 'undefined')
+    ? new ResizeObserver(() => { computeLayout(); requestRender(); })
+    : null;
+  if (ro && canvas.parentElement) ro.observe(canvas.parentElement);
+
+  computeLayout();
+  render();
+
+  return {
+    setState,
+    setMeta,
+    setGame(g, s) {
+      currentGame = g;
+      if (s) size = s;
+      pieces = [];
+      anims = [];
+      meta.lastMove = null;
+      meta.selected = null;
+      meta.hints = [];
+      computeLayout();
+      requestRender();
+    },
+    resize() { computeLayout(); requestRender(); },
+    render: requestRender,
+    destroy() {
+      cancelAnimationFrame(rafId);
+      loopRunning = false;
+      canvas.removeEventListener('pointerdown', handlePointerDown);
+      canvas.removeEventListener('pointermove', handlePointerMove);
+      canvas.removeEventListener('pointerleave', handlePointerLeave);
+      canvas.removeEventListener('pointercancel', handlePointerLeave);
+      if (ro) ro.disconnect();
+    },
+  };
+}
