@@ -199,6 +199,11 @@ main { max-width: 1180px; margin: 0 auto; padding: 0 16px 48px; }
   background: rgba(15, 10, 4, 0.72);
   backdrop-filter: blur(2px);
 }
+/* 注意：.board-overlay 的 display:flex 会覆盖浏览器对 hidden 属性的
+   display:none（与 #modal-root 同样的坑，见下方 #modal-root[hidden]）。
+   没有这行，遮罩会一直盖在棋盘上、挡住全部点按，棋盘看起来发暗、
+   人机与联机都无法落子。 */
+.board-overlay[hidden] { display: none; }
 .waiting-box { text-align: center; }
 .room-code-big { font-size: 18px; }
 .spinner {

@@ -468,6 +468,8 @@ async function startAiGame(game, level, side, size) {
   session.selected = null;
   myTurnNotified = false;
   enterRoomView();
+  // 人机模式不走 WebSocket，右上角不要显示“未连接”误导人
+  setConn('offline', '人机模式');
   addChatMsg({ system: true, text: `人机对战开始，你执${COLOR_LABEL[humanColor]}，难度${['简单', '中等', '困难'][level - 1]}。悔棋仅人机可用。` });
   maybeAiMove();
 }
