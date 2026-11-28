@@ -971,7 +971,10 @@ function wireHome() {
     const levelSel = card.querySelector('.ai-level');
     const sideSel = card.querySelector('.ai-side');
     const codeInput = card.querySelector('.join-code');
-    const getSize = () => (sizeSel ? parseInt(sizeSel.value, 10) : 9);
+    const getSize = () => (sizeSel ? parseInt(sizeSel.value, 10) : (game === 'gomoku' ? 15 : 9));
+    // 注意：只有围棋卡片有 .go-size 选择器；五子棋固定 15 路、象棋 9 列，
+    // 不能都默认 9——否则五子棋棋盘只画 9 路，但规则仍是 15 路，
+    // 玩家点不到 9 路以外的点，电脑落在那里的子也会画到画布外面看不见。
 
     card.querySelector('[data-action="match"]').addEventListener('click', () => {
       sound.play('select');
