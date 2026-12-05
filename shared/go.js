@@ -258,9 +258,9 @@ export function score(state) {
 // 难度 1..5（1 拉完了、2 NPC、3 人上人、4 顶级、5 夯），强度单调递增：
 //   L1：30% 随手走棋（合法点中均匀随机）+ 1 层贪心、大扰动
 //   L2：1 层贪心、扰动 6（旧 2 档）
-//   L3：1 层贪心、扰动 2（旧 3 档）
+//   L3：1 层贪心 + 救子奖励、扰动 2
 //   L4：2 层搜索（我方着法 − 对方最佳应对的 0.9 倍），无扰动
-//   L5：3 层搜索（在 L4 基础上，对方每次应对后我方后续着法的最差情形修正）
+//   L5：3 层搜索（在 L4 基础上，对方每次应对后我方后续着法的最差情形 × 1.0 修正；候选 14 手、应对 8 手）
 // 1 层评分见 evalGoMove（提子、打吃、避自陷、占角占边）；超时返回已找到的着法
 
 const LEVEL_LIMIT_MS = { 1: 200, 2: 200, 3: 800, 4: 2000, 5: 2000 };
@@ -317,12 +317,24 @@ export function aiMove(state, level = 2) {
   let best = null;
   let bestScore = -Infinity;
   try {
-    if (lv <= 3) {
+    if (lv <= 2) {
       // 旧行为：1 层贪心 + 随机扰动
       for (let y = 0; y < state.size; y++) {
         for (let x = 0; x < state.size; x++) {
           if (!isLegalPoint(state, x, y)) continue;
           const s = evalGoMove(state, { x, y }) + Math.random() * jitter;
+          if (s > bestScore) {
+            bestScore = s;
+            best = { x, y };
+          }
+        }
+      }
+    } else if (lv === 3) {
+      // L3：1 层贪心 + 救子奖励 + 扰动 2
+      for (let y = 0; y < state.size; y++) {
+        for (let x = 0; x < state.size; x++) {
+          if (!isLegalPoint(state, x, y)) continue;
+          const s = evalGoMove(state, { x, y }) + rescueBonus(state, { x, y }) + Math.random() * jitter;
           if (s > bestScore) {
             bestScore = s;
             best = { x, y };
@@ -349,8 +361,8 @@ export function aiMove(state, level = 2) {
       best = ranked[0].move;
       if (lv === 5) {
         // L5：在 L4 前几名上再看一层——对方每次应对后，我方后续最佳着法的最差情形
-        const topM = state.size >= 19 ? 8 : 10;
-        const topK = state.size >= 19 ? 4 : 6;
+        const topM = state.size >= 19 ? 10 : 14;
+        const topK = state.size >= 19 ? 6 : 8;
         for (const entry of ranked.slice(0, topM)) {
           const ns = applyMove(state, entry.move).state;
           const replies = onePlyScores(ns, deadline).slice(0, topK);
@@ -361,7 +373,7 @@ export function aiMove(state, level = 2) {
             if (follow < worstFollow) worstFollow = follow;
           }
           if (worstFollow === Infinity) worstFollow = 0;
-          entry.value += worstFollow * 0.3;
+          entry.value += worstFollow * 1.0;
         }
         ranked.sort((a, b) => b.value - a.value);
         best = ranked[0].move;
@@ -419,6 +431,24 @@ function evalGoMove(state, move) {
     s += 2;
   }
   return s;
+}
+
+// 救子奖励（L3 专用）：落子前与落子点相邻的己方棋串只剩 1 气、
+// 落子后新棋串气数 ≥2，则该手救活了棋串，+12 分。L2 没有这一项。
+function rescueBonus(state, move) {
+  const { size, board } = state;
+  const me = colorOf(state.turn);
+  let inDanger = false;
+  for (const [nx, ny] of neighbors(size, move.x, move.y)) {
+    if (board[idx(size, nx, ny)] !== me) continue;
+    const g = groupInfo(board, size, nx, ny);
+    if (g && g.libs.length === 1) { inDanger = true; break; }
+  }
+  if (!inDanger) return 0;
+  const ns = applyMove(state, move).state;
+  const mine = groupInfo(ns.board, size, move.x, move.y);
+  if (mine && mine.libs.length >= 2) return 12;
+  return 0;
 }
 
 // 着法字符串：列字母（跳过 I）+ 行号（行 1 在棋盘上方，y+1），如 "D4"；停一手为 "pass"

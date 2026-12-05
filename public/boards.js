@@ -65,6 +65,7 @@ export function createBoard(canvas, opts = {}) {
     myTurn: false,
     interactive: false,
     hover: null,
+    pending: null, // 乐观落子：{x, y, color, piece?}，服务端确认前半透明显示
   };
   let anims = []; // {kind:'spawn'|'slide'|'fade', ...}
   let rafId = 0;
@@ -452,6 +453,29 @@ export function createBoard(canvas, opts = {}) {
       }
     }
 
+    // 乐观落子（pending）：服务端确认前半透明显示 + 金色虚线圈标记，
+    // 收到 move_ack ok 或 move 广播后由调用方把 pending 置空重绘。
+    if (meta.pending && typeof meta.pending.x === 'number') {
+      const pd = meta.pending;
+      const { px, py } = pointToPixel(pd.x, pd.y);
+      const alreadyThere = pieces.some((p) => p.x === pd.x && p.y === pd.y);
+      if (!alreadyThere) {
+        if (currentGame === 'xiangqi' && pd.piece) {
+          drawXiangqiPiece(pd.x, pd.y, pd.piece, 1, 0.55);
+        } else {
+          drawStone(pd.x, pd.y, pd.color || meta.turnColor || 'black', 1, 0.55);
+        }
+      }
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 205, 110, 0.9)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.arc(px, py, layout.cell * 0.52, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // 最后一手标记
     if (meta.lastMove) {
       // lastMove 可能是 {x,y}（五子棋/围棋），也可能是象棋着法 {from:[x,y], to:[x,y]}，
@@ -464,7 +488,9 @@ export function createBoard(canvas, opts = {}) {
         ctx.save();
         ctx.strokeStyle = currentGame === 'xiangqi' ? 'rgba(255,205,110,0.95)' : 'rgba(255,80,60,0.9)';
         ctx.lineWidth = 2;
-        const r = layout.cell * 0.2;
+        // 象棋的圈要画在棋子外（棋子半径约 0.46 格）：画在 0.2 格会落在棋子面上，
+        // 金色圈跟浅色棋面对比太弱，看着“很淡、像没有标记”；五子棋/围棋的石子深色，红圈画在石子内也清楚。
+        const r = layout.cell * (currentGame === 'xiangqi' ? 0.52 : 0.2);
         ctx.beginPath();
         ctx.arc(px, py, r, 0, Math.PI * 2);
         ctx.stroke();
@@ -542,6 +568,7 @@ export function createBoard(canvas, opts = {}) {
       meta.lastMove = null;
       meta.selected = null;
       meta.hints = [];
+      meta.pending = null;
       computeLayout();
       requestRender();
     },

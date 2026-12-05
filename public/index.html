@@ -14,6 +14,7 @@
   <div class="top-right">
     <span class="conn" title="连接状态"><span id="conn-dot" class="conn-dot offline"></span><span id="conn-text">未连接</span></span>
     <button id="btn-tutorial-home" class="btn small ghost">新手教程</button>
+    <a class="btn small ghost" href="/blog/">棋谱博客</a>
     <button id="btn-sound" class="btn small">音效：开</button>
     <button id="nickname-display" class="btn small ghost" title="点击修改昵称">你好，棋友</button>
   </div>
@@ -93,6 +94,7 @@
       <div class="server-head">
         <h3>在线服务器区</h3>
         <span id="server-count" class="muted"></span>
+        <span id="server-status" class="server-status"></span>
         <button id="btn-refresh-rooms" class="btn small">刷新</button>
       </div>
       <p class="muted server-note">这里是大家公开的房间，点“加入”直接开局；带 🔒 的房间需要密码。私密房间不会出现在这里，只能凭房间码加入。</p>
@@ -107,6 +109,7 @@
         <li><b>在线服务器区</b>：看看有哪些公开房间，直接点“加入”就能和真人对战。</li>
         <li><b>人机对战</b>：点开后先选棋盘大小（小/中/大）、难度（拉完了 → 夯，共五档）和执子；可悔棋，适合练手；完全本地运行，不用联网。</li>
         <li><b>对战中</b>：棋盘旁有聊天栏和着法记录；轮到你时棋盘边缘会发光并有提示音；中途离开会先问你确认。</li>
+        <li><b>棋谱博客</b>：想先学规则、看看技巧？点顶栏“棋谱博客”，有象棋、围棋、五子棋的入门科普与实战文章。</li>
       </ol>
     </div>
     <footer class="foot">棋友汇 · 在线对战由 Cloudflare Workers + Durable Objects 驱动</footer>
@@ -122,6 +125,7 @@
           <span id="room-name" class="room-name"></span>
           <span id="room-code" class="room-code"></span>
           <button id="btn-copy-code" class="btn small">复制房间码</button>
+          <a class="btn small ghost" href="/blog/" target="_blank" rel="noopener">棋谱博客</a>
         </div>
         <div id="turn-banner" class="turn-banner" hidden></div>
         <div class="board-wrap">
@@ -131,13 +135,14 @@
         <div class="room-actions">
           <button id="btn-pass" class="btn" style="display:none">停一手</button>
           <button id="btn-undo" class="btn" style="display:none">悔棋</button>
+          <button id="btn-rematch-midgame" class="btn" style="display:none">重开一局</button>
           <button id="btn-rematch" class="btn">再来一局</button>
           <button id="btn-resign" class="btn danger">认输</button>
           <button id="btn-leave" class="btn">离开房间</button>
         </div>
         <div class="mobile-tabs" role="tablist">
           <button class="mtab active" data-tab="board" role="tab">棋盘</button>
-          <button class="mtab" data-tab="chat" role="tab">聊天</button>
+          <button class="mtab" data-tab="chat" role="tab">聊天<span class="mtab-badge" id="chat-badge" hidden>0</span></button>
           <button class="mtab" data-tab="moves" role="tab">记录</button>
         </div>
       </div>

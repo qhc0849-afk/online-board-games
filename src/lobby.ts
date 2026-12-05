@@ -57,6 +57,9 @@ interface RoomListing {
   hasPassword: boolean;
   /** 已占座位数（0..2）；< 2 才可加入 */
   players: number;
+  /** 座位版本号（Room DO 的 seatVersion）：只接受版本号更大的 /sync，
+   *  乱序到达的旧同步不会把人数写回去（见 handleSync） */
+  playersVersion: number;
   createdAt: number;
   /** 最近一次座位变化 / 存活探针确认的时间（过期清理用） */
   updatedAt: number;
@@ -269,9 +272,14 @@ export class Lobby {
     return json({ rooms });
   }
 
-  /** POST /sync { roomId, players }：Room 座位数变化时同步列表人数。 */
+  /** POST /sync { roomId, players, version? }：Room 座位数变化时同步列表人数。
+   *  座位同步是 fire-and-forget 的 DO 间调用，到达顺序不保证：
+   *  带版本号的同步只在 version 大于登记的 playersVersion 时才采纳，
+   *  否则丢弃——否则先到的 sync(players=2) 可能盖掉后到的 sync(players=1)，
+   *  把一个只剩 1 人的可加入房间从列表里藏起来（服务器区刷新丢房间的成因之一）。
+   *  不带 version 的旧同步（兼容）直接采纳。 */
   private async handleSync(request: Request): Promise<Response> {
-    let body: { roomId?: unknown; players?: unknown };
+    let body: { roomId?: unknown; players?: unknown; version?: unknown };
     try {
       body = (await request.json()) as typeof body;
     } catch {
@@ -281,6 +289,10 @@ export class Lobby {
     const players = typeof body.players === 'number' ? body.players : -1;
     const entry = this.rooms[roomId];
     if (!roomId || !entry || players < 0) return json({ ok: false });
+    if (typeof body.version === 'number') {
+      if (body.version <= (entry.playersVersion ?? 0)) return json({ ok: false, stale: true });
+      entry.playersVersion = body.version;
+    }
     entry.players = players;
     entry.updatedAt = Date.now();
     await this.save();
@@ -325,6 +337,10 @@ export class Lobby {
    * 过期清理闹钟（每 LOBBY_SWEEP_MS 跑一次）：
    * 超过 ROOM_STALE_MS 没动静的登记项，探针问 Room DO——没人在线就注销
    * （列表项 + 房间码映射一起清）；还有人在就只刷新时间。
+   * 探针结论分三种：活着（connected > 0，或有人在 60 秒重连宽限内刚断线）
+   * / 死了（探针明确返回无人在线）/ 未知（探针请求失败或非 200）。
+   * “未知”时不删也不刷新，下次 sweep 再探——探针失败就删房会把活房
+   * （例如 DO 刚被唤醒、子请求瞬时失败）从列表里误删。
    * 登记为空时停闹钟，下次建房再起。
    */
   async alarm(): Promise<void> {
@@ -333,17 +349,20 @@ export class Lobby {
     // Object.values 是快照，循环里删登记项是安全的。
     for (const entry of Object.values(this.rooms)) {
       if (now - entry.updatedAt <= ROOM_STALE_MS) continue;
-      let alive = false;
+      let alive: boolean | null = null;
       try {
         const stub = this.env.ROOM.get(this.env.ROOM.idFromName(entry.roomId));
         const res = await stub.fetch(new Request('http://do/status', { method: 'GET' }));
         if (res.ok) {
-          const status = (await res.json()) as { connected?: unknown };
-          alive = typeof status.connected === 'number' && status.connected > 0;
+          const status = (await res.json()) as { connected?: unknown; recentDisconnect?: unknown };
+          alive =
+            (typeof status.connected === 'number' && status.connected > 0) ||
+            status.recentDisconnect === true;
         }
       } catch {
-        alive = false;
+        alive = null;
       }
+      if (alive === null) continue; // 探针未知：不动，下次 sweep 再探
       if (alive) {
         entry.updatedAt = now;
         changed = true;
@@ -511,6 +530,7 @@ export class Lobby {
       public: isPublic,
       hasPassword: password.length > 0,
       players: players.length,
+      playersVersion: 0,
       createdAt: now,
       updatedAt: now,
     };

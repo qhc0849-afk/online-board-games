@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="五子棋入门：15路棋盘黑先白后，先连成五子者胜；讲清活三、冲四、活四、眠三等基本棋形。">
+<title>五子棋入门：规则与基本棋形 · 棋友汇博客</title>
+<link rel="stylesheet" href="blog.css">
+</head>
+<body>
+<header class="blog-topbar">
+  <div class="blog-brand"><span class="mark">♞</span> 棋友汇 <small>博客</small></div>
+  <nav class="blog-nav">
+    <a href="/">回首页对弈</a>
+    <a href="./">博客首页</a>
+  </nav>
+</header>
+
+<main class="blog-main">
+  <article class="blog-section">
+    <h1>五子棋入门：规则与基本棋形</h1>
+    <p class="blog-meta"><span>五子棋</span><span>入门</span></p>
+    <p>五子棋是最容易上手的棋类：规则一句话就能讲清，难的是把棋下活。关于五子棋的起源有多种说法，一种常见的说法认为它源自中国古代的棋类游戏，后来在东亚各地流传开来。</p>
+
+    <h2>基本规则（本站规则）</h2>
+    <ul>
+      <li><b>棋盘</b>：15×15，子落在交叉点上，落子无悔。</li>
+      <li><b>先后</b>：黑先白后，轮流落子。</li>
+      <li><b>胜负</b>：先连成<b>五子一线</b>者胜，横、竖、斜都可以；六子连珠也算赢。棋盘下满没人连成五就是和棋。</li>
+      <li><b>禁手</b>：本站<b>无禁手</b>——黑棋的三三、四四、长连都不受限制，尽管进攻。</li>
+    </ul>
+
+    <figure class="fig">
+      <svg viewBox="0 0 300 120" role="img" aria-label="五子连珠示意图：横向五颗黑子连成一线">
+        <rect x="10" y="10" width="280" height="100" rx="8" fill="#8a5a28"/>
+        <g stroke="#5d3a17" stroke-width="1">
+          <line x1="30" y1="60" x2="270" y2="60"/><line x1="60" y1="30" x2="60" y2="90"/>
+          <line x1="110" y1="30" x2="110" y2="90"/><line x1="160" y1="30" x2="160" y2="90"/>
+          <line x1="210" y1="30" x2="210" y2="90"/><line x1="260" y1="30" x2="260" y2="90"/>
+        </g>
+        <g fill="#111"><circle cx="60" cy="60" r="16"/><circle cx="110" cy="60" r="16"/><circle cx="160" cy="60" r="16"/><circle cx="210" cy="60" r="16"/></g>
+        <circle cx="260" cy="60" r="16" fill="#111" stroke="#f0c268" stroke-width="3"/>
+        <circle cx="60" cy="30" r="10" fill="#f2e8d5"/>
+      </svg>
+      <figcaption>横向五子连珠：第五颗子一落，黑棋获胜。</figcaption>
+    </figure>
+
+    <h2>四个必须认识的棋形</h2>
+    <h3>活三</h3>
+    <p>三子一线，两端都空着。活三的厉害之处在于：对手一子堵不住——堵一端，另一端还能成四。</p>
+    <h3>眠三</h3>
+    <p>三子一线，一端被对方堵死，只剩一端能发展。眠三比活三弱一档，但往空着的那端走一步，就能变成冲四。</p>
+    <h3>冲四</h3>
+    <p>四子一线，只有一端能成五。对手必须马上堵住那个端点，否则下一手就输了；你自己做出冲四，就逼对手来堵。</p>
+    <h3>活四</h3>
+    <p>四子一线，两端都能成五。一手堵不住——见到活四要提前防，别等它成形；自己做出活四，下一手必胜。</p>
+
+    <div class="callout">
+      <p class="callout-title">记住这个顺序</p>
+      <p>活三 → 冲四 → 活四 → 五连，是进攻的三级跳。开局多做“活”的棋形，别只盯着一头；防守时先数对手的成五点，冲四必须马上堵。</p>
+    </div>
+
+    <h2>开局第一手下哪儿？</h2>
+    <p>空棋盘开局，落在正中央的<b>天元</b>是最均衡的起手：向四面八方都有发展空间。第二手常落在天元附近一格，形成“斜月”“浦月”等开局形。开局别急着在边角纠缠，中心和星位附近最容易做出活三、双三。</p>
+
+    <h2>在本站练习</h2>
+    <p>回<a href="/">首页</a>点五子棋的“新手教程”：第 1 课练五子连珠，第 2 课练活三变冲四，第 3 课练堵住对手的四，第 8～10 课练眠三、跳三与四三组合；“情景训练”里还有“防住对手的冲四”和“做出四三组合取胜”两个实战局面。</p>
+  </article>
+
+  <nav class="post-nav">
+    <a href="about.html">← 棋友汇是干什么的？</a>
+    <a href="gomoku-tactics.html">五子棋实战技巧：先手、双三与四三 →</a>
+  </nav>
+</main>
+
+<footer class="blog-foot">棋友汇博客 · 规则以本站实际对局为准 · 在线对战由 Cloudflare Workers + Durable Objects 驱动</footer>
+</body>
+</html>

@@ -75,12 +75,19 @@ export interface RoomPublic {
   game: GameType;
   size?: number;
   players: PlayerInfo[];
+  /** 房主名字：第一个入座的玩家；房主离开后另一入座玩家接任 */
+  host?: string;
+  /** 待定的重开提议（重进房间的一方据此知道有提议在等确认） */
+  rematch?: { by: string; kind: RematchKind };
   /** shared 棋类逻辑的 state（已转成可 JSON 序列化形式） */
   state: GameState;
   history: Move[];
   chat: ChatMsg[];
   status: GameStatus;
 }
+
+/** 重开提议的种类：对局中重开 / 终局后再来一把 */
+export type RematchKind = 'midgame' | 'postgame';
 
 /** 房间列表项（GET /api/rooms 返回；只含公开且可加入的房间） */
 export interface RoomListItem {
@@ -146,11 +153,19 @@ export interface RoomListResponse {
 
 export type ClientMessage =
   | { t: 'join'; name: string }
-  | { t: 'move'; move: Move }
+  | { t: 'move'; move: Move; seq?: number }
   | { t: 'chat'; text: string }
   | { t: 'resign' }
+  /** 旧重开投票流程（已废弃）：服务端收到直接忽略，不做任何处理 */
   | { t: 'rematch' }
+  /** 旧重开投票流程（已废弃）：服务端收到直接忽略，不做任何处理 */
   | { t: 'ready' }
+  /** 重开提议：对局中仅房主可提；对局结束后任一方可提 */
+  | { t: 'rematch_propose' }
+  /** 同意对方的重开提议（提议者本人不能接受自己的提议） */
+  | { t: 'rematch_accept' }
+  /** 拒绝对方的重开提议 */
+  | { t: 'rematch_decline' }
   | { t: 'leave' }
   /** 心跳：客户端发给服务端，服务端回 { t: 'pong' } */
   | { t: 'ping' }
@@ -164,17 +179,31 @@ export type ClientMessage =
 export type ServerMessage =
   | { t: 'state'; room: RoomPublic }
   | { t: 'joined'; color: Color | null; spectating: boolean }
-  | { t: 'move'; move: Move; by: Color; state: GameState; events: GameEvents }
+  /** 着法广播（增量）：state 为着法后的全量棋盘，客户端据此同步本地棋盘；
+   *  seq 有则原样回显发步者随 move 发来的序号，供客户端匹配乐观落子 */
+  | { t: 'move'; move: Move; by: Color; state: GameState; events: GameEvents; seq?: number }
+  /** 落子确认：只发给发步者。ok:false 时 msg 说明原因（非法着法 / 未轮到等）；
+   *  带 seq 的拒绝只发 move_ack（不另发 error，避免新客户端重复提示） */
+  | { t: 'move_ack'; seq: number; ok: boolean; msg?: string }
   | { t: 'chat'; name: string; text: string; ts: number }
   | { t: 'system'; text: string }
   | { t: 'gameover'; winner: Winner; reason: string }
-  | { t: 'players'; players: PlayerInfo[] }
+  /** 座位/观战者变化时才发；host 为当前房主名字 */
+  | { t: 'players'; players: PlayerInfo[]; host?: string }
   | { t: 'error'; msg: string }
   | { t: 'matched'; roomId: string; code: string }
   | { t: 'waiting'; position: number }
   /** 对方主动离开房间（干净离开，不是断连）：座位已释放，本局作废，可等新玩家加入开新局 */
   | { t: 'player_left'; name: string }
-  /** 心跳：服务端每 ~25 秒发给全部连接，客户端应回 { t: 'pong' } */
+  /** 有人提议重开：by 为提议者名字，kind 为 'midgame'（对局中）或 'postgame'（终局后） */
+  | { t: 'rematch_proposed'; by: string; kind: RematchKind }
+  /** 对方同意重开：随后服务端广播全新全量 state 开新局 */
+  | { t: 'rematch_accepted' }
+  /** 对方拒绝重开：by 为拒绝者名字；棋局状态不变，可继续下棋或稍后再提 */
+  | { t: 'rematch_declined'; by: string }
+  /** 重开提议 60 秒无人回应，自动作废 */
+  | { t: 'rematch_expired' }
+  /** 心跳：服务端每 ~15 秒发给全部连接，客户端应回 { t: 'pong' } */
   | { t: 'ping' }
   /** 心跳：服务端回客户端的 ping */
   | { t: 'pong' };

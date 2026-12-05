@@ -1,7 +1,21 @@
-// sound.js —— WebAudio 合成音效（无任何音频文件，全部现算）
+// sound.js —— WebAudio 合成音效 + 两个实录音频片段（PK 揭晓 / 终局小号，
+// 音频加载失败时回退到 WebAudio 合成版）
 // 首次用户交互后才创建 AudioContext（浏览器自动播放策略要求）。
+//
+// 实录片段优先用内嵌 data URI（public/sounds/clips-data.js，base64 内嵌，
+// 因为 GitHub 推送通道只支持 UTF-8 文本、mp3 二进制推不上去）；
+// data URI 失败时再试 ./sounds/*.mp3 文件，最后回退合成音。
+import { CLIP_DATA_URIS } from './sounds/clips-data.js';
 
 const MUTE_KEY = 'obg_muted';
+
+// 实录音频（总协调人已下载验证，直接用）：
+//   pk-reveal.mp3 —— Among Us 角色揭晓音，4.57s
+//   game-end-fanfare.mp3 —— 胜利铜管小号，4.5s 带淡出
+const CLIP_URLS = {
+  pk: './sounds/pk-reveal.mp3',
+  fanfare: './sounds/game-end-fanfare.mp3',
+};
 
 class SoundManager {
   constructor() {
@@ -12,14 +26,17 @@ class SoundManager {
       this.muted = localStorage.getItem(MUTE_KEY) === '1';
     } catch (e) { /* 忽略存储异常 */ }
     this._unlocked = false;
+    this._clips = {}; // kind -> HTMLAudioElement（预加载后复用）
+    this._clipsReady = {}; // kind -> true（canplaythrough）| false（加载失败，走合成回退）
   }
 
-  /** 在首次指针/键盘交互时调用一次，解锁音频。 */
+  /** 在首次指针/键盘交互时调用一次，解锁音频，并预加载两个实录片段。 */
   bindFirstGesture() {
     if (this._unlocked) return;
     this._unlocked = true;
     const unlock = () => {
       this.ensure();
+      this.preloadClips();
       document.removeEventListener('pointerdown', unlock);
       document.removeEventListener('keydown', unlock);
     };
@@ -49,6 +66,89 @@ class SoundManager {
   }
 
   isMuted() { return this.muted; }
+
+  /** 预加载两个实录音频片段（preload=auto，播放时立即响应）。
+   * 优先内嵌 data URI，失败则试同目录 mp3 文件，再失败走合成回退。 */
+  preloadClips() {
+    for (const [kind, url] of Object.entries(CLIP_URLS)) {
+      if (this._clips[kind]) continue;
+      try {
+        const audio = new Audio();
+        audio.preload = 'auto';
+        audio.addEventListener('canplaythrough', () => { this._clipsReady[kind] = true; });
+        audio.addEventListener('error', () => {
+          if (!audio.dataset.triedFile && url) {
+            audio.dataset.triedFile = '1';
+            audio.src = url; // 内嵌 data URI 不行，试 mp3 文件
+            audio.load();
+          } else {
+            this._clipsReady[kind] = false;
+          }
+        });
+        audio.src = (CLIP_DATA_URIS && CLIP_DATA_URIS[kind]) || url;
+        audio.load();
+        this._clips[kind] = audio;
+      } catch (e) {
+        this._clipsReady[kind] = false;
+      }
+    }
+  }
+
+  /**
+   * 播一个实录片段（kind: 'pk' | 'fanfare），遵守静音开关。
+   * 音频未加载好 / 播放被拒 / 加载失败时，回退到 WebAudio 合成版。
+   */
+  playClip(kind) {
+    if (this.muted) return;
+    this.preloadClips();
+    const audio = this._clips[kind];
+    if (audio && this._clipsReady[kind] !== false) {
+      try {
+        audio.currentTime = 0;
+        const p = audio.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => this._playClipFallback(kind));
+        }
+        return;
+      } catch (e) { /* fall through 到合成回退 */ }
+    }
+    this._playClipFallback(kind);
+  }
+
+  _playClipFallback(kind) {
+    if (kind === 'fanfare') this.play('fanfare');
+    else if (kind === 'pk') this.play('pk');
+  }
+
+  /** 小号感音色：锯齿波 + 轻微颤音 + 快速起音、缓慢衰减。 */
+  _trumpet({ freq = 440, dur = 0.4, vol = 0.3, delay = 0 }) {
+    if (!this.ctx || this.muted) return;
+    const t0 = this.ctx.currentTime + delay;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    const lfo = this.ctx.createOscillator();
+    const lfoGain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(freq, t0);
+    lfo.type = 'sine';
+    lfo.frequency.value = 5.5;
+    lfoGain.gain.value = freq * 0.008;
+    lfo.connect(lfoGain).connect(osc.frequency);
+    // 低通滤掉锯齿波的刺耳高频，留铜管味
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 2600;
+    filter.Q.value = 0.8;
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(vol, t0 + 0.03);
+    g.gain.setValueAtTime(vol, t0 + Math.max(0.05, dur - 0.12));
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(filter).connect(g).connect(this.master);
+    osc.start(t0);
+    lfo.start(t0);
+    osc.stop(t0 + dur + 0.05);
+    lfo.stop(t0 + dur + 0.05);
+  }
 
   /** 基础正弦/三角波音，带指数衰减包络。 */
   _tone({ freq = 440, freqEnd = null, dur = 0.12, type = 'sine', vol = 0.5, delay = 0 }) {
@@ -126,6 +226,17 @@ class SoundManager {
         break;
       case 'error': // 非法着法
         this._tone({ freq: 180, dur: 0.12, type: 'sawtooth', vol: 0.14 });
+        break;
+      case 'fanfare': // 终局小号（合成回退版）：C 大调上行 + 延长收尾
+        [523, 659, 784, 1046].forEach((f, i) =>
+          this._trumpet({ freq: f, dur: i === 3 ? 0.9 : 0.28, vol: 0.28, delay: i * 0.16 }));
+        this._trumpet({ freq: 1318, dur: 0.9, vol: 0.2, delay: 0.64 });
+        break;
+      case 'pk': // PK 揭晓（合成回退版）：悬念低音 + 揭晓高音
+        this._tone({ freq: 196, dur: 0.3, type: 'triangle', vol: 0.35 });
+        this._tone({ freq: 262, dur: 0.3, type: 'triangle', vol: 0.35, delay: 0.28 });
+        this._tone({ freq: 784, dur: 0.35, type: 'triangle', vol: 0.35, delay: 0.56 });
+        this._tone({ freq: 1046, dur: 0.5, type: 'triangle', vol: 0.3, delay: 0.62 });
         break;
       default:
         break;

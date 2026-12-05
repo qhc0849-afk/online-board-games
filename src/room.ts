@@ -3,9 +3,13 @@
 // 职责（见 CONTRACT.md）：
 // - 保存房间状态（棋种、棋盘 state、历史、聊天近 50 条、两座 + 观战者）。
 // - 服务端权威校验着法：只接受轮到该颜色、且 legalMoves 包含的着法，
-//   否则回 { t: 'error' }；着法 / 聊天 / 胜负广播给房间内全部连接。
+//   否则回 { t: 'error' }（不带 seq 的旧客户端）或 { t: 'move_ack', ok: false }
+//   （带 seq 的新客户端）；着法 / 聊天 / 胜负广播给房间内全部连接。
 // - 断线 60 秒内凭同一 name 可重连回座；认输或掉线超 60 秒判另一方胜。
-// - 双方都发 rematch（或 ready，表示同意重开）即新开一局，换先。
+// - 重开走提议流程（rematch_propose / accept / decline，60 秒超时作废）：
+//   对局中仅房主可提，座位/颜色不变；终局后任一方可提，赢者先行
+//   （五子棋/围棋执黑，象棋执红）。旧 rematch / ready 投票流程已废弃，
+//   服务端收到直接忽略。
 //
 // 实现要点：
 // - 用 WebSocket 休眠 API（state.acceptWebSocket + webSocketMessage /
@@ -25,6 +29,7 @@ import type {
   GameType,
   Move,
   PlayerInfo,
+  RematchKind,
   RoomPublic,
   ServerMessage,
   Winner,
@@ -55,10 +60,12 @@ export const PASSWORD_MAX_LEN = 64;
 /** 聊天单条最大字符数 */
 export const CHAT_MAX_LEN = 200;
 /** 服务端心跳间隔（毫秒）：Room DO 每隔这么久给全部连接发一次 { t:'ping' } */
-export const HEARTBEAT_MS = 25_000;
+export const HEARTBEAT_MS = 15_000;
 /** 心跳失联判定（毫秒）：连接超过这么久没有任何消息（pong / 着法 / 聊天都算），
  * 视为真正失联，服务端主动关闭它（随后走正常断线流程：60 秒内可重连回座）。 */
-export const HEARTBEAT_TIMEOUT_MS = 75_000; // 约 3 次 ping 无回应
+export const HEARTBEAT_TIMEOUT_MS = 45_000; // 约 3 次 ping 无回应
+/** 重开提议有效期（毫秒）：60 秒内对方无回应，提议自动作废并广播 rematch_expired */
+export const REMATCH_PROPOSAL_MS = 60_000;
 
 export const GAME_TYPES: readonly GameType[] = ['gomoku', 'xiangqi', 'go'];
 /** 棋种中文名（默认房间名用，如“五子棋房间”） */
@@ -79,6 +86,52 @@ export const FIRST_COLORS: Record<GameType, [Color, Color]> = {
   xiangqi: ['red', 'black'],
   go: ['black', 'white'],
 };
+
+/** 房主：第一个入座（名字非空）的玩家；没人入座时为 undefined */
+export function hostOf(seats: Array<{ name: string }>): string | undefined {
+  return seats.find((s) => s.name !== '')?.name;
+}
+
+/** 待定的重开提议 */
+export interface RematchProposal {
+  by: string;
+  kind: RematchKind;
+  /** 提议时间戳（毫秒），服务端内部用，过期判定与闹钟排期都靠它 */
+  at: number;
+}
+
+/** 提议是否已过有效期（60 秒无回应即作废） */
+export function isProposalExpired(proposal: RematchProposal | null, now: number): boolean {
+  return proposal !== null && now - proposal.at > REMATCH_PROPOSAL_MS;
+}
+
+/**
+ * 重开时的座位颜色分配（纯函数，改 seats 数组本身）：
+ * - 终局后：上一局赢者执先行色（五子棋/围棋黑方，象棋红方），另一方执后行色；
+ * - 赢者为空（和棋 / 对局作废）或对局中重开：两座互换颜色（换先）。
+ * 座位数不足 2 时不动。
+ */
+export function applyRematchColors(
+  game: GameType,
+  seats: Array<{ name: string; color: Color }>,
+  winner: Winner,
+): void {
+  if (seats.length < 2) return;
+  const [first, second] = FIRST_COLORS[game];
+  const winnerSeat = winner !== null && winner !== 'draw'
+    ? seats.find((s) => s.color === winner)
+    : undefined;
+  if (winnerSeat) {
+    const other = seats.find((s) => s !== winnerSeat);
+    if (!other) return;
+    winnerSeat.color = first;
+    other.color = second;
+  } else {
+    const tmp = seats[0].color;
+    seats[0].color = seats[1].color;
+    seats[1].color = tmp;
+  }
+}
 
 /** 校验 size：围棋只接受 9/13/19，未传则默认 19；非法返回 null。接受数字或数字字符串。 */
 export function resolveGoSize(size: unknown): number | null {
@@ -199,8 +252,12 @@ interface RoomSnapshot {
   seats: Seat[];
   spectators: Spectator[];
   status: GameStatus;
-  /** 已同意重开的颜色（rematch / ready 都算一票） */
-  rematchVotes: Color[];
+  /** 待定的重开提议（rematch_propose 存下，accept / decline / 60 秒超时清理）；
+   *  旧 rematchVotes 投票机制已废弃，历史快照里残留的该字段会被忽略 */
+  rematchProposal: RematchProposal | null;
+  /** 座位版本号：座位数每次变化（入座 / 离开）+1，随 /sync 发给 Lobby，
+   *  Lobby 只接受版本号更大的同步，乱序到达的旧同步不会把人数写回去 */
+  seatVersion: number;
 }
 
 /** 一条连接的身份 */
@@ -356,13 +413,19 @@ export class Room {
     return json({ error: 'wrong_password' }, 403);
   }
 
-  /** GET /status -> { players, connected, game, size }；房间未初始化返回 404 */
+  /** GET /status -> { players, connected, recentDisconnect, game, size }；房间未初始化返回 404。
+   *  recentDisconnect：有座位在 60 秒重连宽限内刚断线——Lobby 过期清理探针
+   *  据此把“双方刚同时掉线、马上会重连”的房间也算作活着，不误删。 */
   private async handleStatus(): Promise<Response> {
     const snap = this.snap;
     if (!snap) return json({ error: 'room not found' }, 404);
+    const now = Date.now();
     return json({
       players: snap.seats.length,
       connected: snap.seats.filter((s) => s.connected).length,
+      recentDisconnect: snap.seats.some(
+        (s) => !s.connected && s.disconnectedAt !== null && now - s.disconnectedAt < RECONNECT_MS,
+      ),
       game: snap.game,
       size: snap.size ?? null,
     });
@@ -451,7 +514,8 @@ export class Room {
       seats,
       spectators: [],
       status: GAME_MODULES[gameType].status(gameState),
-      rematchVotes: [],
+      rematchProposal: null,
+      seatVersion: 0,
     };
     await this.save();
     return json({ ok: true, roomId, code });
@@ -510,9 +574,11 @@ export class Room {
       }
     }
 
+    // 新占了座位才同步 Lobby（重连回座不改变人数，不用同步）。
+    // 座位版本号 +1：Lobby 只接受版本号更大的同步，乱序的旧同步写不回去。
+    if (seatAdded) snap.seatVersion += 1;
     await this.save();
     await this.scheduleAlarm();
-    // 新占了座位才同步 Lobby（重连回座不改变人数，不用同步）。
     if (seatAdded) this.notifyLobby();
 
     try {
@@ -521,7 +587,7 @@ export class Room {
     } catch {
       // 发送失败则由 close 回调清理。
     }
-    this.broadcast({ t: 'players', players: this.publicPlayers() });
+    this.broadcastPlayers();
 
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -542,8 +608,11 @@ export class Room {
       seat.connected = true;
       seat.disconnectedAt = null;
       await this.save();
-      this.broadcast({ t: 'players', players: this.publicPlayers() });
+      this.broadcastPlayers();
     }
+    // 惰性过期：提议放了 60 秒没人理，先作废再处理这条消息，
+    // 这样 accept / decline 不会作用在一个已超时的提议上。
+    await this.maybeExpireProposal();
 
     let msg: ClientMessage;
     try {
@@ -563,7 +632,12 @@ export class Room {
         this.send(ws, this.stateMessage());
         break;
       case 'move':
-        await this.handleMove(ws, conn, (msg as { move?: unknown }).move);
+        await this.handleMove(
+          ws,
+          conn,
+          (msg as { move?: unknown }).move,
+          (msg as { seq?: unknown }).seq,
+        );
         break;
       case 'chat':
         await this.handleChat(ws, conn, (msg as { text?: unknown }).text);
@@ -571,9 +645,18 @@ export class Room {
       case 'resign':
         await this.handleResign(ws, conn);
         break;
+      case 'rematch_propose':
+        await this.handleRematchPropose(ws, conn);
+        break;
+      case 'rematch_accept':
+        await this.handleRematchAccept(ws, conn);
+        break;
+      case 'rematch_decline':
+        await this.handleRematchDecline(ws, conn);
+        break;
       case 'rematch':
       case 'ready':
-        await this.handleRematchVote(ws, conn);
+        // 旧重开投票流程已废弃：直接忽略，不回 error、不改状态。
         break;
       case 'leave':
         // 干净离开（区别于断连）：释放座位、通知对方、本局作废，不走 60 秒断线宽限。
@@ -616,7 +699,7 @@ export class Room {
         seat.connected = false;
         seat.disconnectedAt = Date.now();
         await this.save();
-        this.broadcast({ t: 'players', players: this.publicPlayers() });
+        this.broadcastPlayers();
         await this.scheduleAlarm();
       }
     } else {
@@ -624,7 +707,7 @@ export class Room {
       snap.spectators = snap.spectators.filter((s) => s.name !== conn.name);
       if (snap.spectators.length !== before) {
         await this.save();
-        this.broadcast({ t: 'players', players: this.publicPlayers() });
+        this.broadcastPlayers();
       }
     }
   }
@@ -651,7 +734,11 @@ export class Room {
         return;
       }
       snap.seats.splice(idx, 1);
-      snap.rematchVotes = snap.rematchVotes.filter((c) => c !== conn.color);
+      snap.seatVersion += 1;
+      // 待定的重开提议随离开作废：告诉留下的另一方“对方走了，提议取消”，
+      // 他的提议弹框/横幅据此收起（棋局本身另有 player_left + gameover 说明）。
+      const hadProposal = snap.rematchProposal !== null;
+      snap.rematchProposal = null;
       const wasPlaying = snap.status.phase === 'playing';
       if (wasPlaying) {
         snap.status = { phase: 'finished', winner: null, reason: `${conn.name} 离开了房间，对局作废` };
@@ -659,11 +746,15 @@ export class Room {
       await this.save();
       this.broadcast({ t: 'player_left', name: conn.name });
       this.broadcast({ t: 'system', text: `${conn.name} 离开了房间` });
+      if (hadProposal) {
+        this.broadcast({ t: 'rematch_declined', by: conn.name });
+      }
       if (wasPlaying) {
         this.broadcast({ t: 'gameover', winner: null, reason: snap.status.reason });
       }
-      this.broadcastState();
-      this.broadcast({ t: 'players', players: this.publicPlayers() });
+      // 瘦身：离开后不再广播全量 state——player_left（座位走了）+
+      // gameover（对局作废）+ players（新座位表）已覆盖全部变化。
+      this.broadcastPlayers();
       this.notifyLobby();
       if (snap.seats.length === 0) this.unregisterFromLobby();
       await this.scheduleAlarm();
@@ -672,7 +763,7 @@ export class Room {
       snap.spectators = snap.spectators.filter((s) => s.name !== conn.name);
       if (snap.spectators.length !== before) {
         await this.save();
-        this.broadcast({ t: 'players', players: this.publicPlayers() });
+        this.broadcastPlayers();
       }
     }
     try {
@@ -683,13 +774,14 @@ export class Room {
   }
 
   /**
-   * 统一闹钟（心跳 + 掉线判负，二者共用一个闹钟）：
+   * 统一闹钟（心跳 + 掉线判负 + 重开提议过期，三者共用一个闹钟）：
    * 1. 心跳：给全部连接发 { t:'ping' }；超过 HEARTBEAT_TIMEOUT_MS 没有任何消息
    *    （pong / 着法 / 聊天都算）的连接视为真正失联，主动关闭它
    *    （随后走正常断线流程：60 秒内可重连回座）。
    *    DO 被唤醒后 lastSeen 为空的连接先按“刚见到”宽限，不会误杀。
    * 2. 掉线判负：掉线超 60 秒且对方在线，判对方胜（原有逻辑不变）。
-   * 3. 按需排下一个闹钟（见 scheduleAlarm）。
+   * 3. 重开提议过期：提议放满 60 秒无人回应，作废并广播 rematch_expired。
+   * 4. 按需排下一个闹钟（见 scheduleAlarm）。
    */
   async alarm(): Promise<void> {
     const snap = this.snap;
@@ -718,6 +810,8 @@ export class Room {
     if (sockets.length > 0) {
       this.broadcast({ t: 'ping' });
     }
+    // --- 重开提议过期（60 秒无人回应自动作废）---
+    await this.maybeExpireProposal();
     // --- 掉线判负（仅进行中的对局）---
     if (snap.status.phase === 'playing') {
       for (const seat of snap.seats) {
@@ -726,10 +820,15 @@ export class Room {
         const opponent = snap.seats.find((s) => s.color !== seat.color);
         if (!opponent || !opponent.connected) continue; // 双方都掉线不判
         snap.status = { phase: 'finished', winner: opponent.color, reason: '对方掉线超时' };
+        // 对局终结，未决的重开提议（对局中提的）随之作废。
+        if (snap.rematchProposal) {
+          snap.rematchProposal = null;
+          this.broadcast({ t: 'rematch_expired' });
+        }
         await this.save();
         this.broadcast({ t: 'system', text: `${seat.name} 掉线超时` });
         this.broadcast({ t: 'gameover', winner: opponent.color, reason: snap.status.reason });
-        this.broadcastState();
+        // 瘦身：gameover 已说明胜负与原因，不再补发全量 state。
         break;
       }
     }
@@ -740,30 +839,50 @@ export class Room {
   // 消息处理
   // ------------------------------------------------------------------
 
-  private async handleMove(ws: WebSocket, conn: ConnInfo, move: unknown): Promise<void> {
+  /**
+   * 落子（服务端权威校验，着法校验逻辑不变）：
+   * - 客户端每步带递增整数 seq 发 { t:'move', move, seq }；服务端接受后除广播
+   *   { t:'move', ... }（原样回显 seq）外，另给发步者回 { t:'move_ack', seq, ok:true }；
+   * - 拒绝时回 { t:'move_ack', seq, ok:false, msg }（带 seq 的新客户端只走这条，
+   *   不另发 error，避免重复提示；不带 seq 的旧客户端仍走原来的 error）。
+   */
+  private async handleMove(
+    ws: WebSocket,
+    conn: ConnInfo,
+    move: unknown,
+    seq: unknown,
+  ): Promise<void> {
     const snap = this.snap;
     if (!snap) return;
+    const hasSeq = typeof seq === 'number' && Number.isInteger(seq);
+    const reject = (msg: string): void => {
+      if (hasSeq) {
+        this.send(ws, { t: 'move_ack', seq: seq as number, ok: false, msg });
+      } else {
+        this.sendError(ws, msg);
+      }
+    };
     if (conn.color === null) {
-      this.sendError(ws, '观战者不能走棋');
+      reject('观战者不能走棋');
       return;
     }
     if (snap.status.phase !== 'playing') {
-      this.sendError(ws, '对局已结束');
+      reject('对局已结束');
       return;
     }
     if (!isMove(move)) {
-      this.sendError(ws, '着法格式错误');
+      reject('着法格式错误');
       return;
     }
     const mod = GAME_MODULES[snap.game];
     const turn = typeof snap.gameState.turn === 'string' ? snap.gameState.turn : null;
     if (turn !== null && turn !== conn.color) {
-      this.sendError(ws, '还没轮到你');
+      reject('还没轮到你');
       return;
     }
     const legal = mod.legalMoves(snap.gameState);
     if (!legal.some((m) => movesEqual(m, move))) {
-      this.sendError(ws, '非法着法');
+      reject('非法着法');
       return;
     }
     const { state, events } = mod.applyMove(snap.gameState, move);
@@ -777,9 +896,20 @@ export class Room {
       by: conn.color,
       state: toJSONable(state) as GameState,
       events,
+      ...(hasSeq ? { seq: seq as number } : {}),
     });
     if (snap.status.phase === 'finished') {
+      // 对局终结，未决的重开提议（对局中提的）随之作废。
+      if (snap.rematchProposal) {
+        snap.rematchProposal = null;
+        await this.save();
+        this.broadcast({ t: 'rematch_expired' });
+      }
       this.broadcast({ t: 'gameover', winner: snap.status.winner, reason: snap.status.reason });
+    }
+    // 接受确认只发给发步者（广播的 move 里也有 seq 回显，供客户端匹配乐观落子）。
+    if (hasSeq) {
+      this.send(ws, { t: 'move_ack', seq: seq as number, ok: true });
     }
   }
 
@@ -813,57 +943,165 @@ export class Room {
     const opponent = snap.seats.find((s) => s.color !== conn.color);
     const winner: Winner = opponent ? opponent.color : null;
     snap.status = { phase: 'finished', winner, reason: `${conn.name} 认输` };
+    // 对局终结，未决的重开提议（对局中提的）随之作废。
+    if (snap.rematchProposal) {
+      snap.rematchProposal = null;
+      this.broadcast({ t: 'rematch_expired' });
+    }
     await this.save();
     this.broadcast({ t: 'system', text: `${conn.name} 认输` });
     this.broadcast({ t: 'gameover', winner, reason: snap.status.reason });
-    this.broadcastState();
+    // 瘦身：认输不改变棋盘，gameover 已说明胜负与原因，不再补发全量 state。
     await this.scheduleAlarm();
   }
 
   /**
-   * rematch / ready 都算「同意重开」的一票：
-   * 既支持双方都发 rematch，也支持一方发 rematch、另一方发 ready 同意。
-   * 双方都投票后新开一局，换先（两座互换颜色）。
+   * 重开提议（新流程，取代旧 rematch / ready 投票）：
+   * - 对局中仅房主可提（kind 'midgame'），终局后任一方可提（kind 'postgame'）；
+   * - 对方须在房间内且在线，否则提议没有意义，直接拒绝；
+   * - 同一时间只能有一个待定提议；提议存进快照（重连回来 state 里也能看到），
+   *   60 秒无人回应由闹钟 / 惰性检查作废并广播 rematch_expired。
    */
-  private async handleRematchVote(ws: WebSocket, conn: ConnInfo): Promise<void> {
+  private async handleRematchPropose(ws: WebSocket, conn: ConnInfo): Promise<void> {
     const snap = this.snap;
     if (!snap) return;
     if (conn.color === null) {
       this.sendError(ws, '观战者不能发起重开');
       return;
     }
-    if (snap.status.phase !== 'finished') {
-      this.sendError(ws, '对局尚未结束');
+    if (snap.rematchProposal) {
+      this.sendError(ws, '已有待确认的重开提议');
       return;
     }
     if (snap.seats.length < 2) {
       this.sendError(ws, '需要双方都在房间内');
       return;
     }
-    if (!snap.rematchVotes.includes(conn.color)) {
-      snap.rematchVotes.push(conn.color);
-    }
     const other = snap.seats.find((s) => s.color !== conn.color);
-    if (other && snap.rematchVotes.includes(other.color)) {
-      // 双方都同意：换先重开
-      const [first, second] = snap.seats;
-      if (first && second) {
-        const tmp = first.color;
-        first.color = second.color;
-        second.color = tmp;
-      }
-      snap.gameState = createGameState(snap.game, snap.size);
-      snap.history = [];
-      snap.status = GAME_MODULES[snap.game].status(snap.gameState);
-      snap.rematchVotes = [];
-      await this.save();
-      this.broadcast({ t: 'system', text: '双方同意重开，新的一局开始，换先' });
-      this.broadcastState();
-      this.broadcast({ t: 'players', players: this.publicPlayers() });
-    } else {
-      await this.save();
-      this.broadcast({ t: 'system', text: `${conn.name} 想再来一局，等对方同意` });
+    if (!other || !other.connected) {
+      this.sendError(ws, '对方不在房间内');
+      return;
     }
+    if (snap.status.phase === 'playing') {
+      // 对局中：只有房主（第一个入座者）能提议重开。
+      if (hostOf(snap.seats) !== conn.name) {
+        this.sendError(ws, '只有房主可以在对局中提议重开');
+        return;
+      }
+      snap.rematchProposal = { by: conn.name, kind: 'midgame', at: Date.now() };
+    } else {
+      snap.rematchProposal = { by: conn.name, kind: 'postgame', at: Date.now() };
+    }
+    await this.save();
+    this.broadcast({
+      t: 'rematch_proposed',
+      by: conn.name,
+      kind: snap.rematchProposal.kind,
+    });
+    await this.scheduleAlarm();
+  }
+
+  /** 同意对方的重开提议：广播 rematch_accepted，随后开新局（见 startNewGame）。 */
+  private async handleRematchAccept(ws: WebSocket, conn: ConnInfo): Promise<void> {
+    const snap = this.snap;
+    if (!snap) return;
+    if (conn.color === null) {
+      this.sendError(ws, '观战者不能确认重开');
+      return;
+    }
+    const proposal = snap.rematchProposal;
+    if (!proposal) {
+      this.sendError(ws, '没有待确认的重开提议');
+      return;
+    }
+    if (proposal.by === conn.name) {
+      this.sendError(ws, '不能接受自己的重开提议');
+      return;
+    }
+    const proposer = snap.seats.find((s) => s.name === proposal.by);
+    if (!proposer) {
+      this.sendError(ws, '提议者已不在房间内');
+      return;
+    }
+    const kind = proposal.kind;
+    const winner = snap.status.winner;
+    snap.rematchProposal = null;
+    await this.save();
+    this.broadcast({ t: 'rematch_accepted' });
+    await this.startNewGame(kind, winner);
+  }
+
+  /** 拒绝对方的重开提议：提议作废，双方留在原房间，棋局状态原样不动。 */
+  private async handleRematchDecline(ws: WebSocket, conn: ConnInfo): Promise<void> {
+    const snap = this.snap;
+    if (!snap) return;
+    if (conn.color === null) {
+      this.sendError(ws, '观战者不能拒绝重开');
+      return;
+    }
+    const proposal = snap.rematchProposal;
+    if (!proposal) {
+      this.sendError(ws, '没有待确认的重开提议');
+      return;
+    }
+    if (proposal.by === conn.name) {
+      this.sendError(ws, '不能拒绝自己的重开提议');
+      return;
+    }
+    snap.rematchProposal = null;
+    await this.save();
+    this.broadcast({ t: 'rematch_declined', by: conn.name });
+    await this.scheduleAlarm();
+  }
+
+  /**
+   * 同意后开新局（重开流程的核心）：
+   * - 对局中重开（midgame）：座位/颜色不变，只重置棋盘与历史；
+   * - 终局后再来一把（postgame）：上一局赢者执先行色（五子棋/围棋黑方，
+   *   象棋红方；和棋或作废则换先），需要换座就换座（只换颜色，不换座位顺序）；
+   * - 随后广播全新全量 state（phase playing、空历史），并给每位入座玩家
+   *   重发一次 { t: 'joined', color }——旧流程只广播 state、不重发 joined，
+   *   客户端按 joined 缓存的 myColor 在换色后过期，轮到自己也以为没轮到、
+   *   点棋盘没反应（需求 4“双方同意重开后无法落子”的根因，见诊断）。
+   *   重发 joined 后客户端颜色与服务端座位一致，棋盘立即能落子。
+   */
+  private async startNewGame(kind: RematchKind, winner: Winner): Promise<void> {
+    const snap = this.snap;
+    if (!snap) return;
+    if (kind === 'postgame') {
+      applyRematchColors(snap.game, snap.seats, winner);
+    }
+    snap.gameState = createGameState(snap.game, snap.size);
+    snap.history = [];
+    snap.status = GAME_MODULES[snap.game].status(snap.gameState);
+    await this.save();
+    const text = kind === 'midgame'
+      ? '双方同意重开，新的一局开始'
+      : winner !== null && winner !== 'draw'
+        ? '双方同意再来一把，新的一局开始，赢者先行'
+        : '双方同意再来一把，新的一局开始，换先';
+    this.broadcast({ t: 'system', text });
+    this.broadcastState();
+    this.broadcastPlayers();
+    // 颜色可能换了：逐个重发 joined，让客户端的 myColor 与服务端座位同步。
+    for (const ws of this.ctx.getWebSockets()) {
+      const conn = this.ensureConn(ws);
+      if (conn && conn.color !== null) {
+        this.send(ws, { t: 'joined', color: conn.color, spectating: false });
+      }
+    }
+    await this.scheduleAlarm();
+  }
+
+  /** 提议过期检查：超过 60 秒无人回应，作废并广播 rematch_expired（闹钟与消息入口都会调）。 */
+  private async maybeExpireProposal(): Promise<void> {
+    const snap = this.snap;
+    if (!snap || !snap.rematchProposal) return;
+    if (!isProposalExpired(snap.rematchProposal, Date.now())) return;
+    snap.rematchProposal = null;
+    await this.save();
+    this.broadcast({ t: 'rematch_expired' });
+    this.broadcast({ t: 'system', text: '重开提议超时，已自动作废' });
   }
 
   // ------------------------------------------------------------------
@@ -876,7 +1114,9 @@ export class Room {
     }
   }
 
-  /** 向 Lobby 同步座位数（fire-and-forget：列表人数变化时调用，不阻塞客户端响应）。 */
+  /** 向 Lobby 同步座位数（fire-and-forget：列表人数变化时调用，不阻塞客户端响应）。
+   *  带座位版本号：Lobby 只接受版本号更大的同步，乱序到达的旧同步写不回去，
+   *  列表人数不会被滞后的同步顶回旧值（例如先到的 sync(2) 盖掉后到的 sync(1)）。 */
   private notifyLobby(): void {
     const snap = this.snap;
     if (!snap) return;
@@ -888,7 +1128,11 @@ export class Room {
             new Request('http://do/sync', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ roomId: snap.id, players: snap.seats.length }),
+              body: JSON.stringify({
+                roomId: snap.id,
+                players: snap.seats.length,
+                version: snap.seatVersion,
+              }),
             }),
           )
           .catch(() => undefined),
@@ -923,8 +1167,10 @@ export class Room {
   /**
    * 排下一个闹钟：只要还有在线连接（需要心跳保活），或进行中的对局里有
    * 待判负的掉线座位，就排闹钟；否则清掉闹钟，空房不空转。
-   * 下次响铃取心跳间隔与最近判负截止时间二者中较早的，
-   * 这样 60 秒判负仍能准时执行，不会被 25 秒心跳节拍拖后。
+   * 下次响铃取心跳间隔、最近判负截止时间、重开提议截止时间三者中较早的，
+   * 这样 60 秒判负与 60 秒提议过期仍能准时执行，不会被 15 秒心跳节拍拖后。
+   * 注意：提议截止只影响“几点响”，不单独保活闹钟——没人在线时提议过期
+   * 由 state 下发 / 下条消息时的惰性检查处理，不必为空房空转闹钟。
    */
   private async scheduleAlarm(): Promise<void> {
     const snap = this.snap;
@@ -944,6 +1190,10 @@ export class Room {
         const deadline = seat.disconnectedAt + RECONNECT_MS;
         if (deadline < nextTick) nextTick = Math.max(deadline, Date.now() + 1000);
       }
+    }
+    if (snap.rematchProposal) {
+      const deadline = snap.rematchProposal.at + REMATCH_PROPOSAL_MS;
+      if (deadline < nextTick) nextTick = Math.max(deadline, Date.now() + 1000);
     }
     if (!hasLiveSocket && !pendingJudgment) {
       await this.ctx.storage.deleteAlarm().catch(() => undefined);
@@ -979,7 +1229,32 @@ export class Room {
       status: snap.status,
     };
     if (snap.size !== undefined) room.size = snap.size;
+    // 房主：第一个入座者（离开后另一人接任，由座位顺序推导，不另存）。
+    const host = this.hostName();
+    if (host !== undefined) room.host = host;
+    // 待定的重开提议：重进房间的一方（没看到之前的 rematch_proposed 广播）
+    // 据此知道有提议在等确认；已超时的提议不下发（由闹钟/惰性检查清理）。
+    if (snap.rematchProposal && !isProposalExpired(snap.rematchProposal, Date.now())) {
+      room.rematch = { by: snap.rematchProposal.by, kind: snap.rematchProposal.kind };
+    }
     return { t: 'state', room };
+  }
+
+  /** 当前房主名字（第一个入座的玩家）；没人入座时为 undefined。 */
+  private hostName(): string | undefined {
+    return this.snap ? hostOf(this.snap.seats) : undefined;
+  }
+
+  /** players 消息：座位/观战者变化时才发，附带当前房主。 */
+  private playersMessage(): ServerMessage {
+    const host = this.hostName();
+    return host !== undefined
+      ? { t: 'players', players: this.publicPlayers(), host }
+      : { t: 'players', players: this.publicPlayers() };
+  }
+
+  private broadcastPlayers(): void {
+    this.broadcast(this.playersMessage());
   }
 
   private broadcastState(): void {

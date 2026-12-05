@@ -1,4 +1,4 @@
-// tutorial.js —— 新手教程：每棋 7 个互动小节（4 个基础 + 3 个局面谜题）
+// tutorial.js —— 新手教程：每棋 10 个互动小节（规则讲解 + 互动试一试，完成后打勾）
 // 规则讲解（走法 / 吃子与胜负 / 基本技巧，步骤化）+ 在小棋盘上点一点试一试；进度存 localStorage。
 // 着法序列均按 shared/* 的 API（createGame / legalMoves / applyMove）编写，
 // 教程开始时用 legalMoves 校验每一步，不合法会直接抛错（便于自测发现问题）。
@@ -97,10 +97,97 @@ function goLiberties(state, x, y) {
   return libs.size;
 }
 
+// 五子棋：穿过 (x, y) 的四个方向上，同色连珠数与两端空点数
+// （validate 里用 result.state，落子已在棋盘上）
+function gomokuLineInfo(state, x, y, color) {
+  const size = state.size;
+  const code = color === 'black' ? 1 : 2;
+  const at = (px, py) => state.board[py * size + px];
+  const out = [];
+  for (const [dx, dy] of [[1, 0], [0, 1], [1, 1], [1, -1]]) {
+    let n = 1, open = 0;
+    for (const s of [1, -1]) {
+      let nx = x + dx * s, ny = y + dy * s;
+      while (nx >= 0 && ny >= 0 && nx < size && ny < size && at(nx, ny) === code) {
+        n++; nx += dx * s; ny += dy * s;
+      }
+      if (nx >= 0 && ny >= 0 && nx < size && ny < size && at(nx, ny) === 0) open++;
+    }
+    out.push({ count: n, open });
+  }
+  return out;
+}
+
+// 围棋：(x, y) 所在同色棋串的全部棋子（返回 "x,y" 集合）
+function goGroupCells(state, x, y) {
+  const size = state.size;
+  const board = state.board;
+  const color = board[y * size + x];
+  const cells = new Set();
+  if (!color) return cells;
+  const stack = [[x, y]];
+  while (stack.length) {
+    const [cx, cy] = stack.pop();
+    const key = cx + ',' + cy;
+    if (cells.has(key)) continue;
+    cells.add(key);
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = cx + dx, ny = cy + dy;
+      if (nx < 0 || ny < 0 || nx >= size || ny >= size) continue;
+      if (board[ny * size + nx] === color) stack.push([nx, ny]);
+    }
+  }
+  return cells;
+}
+
+// 围棋：两点是否在同一棋串里
+function goSameGroup(state, x1, y1, x2, y2) {
+  return goGroupCells(state, x1, y1).has(x2 + ',' + y2);
+}
+
+// 围棋：(x, y) 是否为 color 的眼（空点，四邻皆为 color）
+function goEyeAt(state, x, y, color) {
+  const size = state.size;
+  const board = state.board;
+  if (board[y * size + x] !== 0) return false;
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const nx = x + dx, ny = y + dy;
+    if (nx < 0 || ny < 0 || nx >= size || ny >= size) return false;
+    if (board[ny * size + nx] !== color) return false;
+  }
+  return true;
+}
+
+// 围棋：从空点 (x, y) 出发的空点区域，接触到的棋子是否全为 color
+// （用于判定“围住了一片空”）
+function goRegionTouchesOnly(state, x, y, color) {
+  const size = state.size;
+  const board = state.board;
+  if (board[y * size + x] !== 0) return false;
+  const seen = new Set();
+  const stack = [[x, y]];
+  let touchesOther = false;
+  while (stack.length) {
+    const [cx, cy] = stack.pop();
+    const key = cx + ',' + cy;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = cx + dx, ny = cy + dy;
+      if (nx < 0 || ny < 0 || nx >= size || ny >= size) continue;
+      const v = board[ny * size + nx];
+      if (v === 0) stack.push([nx, ny]);
+      else if (v !== color) touchesOther = true;
+    }
+  }
+  return seen.size > 0 && !touchesOther;
+}
+
 // ---------- 课程数据 ----------
 // kind: 'move'（走一步并判定）/ 'identify'（点一点认棋子，不走子）/ 'pass'（停一手）
 // validate(ctx) 返回 { ok, msg }；ctx = { move, stateBefore, result, legal, bag }
-// 每个棋种 7 课：前 4 课讲规则与基本技巧，后 3 课是局面谜题（一步解）。
+// 每个棋种 10 课：前 4 课讲规则与基本技巧，中间 3 课是局面谜题（一步解），
+// 后 3 课讲规则细节、术语与实战要点（眠三/跳三/四三、解将/一步杀、围空/连接/两只眼）。
 export const TUTORIALS = [
   // ================= 五子棋 =================
   {
@@ -201,6 +288,61 @@ export const TUTORIALS = [
     validate: (ctx) => (ctx.move.x === 7 && ctx.move.y === 7)
       ? { ok: true, msg: '堵住了！冲四只要堵一个端点；活四才要提前防。' }
       : { ok: false, msg: '这步没堵住——白棋的成五点在 (7,7)，再想想。' },
+  },
+  {
+    id: 'gomoku-8', game: 'gomoku', kind: 'move', title: '眠三变冲四',
+    intro: `<p>三子一线如果一端被对方堵死，叫<b>眠三</b>（只有一端能发展）；两端都空着的才叫<b>活三</b>。眠三不如活三厉害，但往空着的那端再走一步，就能变成<b>冲四</b>，逼对手来堵。</p>
+      <p><b>术语：</b>活三（两端都活）、眠三（一端被堵）、冲四（一端能成五）、活四（两端都能成五）。下棋时先分清自己的棋是“活”的还是“眠”的。</p>
+      <p>下面黑棋横向三子 (7,7)、(8,7)、(9,7)，右端 (10,7) 已被白子堵死——这是眠三。往左端走一步，把它变成冲四！</p>`,
+    hint: '提示：眠三空着的一端是 (6,7)。',
+    setup: (mod) => setupMoves(mod, [
+      { x: 7, y: 7 }, { x: 0, y: 0 }, { x: 8, y: 7 }, { x: 0, y: 1 },
+      { x: 9, y: 7 }, { x: 10, y: 7 },
+    ]),
+    hintPoints: () => [{ x: 6, y: 7 }],
+    validate: (ctx) => countLine(ctx.result.state, ctx.move.x, ctx.move.y, 'black') >= 4
+      ? { ok: true, msg: '对了！现在是冲四（(10,7) 被堵，只剩 (5,7) 能成五），对手下一手必须来堵。' }
+      : { ok: false, msg: '这步没形成四子——眠三空着的一端在 (6,7)。' },
+  },
+  {
+    id: 'gomoku-9', game: 'gomoku', kind: 'move', title: '跳三连成四',
+    intro: `<p>三子一线中间空一格，叫<b>跳三</b>（如 ●●○●，○ 是空点）。跳三看着不连，其实只要补上中间那格，立刻就是四子一线。</p>
+      <p><b>基本技巧：</b>跳三是埋伏：对手常常只盯着已经连着的棋，漏掉中间的空点。自己的跳三要记得补，对手的跳三要记得防——补中间一格就能成四。</p>
+      <p>下面黑棋 (6,7)、(7,7)、(9,7)，中间 (8,7) 空着——补上它，跳三变四子！</p>`,
+    hint: '提示：跳三中间的空点是 (8,7)。',
+    setup: (mod) => setupMoves(mod, [
+      { x: 6, y: 7 }, { x: 0, y: 0 }, { x: 7, y: 7 }, { x: 0, y: 1 },
+      { x: 9, y: 7 }, { x: 0, y: 2 },
+    ]),
+    hintPoints: () => [{ x: 8, y: 7 }],
+    validate: (ctx) => countLine(ctx.result.state, ctx.move.x, ctx.move.y, 'black') >= 4
+      ? { ok: true, msg: '补上了！跳三中间一格就是成四点，别漏了这种埋伏。' }
+      : { ok: false, msg: '这步没形成四子——跳三中间的空点在 (8,7)。' },
+  },
+  {
+    id: 'gomoku-10', game: 'gomoku', kind: 'move', title: '谜题 · 四三组合',
+    intro: `<p><b>局面谜题：</b>轮到黑走。黑棋横向三子 (4,7)、(5,7)、(6,7)，右端 (8,7) 已被白子堵死；竖向两子 (7,5)、(7,6)，上下都空着。两条线交在 (7,7) 上。</p>
+      <p>一步棋同时做出<b>四</b>和<b>活三</b>，叫<b>四三</b>：对手一手只能堵一头，另一头下一手就赢。这是五子棋最常见的必胜组合之一（本站无禁手，四三尽管用）。</p>
+      <p>找到那个点，一步做出四三！</p>`,
+    hint: '提示：(7,7) 能让横线成冲四、竖线成活三。',
+    setup: (mod) => setupMoves(mod, [
+      { x: 4, y: 7 }, { x: 0, y: 0 }, { x: 5, y: 7 }, { x: 0, y: 1 },
+      { x: 6, y: 7 }, { x: 8, y: 7 }, { x: 7, y: 5 }, { x: 0, y: 2 },
+      { x: 7, y: 6 }, { x: 1, y: 0 },
+    ]),
+    hintPoints: () => [{ x: 7, y: 7 }],
+    validate: (ctx) => {
+      const infos = gomokuLineInfo(ctx.result.state, ctx.move.x, ctx.move.y, 'black');
+      const hasFour = infos.some((d) => d.count >= 4);
+      const hasLiveThree = infos.some((d) => d.count === 3 && d.open === 2);
+      if (hasFour && hasLiveThree) {
+        return { ok: true, msg: '四三做成了！横线是冲四、竖线是活三，对手一手堵不住两头。' };
+      }
+      if (hasFour) {
+        return { ok: false, msg: '这步做出了四，但没有同时做出活三——四三的点在 (7,7)，再想想。' };
+      }
+      return { ok: false, msg: '这步没做出四三——找一个能同时成四、成活三的点。' };
+    },
   },
 
   // ================= 象棋 =================
@@ -321,6 +463,72 @@ export const TUTORIALS = [
       return good
         ? { ok: true, msg: '跳出来了！马腿被蹩就换条路，飞相正好让开了 (2,9)。' }
         : { ok: false, msg: '这步不对——马腿 (1,8) 被自己的炮压着，(0,7)、(2,7) 去不了，只能跳 (3,8)。' };
+    },
+  },
+  {
+    id: 'xiangqi-8', game: 'xiangqi', kind: 'move', title: '相走田',
+    intro: `<p><b>相（象）走“田”字</b>：每次斜走两格，走到对角；中间那格（象眼）被棋子压住时，相就走不动，叫“塞象眼”。</p>
+      <p><b>规则要点：</b>相和象一样，只能在己方半场活动，<b>不能过河</b>。红相在 (2,9) 和 (6,9)，黑象在 (2,0) 和 (6,0)。相主要用来防守，也能配合进攻。</p>
+      <p>开局红相在 (2,9)，把它走到 (4,7) 或 (0,7)——先点相，再点目标点。</p>`,
+    hint: '提示：先点红相 (2,9)，再点亮起的两个目标点之一。',
+    setup: (mod) => mod.createGame({}),
+    hintPoints: () => [{ x: 4, y: 7 }, { x: 0, y: 7 }],
+    validate: (ctx) => {
+      const m = ctx.move;
+      const good = m && m.from && m.from[0] === 2 && m.from[1] === 9 &&
+        ((m.to[0] === 4 && m.to[1] === 7) || (m.to[0] === 0 && m.to[1] === 7));
+      return good
+        ? { ok: true, msg: '走对了！相走田字，象眼被塞就动不了，过河更是想都别想。' }
+        : { ok: false, msg: '这步不是相走田——先点红相 (2,9)，再点 (4,7) 或 (0,7)。' };
+    },
+  },
+  {
+    id: 'xiangqi-9', game: 'xiangqi', kind: 'move', title: '解将：被将军怎么办',
+    intro: `<p>当你的将（帅）被对方<b>将军</b>时，必须立刻化解，否则下一手就输了。解将有三种办法：<b>走开</b>（将帅移位）、<b>挡住</b>（在将军的线路上垫子）、<b>吃掉</b>（吃掉将军的棋子）。</p>
+      <p><b>局面：</b>前面走了：红兵从 (4,6) 连进三步，吃掉黑方中卒 (4,3)；黑炮随即平到中路 (4,2)，隔着红兵照着红帅 (4,9)——红方被将军了！轮到红走，找出解将的着法。</p>
+      <p>小提示：红帅左右是自己的仕，横移不了；往前走到 (4,8) 也还在黑炮的炮口上。解将的办法是<b>垫子</b>或<b>吃子</b>：炮走到 (4,7) 垫住炮路，仕走到 (4,8) 垫住炮路，或者红兵直接吃掉黑炮。</p>`,
+    hint: '提示：炮 (1,7)/(7,7) 走到 (4,7)，或仕 (3,9)/(5,9) 走到 (4,8)，或红兵 (4,3) 吃掉黑炮 (4,2)，都能解将。',
+    setup: (mod) => setupMoves(mod, [
+      { from: [4, 6], to: [4, 5] }, { from: [0, 3], to: [0, 4] },
+      { from: [4, 5], to: [4, 4] }, { from: [8, 3], to: [8, 4] },
+      { from: [4, 4], to: [4, 3] }, { from: [7, 2], to: [4, 2] },
+    ]),
+    hintPoints: () => [{ x: 4, y: 7 }, { x: 4, y: 8 }, { x: 4, y: 2 }],
+    validate: (ctx) => {
+      if (!ctx.result) {
+        return { ok: false, msg: '这步不合法——走完之后红帅还在被将军。将军必须化解：走开、垫子或吃子。', keep: true };
+      }
+      const stillCheck = ctx.mod.inCheck(ctx.result.state.board, 'red');
+      return !stillCheck
+        ? { ok: true, msg: '解将成功！将军化解了——走开、垫子、吃子，三种办法都可以用。' }
+        : { ok: false, msg: '这步之后红帅还在被将军——再找找走开或垫子的办法。' };
+    },
+  },
+  {
+    id: 'xiangqi-10', game: 'xiangqi', kind: 'move', title: '谜题 · 一步绝杀',
+    intro: `<p><b>局面谜题：</b>残局，轮到红走。黑方只剩将、双象、一马；红方双车镇住底线两翼，红炮 (1,7) 已瞄准中路，红兵 (4,6) 守在中路做炮架。</p>
+      <p><b>杀法：</b>红炮平到中路 (4,7)，隔着红兵照将——黑将左右有红车镇守（(3,0) 和 (5,0) 都被车看着），上一步 (4,1) 又被红炮照着，黑方无子可挡、无路可走，一步绝杀！</p>
+      <p>点红炮 (1,7)，再点 (4,7)，一步将死黑将。</p>`,
+    hint: '提示：先点红炮 (1,7)，再点中路 (4,7)。',
+    setup: (mod) => {
+      // 残局定式局面（直接摆子，局面合法：双方将均不在被将军状态）：
+      // 红：帅 (4,9)、车 (3,9)、车 (5,9)、炮 (1,7)、兵 (4,6)
+      // 黑：将 (4,0)、象 (0,2)、象 (8,2)、马 (7,0)
+      // （黑象特意放在两翼，够不到中路 (4,4)，垫不住炮路——绝杀才成立）
+      const board = new Array(90).fill(null);
+      const put = (x, y, t, c) => { board[y * 9 + x] = { t, c }; };
+      put(4, 9, 'K', 'red'); put(3, 9, 'R', 'red'); put(5, 9, 'R', 'red');
+      put(1, 7, 'C', 'red'); put(4, 6, 'P', 'red');
+      put(4, 0, 'K', 'black'); put(0, 2, 'B', 'black'); put(8, 2, 'B', 'black');
+      put(7, 0, 'N', 'black');
+      return { board, turn: 'red', moveCount: 24, winner: null, endReason: '' };
+    },
+    hintPoints: () => [{ x: 4, y: 7 }],
+    validate: (ctx) => {
+      const ev = ctx.result.events || {};
+      return ev.winner === 'red'
+        ? { ok: true, msg: '绝杀！红炮中路照将，黑将左右被车封死、上路被炮照着，无棋可走。' }
+        : { ok: false, msg: '这步没有将死黑将——要点红炮 (1,7)，再点中路 (4,7)。' };
     },
   },
 
@@ -449,6 +657,62 @@ export const TUTORIALS = [
       return eye
         ? { ok: true, msg: '做成了一只眼！(4,4) 四周都是黑子，白子打不进来——两只眼就活了。' }
         : { ok: false, msg: '这步没能围出眼位——要点 (4,5)，把 (4,4) 四面围住。' };
+    },
+  },
+  {
+    id: 'go-8', game: 'go', kind: 'move', title: '围空：把空围起来',
+    intro: `<p>围棋比的是谁围的地多。把自己的棋连成一道墙，把一片空点圈在里面，这片空就是你的<b>地</b>（终局数子时，空按所围颜色计算）。</p>
+      <p><b>基本技巧：</b>围空要先合围再补缺口：墙的缺口只有一个点时，补上它整片空就都是你的；缺口太大要先走中间、再慢慢收口。注意别把自己的棋走成没气。</p>
+      <p>下面黑棋已经围住了中间一片空（第 5、6 行，第 3～6 列），只剩顶上 (3,4) 一个缺口。轮到黑走，补上它，把这片空围起来！</p>`,
+    hint: '提示：点 (3,4)，把缺口补上。',
+    setup: (mod) => setupMoves(mod, [
+      { x: 1, y: 7 }, { x: 0, y: 0 }, { x: 2, y: 7 }, { x: 1, y: 0 },
+      { x: 3, y: 7 }, { x: 2, y: 0 }, { x: 4, y: 7 }, { x: 3, y: 0 },
+      { x: 5, y: 7 }, { x: 4, y: 0 }, { x: 6, y: 7 }, { x: 5, y: 0 },
+      { x: 1, y: 6 }, { x: 6, y: 0 }, { x: 1, y: 5 }, { x: 7, y: 0 },
+      { x: 1, y: 4 }, { x: 8, y: 0 }, { x: 2, y: 4 }, { x: 0, y: 1 },
+      { x: 4, y: 4 }, { x: 1, y: 1 }, { x: 5, y: 4 }, { x: 2, y: 1 },
+      { x: 6, y: 4 }, { x: 3, y: 1 }, { x: 6, y: 5 }, { x: 4, y: 1 },
+      { x: 6, y: 6 }, { x: 5, y: 1 },
+    ], { size: 9 }),
+    hintPoints: () => [{ x: 3, y: 4 }],
+    validate: (ctx) => goRegionTouchesOnly(ctx.result.state, 3, 5, 1)
+      ? { ok: true, msg: '围住了！第 5、6 行的 8 个空点现在只挨着黑子，终局数子时都算黑的地。' }
+      : { ok: false, msg: '这步没能围住那片空——缺口在 (3,4)，补上它。' },
+  },
+  {
+    id: 'go-9', game: 'go', kind: 'move', title: '连接：把两块棋连起来',
+    intro: `<p>两块己方的棋如果被对方切断，各自的气都少，容易被逐个提掉；<b>连起来</b>就成了一块大气的大棋，难吃得多。</p>
+      <p><b>术语：</b>连接（把两块棋接成一块）、切断（对方在中间落子，把你的棋分成两块）。棋形要点：连接点常常也是对方的切断点，谁先占到谁主动。</p>
+      <p>下面黑棋两子 (3,4) 和 (5,4)，中间 (4,4) 空着。轮到黑走，连起来！</p>`,
+    hint: '提示：点中间的 (4,4)，把两子连成一串。',
+    setup: (mod) => setupMoves(mod, [
+      { x: 3, y: 4 }, { x: 0, y: 0 }, { x: 5, y: 4 }, { x: 0, y: 1 },
+    ], { size: 9 }),
+    hintPoints: () => [{ x: 4, y: 4 }],
+    validate: (ctx) => goSameGroup(ctx.result.state, 3, 4, 5, 4)
+      ? { ok: true, msg: '连起来了！现在是一块三子棋，气也连在了一起，更难被吃。' }
+      : { ok: false, msg: '这步没把两子连起来——要点中间的 (4,4)。' },
+  },
+  {
+    id: 'go-10', game: 'go', kind: 'move', title: '谜题 · 做两只眼求活',
+    intro: `<p><b>局面谜题：</b>黑棋一大块已经围出一只眼 (4,4)，第二只眼 (6,4) 还差一手：(6,4) 的四邻中 (5,4)、(7,4)、(6,3) 都是黑子，只剩 (6,5) 空着。</p>
+      <p><b>死活要点：</b>一只眼的棋是假活，对方打进来提掉一只眼就能杀；<b>两只眼才是真活</b>——对方永远没法同时堵住两个眼。轮到黑走，补上 (6,5)，做出第二只眼！</p>`,
+    hint: '提示：点 (6,5)，把 (6,4) 四面围住。',
+    setup: (mod) => setupMoves(mod, [
+      { x: 3, y: 3 }, { x: 0, y: 0 }, { x: 4, y: 3 }, { x: 1, y: 0 },
+      { x: 5, y: 3 }, { x: 2, y: 0 }, { x: 6, y: 3 }, { x: 3, y: 0 },
+      { x: 3, y: 4 }, { x: 4, y: 0 }, { x: 5, y: 4 }, { x: 5, y: 0 },
+      { x: 7, y: 4 }, { x: 6, y: 0 }, { x: 3, y: 5 }, { x: 7, y: 0 },
+      { x: 4, y: 5 }, { x: 8, y: 0 }, { x: 5, y: 5 }, { x: 0, y: 1 },
+    ], { size: 9 }),
+    hintPoints: () => [{ x: 6, y: 5 }],
+    validate: (ctx) => {
+      const st = ctx.result.state;
+      const twoEyes = goEyeAt(st, 4, 4, 1) && goEyeAt(st, 6, 4, 1);
+      return twoEyes
+        ? { ok: true, msg: '两只眼都做出来了！这块棋活了，对方再也提不掉它。' }
+        : { ok: false, msg: '这步没做出第二只眼——要点 (6,5)，把 (6,4) 四面围住。' };
     },
   },
 ];

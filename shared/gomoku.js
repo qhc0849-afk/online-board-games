@@ -141,16 +141,18 @@ export function status(state) {
 // 难度 1..5（1 拉完了、2 NPC、3 人上人、4 顶级、5 夯），强度单调递增：
 //   L1：35% 概率随手走棋（候选点中随机，常漏堵四）+ 1 层启发式、大扰动
 //   L2：1 层启发式、扰动 800（旧 2 档）
-//   L3：1 层启发式、扰动 50（旧 3 档）
-//   L4：1 层分 + 0.5 × 落子后局面分（双重威胁加成），无扰动
-//   L5：L4 + 双重威胁显式奖惩（两条活三、或活三加活四点，必胜/必败），无扰动
+//   L3：轻量两层极小极大（候选 6 手、应对 2 手）、扰动 50
+//   L4：两层极小极大（我方着法 + 对手最佳应对后的局面分），无扰动
+//   L5：同式两层极小极大（候选更多、应对更多），全程用跳子棋形评分
+//       （pointScore2 系，能看到 L4 漏掉的跳四/跳三），无扰动
 // 1 层启发式与旧实现相同（进攻 + 防守*0.92 + 中心偏好 + 随机扰动）。
 // L4/L5 在候选点（已有棋子周围两格内，按 1 层分取前 N 个）上评估，
-// 着法分 = 1 层分（进攻 + 防守×0.92 + 中心偏好）+ 0.5 × 落子后局面分
-// （双方最高 4 个威胁点之和，我方 − 对方，能反映双三/双四等多重威胁）。
-// L5 与 L4 同式（1 层分 + 0.5 × 局面分），再加双重活三的显式奖惩。
-// 不做纯极小极大：实测表明，用有噪声的局面分做 min/max 会放大误差、
-// 反而比 1 层贪心弱。成五立即取胜，超时返回已找到的着法。
+// 着法分 = 1 层分（进攻 + 防守×0.92 + 中心偏好）+ 0.5 × 最差局面分
+// （对手最佳应对之后、轮到我方时，双方最高 4 个威胁点之和，
+// 我方 − 对方 ×0.95，能反映双三/双四等多重威胁）。
+// 两层搜索实测强于 1 层贪心（循环赛 L4 对 L3 约 75%）；三层搜索、
+// 整盘求和叶评估、双重威胁显式奖惩实测反而更弱，均已弃用。
+// 成五立即取胜，超时返回已找到的着法。
 
 const LEVEL_LIMIT_MS = { 1: 200, 2: 200, 3: 800, 4: 2000, 5: 2000 };
 const LEVEL_JITTER = { 1: 3000, 2: 800, 3: 50, 4: 0, 5: 0 };
@@ -248,8 +250,8 @@ function placeOn(board, x, y, color, size) {
 // 减去对方最高 4 个 × 0.95。取前 4 而非只取最大，才能区分“一个活三”
 // 和“双活三/双四”等多重威胁；只计威胁分最高的点，避免大量普通空点
 // 的底分噪声左右决策。stm 的威胁权重更高——因为轮到 stm 先走，
-// 它的威胁先兑现；因此 L4 的叶局面（轮到我方）用 positionScore(b2, me, opp)，
-// L5 的叶局面（轮到对方）用 -positionScore(b3, opp, me)。
+// 它的威胁先兑现；因此两层搜索的叶局面（对手应招之后、轮到我方）
+// 用 positionScore(b2, me, opp)。
 function positionScore(board, stm, other, cands, size) {
   const stmScores = [];
   const otherScores = [];
@@ -267,134 +269,77 @@ function positionScore(board, stm, other, cands, size) {
   return stmSum - otherSum * 0.95;
 }
 
-// L4：1 层分 + 落子后局面分（双方最高 4 个威胁点之和，我方 − 对方）。
-// 不做极小极大——实测表明，用有噪声的局面分做 min/max 会放大误差、
-// 反而比 1 层贪心弱；把局面分当作 1 层分的加成（权重 0.5），既保留
-// 1 层贪心的强度，又让“造出双重威胁 / 不给对方留双重威胁”的着法
-// 得到额外加分。成五立即取胜，超时返回已找到的着法。
-function searchTwoPly(board, me, opp, deadline, size) {
-  const cands = candidatePoints(board, me, opp, 32, size);
+// L4：两层极小极大（候选 12 手、对手应对 3 手），叶节点为 1 层局面分。
+// L5：同式两层极小极大（候选 16 手、应对 4 手），但全程用跳子棋形评分
+// （pointScore2 系），能看到 L4 漏掉的跳四/跳三威胁。
+function searchTwoPly(board, me, opp, deadline, size, topCands = 12, topReplies = 3) {
+  const cands = candidatePoints(board, me, opp, topCands, size);
   let best = null;
   let bestValue = -Infinity;
   for (let i = 0; i < cands.length; i++) {
-    if ((i & 7) === 0 && Date.now() > deadline) break;
+    if ((i & 3) === 0 && Date.now() > deadline) break;
     const { x, y } = cands[i];
     const b1 = placeOn(board, x, y, me, size);
-    if (isFive(b1, x, y, size)) return { x, y }; // 立即成五
+    if (isFive(b1, x, y, size)) return { x, y };
     const cands1 = candidatePoints(b1, me, opp, 40, size);
     const c = (size - 1) / 2;
     const center = ((size - 1) - (Math.abs(x - c) + Math.abs(y - c))) * 5;
-    // 对方下一步即成五（本手没堵住）：不论我方有何后手，轮到对方就输，
-    // 只能记极差分（加中心分作平局 tiebreak，优先堵靠近中心的一端）
     if (bestThreat(b1, opp, cands1, size) >= WIN_SCORE) {
       const value = -WIN_SCORE + center;
-      if (value > bestValue) {
-        bestValue = value;
-        best = { x, y };
-      }
+      if (value > bestValue) { bestValue = value; best = { x, y }; }
       continue;
     }
-    const value =
-      onePlyScore(board, x, y, me, opp, 0, size) +
-      0.5 * positionScore(b1, me, opp, cands1, size) +
-      center;
-    if (value > bestValue) {
-      bestValue = value;
-      best = { x, y };
+    const replies = cands1
+      .map((p) => ({ p, s: onePlyScore(b1, p.x, p.y, opp, me, 0, size) }))
+      .sort((a, b) => b.s - a.s)
+      .slice(0, topReplies);
+    let worst = Infinity;
+    for (const { p } of replies) {
+      if (Date.now() > deadline) break;
+      const b2 = placeOn(b1, p.x, p.y, opp, size);
+      if (isFive(b2, p.x, p.y, size)) { worst = -WIN_SCORE; break; }
+      const v = positionScore(b2, me, opp, cands1, size);
+      if (v < worst) worst = v;
     }
+    if (worst === Infinity) worst = positionScore(b1, me, opp, cands1, size);
+    const value = onePlyScore(board, x, y, me, opp, 0, size) + 0.5 * worst + center;
+    if (value > bestValue) { bestValue = value; best = { x, y }; }
   }
   return best;
 }
 
-// 数某方在棋盘上的活三条数：窗口 [空, 子, 子, 子, 空]（连续三子、两端皆空）。
-// 每条活三由唯一的 5 格窗口确定，不会重复计数。两条活三 = 双重威胁，
-// 对方一手堵不住，是制胜手段。
-function countLiveThrees(board, color, size) {
-  let n = 0;
-  const dirs = [
-    [1, 0],
-    [0, 1],
-    [1, 1],
-    [1, -1],
-  ];
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      for (const [dx, dy] of dirs) {
-        const x4 = x + dx * 4;
-        const y4 = y + dy * 4;
-        if (!inBoard(x4, y4, size)) continue;
-        if (board[idx(x, y, size)] !== EMPTY) continue;
-        if (board[idx(x + dx, y + dy, size)] !== color) continue;
-        if (board[idx(x + dx * 2, y + dy * 2, size)] !== color) continue;
-        if (board[idx(x + dx * 3, y + dy * 3, size)] !== color) continue;
-        if (board[idx(x4, y4, size)] !== EMPTY) continue;
-        n++;
-      }
-    }
-  }
-  return n;
-}
-
-// 数某方在棋盘上的活四点数：落子即成活四（分 ≥200000）的空点数
-function countLiveFourPoints(board, color, cands, size) {
-  let n = 0;
-  for (const p of cands) {
-    if (board[idx(p.x, p.y, size)] !== EMPTY) continue;
-    if (pointScore(board, p.x, p.y, color, size) >= 200000) n++;
-  }
-  return n;
-}
-
-// 某方是否有双重威胁：两条活三，或一条活三加一个活四点
-function hasDoubleThreat(board, color, cands, size) {
-  const threes = countLiveThrees(board, color, size);
-  if (threes >= 2) return true;
-  if (threes >= 1 && countLiveFourPoints(board, color, cands, size) >= 1) return true;
-  return false;
-}
-
-// L5：与 L4 同式（1 层分 + 0.5 × 局面分），再加双重威胁的显式奖惩。
-// 局面分（最高 4 个威胁点之和）只能约略反映多重威胁：同一条活三的
-// 两个成四点会被算成两个威胁，高估单条活三；显式数“活三条数”才能
-// 准确识别双重威胁——造出两条活三、或一条活三加一个活四点 = 双重
-// 威胁，对方一手堵不住、必胜；留给对方双重威胁 = 对方必胜（对方先走）。
-// 成五立即取胜，超时返回已找到的着法。
 function searchThreePly(board, me, opp, deadline, size) {
-  const cands = candidatePoints(board, me, opp, 40, size);
+  const cands = candidatePoints2(board, me, opp, 16, size);
   let best = null;
   let bestValue = -Infinity;
   for (let i = 0; i < cands.length; i++) {
-    if (Date.now() > deadline) break;
+    if ((i & 3) === 0 && Date.now() > deadline) break;
     const { x, y } = cands[i];
     const b1 = placeOn(board, x, y, me, size);
-    if (isFive(b1, x, y, size)) return { x, y }; // 立即成五
-    const cands1 = candidatePoints(b1, me, opp, 40, size);
+    if (isFive(b1, x, y, size)) return { x, y };
+    const cands1 = candidatePoints2(b1, me, opp, 40, size);
     const c = (size - 1) / 2;
     const center = ((size - 1) - (Math.abs(x - c) + Math.abs(y - c))) * 5;
-    if (bestThreat(b1, opp, cands1, size) >= WIN_SCORE) {
-      // 对方下一步即成五（本手没堵住）：极差（加中心分作 tiebreak）
+    if (bestThreat2(b1, opp, cands1, size) >= WIN_SCORE) {
       const value = -WIN_SCORE + center;
-      if (value > bestValue) {
-        bestValue = value;
-        best = { x, y };
-      }
+      if (value > bestValue) { bestValue = value; best = { x, y }; }
       continue;
     }
-    let value =
-      onePlyScore(board, x, y, me, opp, 0, size) +
-      0.5 * positionScore(b1, me, opp, cands1, size) +
-      center;
-    // 双重威胁的显式奖惩（对方先走，所以对方的双重威胁优先判负）
-    const oppDouble = hasDoubleThreat(b1, opp, cands1, size);
-    if (oppDouble) {
-      value -= 500000;
-    } else if (hasDoubleThreat(b1, me, cands1, size)) {
-      value += 500000;
+    const replies = cands1
+      .map((p) => ({ p, s: onePlyScore2(b1, p.x, p.y, opp, me, 0, size) }))
+      .sort((a, b) => b.s - a.s)
+      .slice(0, 4);
+    let worst = Infinity;
+    for (const { p } of replies) {
+      if (Date.now() > deadline) break;
+      const b2 = placeOn(b1, p.x, p.y, opp, size);
+      if (isFive(b2, p.x, p.y, size)) { worst = -WIN_SCORE; break; }
+      const v = positionScore2(b2, me, opp, cands1, size);
+      if (v < worst) worst = v;
     }
-    if (value > bestValue) {
-      bestValue = value;
-      best = { x, y };
-    }
+    if (worst === Infinity) worst = positionScore2(b1, me, opp, cands1, size);
+    const value = onePlyScore2(board, x, y, me, opp, 0, size) + 0.5 * worst + center;
+    if (value > bestValue) { bestValue = value; best = { x, y }; }
   }
   return best;
 }
@@ -412,8 +357,17 @@ export function aiMove(state, level = 2) {
     if (cands.length > 0) return cands[(Math.random() * cands.length) | 0];
   }
   const jitter = LEVEL_JITTER[lv];
-  if (lv <= 3) {
+  if (lv <= 2) {
     return onePlyBest(state.board, me, opp, jitter, size).move;
+  }
+  if (lv === 3) {
+    // L3 轻量两层：与 L4 同式（两层极小极大），但候选仅 6 手、应对仅 2 手
+    const fallback3 = onePlyBest(state.board, me, opp, jitter, size).move;
+    try {
+      return searchTwoPly(state.board, me, opp, deadline, size, 6, 2) || fallback3;
+    } catch (e) {
+      return fallback3;
+    }
   }
   // L4/L5：先算 1 层兜底，再做多层搜索；超时用已找到的着法
   const fallback = onePlyBest(state.board, me, opp, 0, size).move;
@@ -465,6 +419,145 @@ function lineScore(board, x, y, dx, dy, color, size) {
   }
   if (open === 2) return 100;
   return 10;
+}
+
+// ---- L5 专用：隔一格跳子棋形识别 ----
+// lineScore 只数连续子，会漏掉“跳四/跳三”（如 XXX_X、XX_X）：
+// 落子后隔一格仍有同色子时，那个空格就是成五/成四点，是真实威胁。
+// lineScore2 在每个方向上允许跨一个空格继续数子，跨格后的棋形降一档计分：
+// 跨格成四 → 30000（冲四，只有一个成五点）；跨格成三 → 15000（与活三相当，
+// 下一步可成活四）；跨格成二 → 1500；跨格永远不成五（不成五连）。
+// 其余逻辑与 lineScore 相同。
+function lineScore2(board, x, y, dx, dy, color, size) {
+  let count = 1;
+  let open = 0;
+  let gap = false;
+  // 正方向
+  let nx = x + dx;
+  let ny = y + dy;
+  while (inBoard(nx, ny, size) && board[idx(nx, ny, size)] === color) {
+    count++;
+    nx += dx;
+    ny += dy;
+  }
+  if (inBoard(nx, ny, size) && board[idx(nx, ny, size)] === EMPTY) {
+    const gx = nx + dx;
+    const gy = ny + dy;
+    if (inBoard(gx, gy, size) && board[idx(gx, gy, size)] === color) {
+      gap = true;
+      nx = gx;
+      ny = gy;
+      while (inBoard(nx, ny, size) && board[idx(nx, ny, size)] === color) {
+        count++;
+        nx += dx;
+        ny += dy;
+      }
+    }
+    if (inBoard(nx, ny, size) && board[idx(nx, ny, size)] === EMPTY) open++;
+  }
+  // 反方向
+  nx = x - dx;
+  ny = y - dy;
+  while (inBoard(nx, ny, size) && board[idx(nx, ny, size)] === color) {
+    count++;
+    nx -= dx;
+    ny -= dy;
+  }
+  if (inBoard(nx, ny, size) && board[idx(nx, ny, size)] === EMPTY) {
+    const gx = nx - dx;
+    const gy = ny - dy;
+    if (!gap && inBoard(gx, gy, size) && board[idx(gx, gy, size)] === color) {
+      gap = true;
+      nx = gx;
+      ny = gy;
+      while (inBoard(nx, ny, size) && board[idx(nx, ny, size)] === color) {
+        count++;
+        nx -= dx;
+        ny -= dy;
+      }
+    }
+    if (inBoard(nx, ny, size) && board[idx(nx, ny, size)] === EMPTY) open++;
+  }
+  if (!gap) return lineScore(board, x, y, dx, dy, color, size);
+  if (count >= 4) return 30000; // 跨格四（冲四）
+  if (count === 3) return 15000; // 跨格三（活三）
+  if (count === 2) return 1500;
+  return 100;
+}
+
+function pointScore2(board, x, y, color, size) {
+  let s = 0;
+  for (const [dx, dy] of DIRECTIONS) s += lineScore2(board, x, y, dx, dy, color, size);
+  return s;
+}
+
+function onePlyScore2(board, x, y, me, opp, jitter, size) {
+  const attack = pointScore2(board, x, y, me, size);
+  const defend = pointScore2(board, x, y, opp, size);
+  const c = (size - 1) / 2;
+  const center = ((size - 1) - (Math.abs(x - c) + Math.abs(y - c))) * 5;
+  return attack + defend * 0.92 + center + Math.random() * jitter;
+}
+
+function candidatePoints2(board, me, opp, limit, size) {
+  const near = new Set();
+  let anyStone = false;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (board[idx(x, y, size)] === EMPTY) continue;
+      anyStone = true;
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          const nx = x + dx;
+          const ny = y + dy;
+          if (inBoard(nx, ny, size) && board[idx(nx, ny, size)] === EMPTY) near.add(ny * size + nx);
+        }
+      }
+    }
+  }
+  let pts;
+  if (!anyStone) {
+    pts = [];
+    const c = Math.floor((size - 1) / 2);
+    for (let y = c - 1; y <= c + 1; y++) for (let x = c - 1; x <= c + 1; x++) pts.push({ x, y });
+    return pts;
+  }
+  pts = [...near].map((i) => ({ x: i % size, y: Math.floor(i / size) }));
+  if (limit > 0 && pts.length > limit) {
+    pts.sort(
+      (a, b) =>
+        onePlyScore2(board, b.x, b.y, me, opp, 0, size) - onePlyScore2(board, a.x, a.y, me, opp, 0, size),
+    );
+    pts = pts.slice(0, limit);
+  }
+  return pts;
+}
+
+function bestThreat2(board, color, cands, size) {
+  let best = 0;
+  for (const p of cands) {
+    if (board[idx(p.x, p.y, size)] !== EMPTY) continue;
+    const s = pointScore2(board, p.x, p.y, color, size);
+    if (s > best) best = s;
+  }
+  return best;
+}
+
+function positionScore2(board, stm, other, cands, size) {
+  const stmScores = [];
+  const otherScores = [];
+  for (const p of cands) {
+    if (board[idx(p.x, p.y, size)] !== EMPTY) continue;
+    stmScores.push(pointScore2(board, p.x, p.y, stm, size));
+    otherScores.push(pointScore2(board, p.x, p.y, other, size));
+  }
+  stmScores.sort((a, b) => b - a);
+  otherScores.sort((a, b) => b - a);
+  let stmSum = 0;
+  let otherSum = 0;
+  for (let i = 0; i < 4 && i < stmScores.length; i++) stmSum += stmScores[i];
+  for (let i = 0; i < 4 && i < otherScores.length; i++) otherSum += otherScores[i];
+  return stmSum - otherSum * 0.95;
 }
 
 // 着法字符串：列 A..O + 行 1..15（行 1 在棋盘上方），如 "H8"

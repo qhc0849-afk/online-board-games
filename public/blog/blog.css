@@ -1,0 +1,155 @@
+/* blog.css —— 棋友汇博客自带样式（与全站深色木纹风格一致，不改 style.css） */
+:root {
+  --bg: #171208;
+  --bg2: #20180d;
+  --panel: #2a2013;
+  --panel2: #332917;
+  --line: #4a3a20;
+  --text: #f2e8d5;
+  --muted: #b39d78;
+  --gold: #d4a24e;
+  --gold2: #f0c268;
+  --green: #58b368;
+  --radius: 12px;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background:
+    radial-gradient(1200px 600px at 70% -10%, #2c2113 0%, transparent 60%),
+    linear-gradient(180deg, var(--bg) 0%, #120d05 100%);
+  color: var(--text);
+  font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  min-height: 100vh;
+  line-height: 1.8;
+}
+
+a { color: var(--gold2); text-decoration: none; }
+a:hover { text-decoration: underline; }
+button, input { font: inherit; color: inherit; }
+
+.blog-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  background: rgba(23, 18, 8, 0.92);
+  border-bottom: 1px solid var(--line);
+  backdrop-filter: blur(6px);
+}
+.blog-brand { font-size: 20px; font-weight: 700; letter-spacing: 2px; }
+.blog-brand .mark { color: var(--gold); margin-right: 4px; }
+.blog-brand small { font-size: 12px; color: var(--muted); font-weight: 400; letter-spacing: 1px; margin-left: 6px; }
+.blog-nav { display: flex; gap: 8px; flex-wrap: wrap; }
+.blog-nav a {
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 14px;
+  background: var(--panel);
+}
+.blog-nav a:hover { border-color: var(--gold); text-decoration: none; }
+
+.blog-main { max-width: 780px; margin: 0 auto; padding: 24px 16px 64px; }
+.blog-hero h1 { font-size: 30px; margin: 8px 0; letter-spacing: 2px; }
+.blog-hero p { color: var(--muted); margin: 8px 0; }
+.blog-hero .lede { color: var(--text); font-size: 17px; }
+
+.blog-section { margin-top: 32px; }
+.blog-section h2 {
+  font-size: 20px;
+  border-left: 4px solid var(--gold);
+  padding-left: 10px;
+  margin: 28px 0 12px;
+}
+.blog-section h3 { font-size: 17px; color: var(--gold2); margin: 20px 0 8px; }
+.blog-section p { margin: 8px 0; }
+.blog-section ul, .blog-section ol { margin: 8px 0; padding-left: 22px; }
+.blog-section li { margin: 4px 0; }
+.blog-section b, .blog-section strong { color: var(--gold2); }
+.blog-section code {
+  background: #1c150a;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0 5px;
+  font-size: 14px;
+}
+.blog-meta { color: var(--muted); font-size: 13px; margin: 4px 0 16px; }
+.blog-meta span + span::before { content: " · "; }
+
+.post-list { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+.post-card {
+  display: block;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 16px 18px;
+  color: var(--text);
+}
+.post-card:hover { border-color: var(--gold); text-decoration: none; }
+.post-card h3 { margin: 0 0 6px; color: var(--gold2); font-size: 18px; }
+.post-card p { margin: 0; color: var(--muted); font-size: 14px; }
+.post-card .tag {
+  display: inline-block;
+  font-size: 12px;
+  color: #241a05;
+  background: linear-gradient(180deg, var(--gold2), var(--gold));
+  border-radius: 20px;
+  padding: 1px 10px;
+  margin-bottom: 6px;
+  font-weight: 700;
+}
+
+.fig {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 14px;
+  margin: 14px 0;
+  text-align: center;
+}
+.fig svg { max-width: 340px; width: 100%; height: auto; display: block; margin: 0 auto; }
+.fig figcaption { color: var(--muted); font-size: 13px; margin-top: 8px; }
+
+.callout {
+  background: #1c150a;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--gold);
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin: 14px 0;
+}
+.callout p { margin: 4px 0; }
+.callout .callout-title { font-weight: 700; color: var(--gold2); }
+
+.post-nav {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 36px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  flex-wrap: wrap;
+}
+.post-nav a { font-size: 14px; }
+
+.blog-foot {
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+  padding: 24px 16px 32px;
+  border-top: 1px solid var(--line);
+}
+
+@media (max-width: 560px) {
+  .blog-hero h1 { font-size: 24px; }
+  .blog-main { padding: 16px 14px 48px; }
+}

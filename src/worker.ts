@@ -4,6 +4,7 @@
 // - POST /api/rooms        建房 -> { roomId, code, name, public }（经 Lobby 统一分配/校验房间码）
 // - GET  /api/rooms?game=  房间列表 -> { rooms: [...] }（只含公开且可加入的房）
 // - POST /api/rooms/join   { code?, roomId?, password? } -> { roomId }
+// - POST /api/ai/chat     AI 聊天代理（“棋”天大圣），key 与接口地址只从环境变量读
 // - GET  /api/health      健康检查
 // - GET  /ws?room=&name=  进房 WS，升级后转给 Room DO（ROOM.idFromName(roomId)）
 // - GET  /ws/match?...    匹配 WS，升级后转给 Lobby DO 单例（LOBBY.idFromName('global')）
@@ -12,6 +13,7 @@
 
 import type { GameType } from './protocol';
 import { GAME_TYPES, resolveSize } from './room';
+import { handleAiChat } from './ai-proxy';
 
 export { Room } from './room';
 export { Lobby } from './lobby';
@@ -20,6 +22,10 @@ export interface Env {
   ROOM: DurableObjectNamespace;
   LOBBY: DurableObjectNamespace;
   ASSETS: Fetcher;
+  // AI 聊天代理（POST /api/ai/chat）：在 Cloudflare Dashboard 配 Secret/变量，
+  // 不进 wrangler.toml、不进仓库。缺失时代理返回 503 ai_not_configured。
+  AI_API_KEY?: string; // Dashboard Secret
+  AI_ENDPOINT?: string; // Dashboard Variable（基地址，代码追加 /v1/chat/completions）
 }
 
 function json(data: unknown, status = 200): Response {
@@ -109,7 +115,13 @@ async function handleListRooms(request: Request, env: Env): Promise<Response> {
   }
   const lobby = env.LOBBY.get(env.LOBBY.idFromName('global'));
   const qs = game ? `?game=${encodeURIComponent(game)}` : '';
-  return lobby.fetch(new Request(`http://do/list${qs}`, { method: 'GET' }));
+  const res = await lobby.fetch(new Request(`http://do/list${qs}`, { method: 'GET' }));
+  // 房间列表必须每次实时取：显式禁缓存，否则中间缓存/浏览器启发式缓存
+  // 可能把建房前的空列表发给刷新后的首页，新建房间“刷新也看不到”。
+  // （前端 fetch 本来也带 cache: 'no-store'，这里是服务端侧的兜底。）
+  const headers = new Headers(res.headers);
+  headers.set('Cache-Control', 'no-store');
+  return new Response(res.body, { status: res.status, headers });
 }
 
 function isWebSocketUpgrade(request: Request): boolean {
@@ -133,6 +145,10 @@ async function handleFetch(request: Request, env: Env): Promise<Response> {
 
   if (url.pathname === '/api/rooms/join' && request.method === 'POST') {
     return handleJoinRoom(request, env);
+  }
+
+  if (url.pathname === '/api/ai/chat' && request.method === 'POST') {
+    return handleAiChat(request, env);
   }
 
   if (url.pathname === '/ws') {

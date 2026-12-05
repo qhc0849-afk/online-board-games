@@ -106,6 +106,7 @@ main { max-width: 1180px; margin: 0 auto; padding: 0 16px 48px; }
   gap: 16px;
   margin-top: 24px;
 }
+/* 入场动画总时长 ≤400ms（需求 8）：卡片 0.3s + 最大延迟 0.06s = 0.36s，保留轻微动效 */
 .game-card {
   background: linear-gradient(180deg, var(--panel) 0%, var(--bg2) 100%);
   border: 1px solid var(--line);
@@ -114,10 +115,10 @@ main { max-width: 1180px; margin: 0 auto; padding: 0 16px 48px; }
   display: flex;
   flex-direction: column;
   gap: 10px;
-  animation: fadeUp 0.4s ease backwards;
+  animation: fadeUp 0.3s ease backwards;
 }
-.game-card:nth-child(2) { animation-delay: 0.06s; }
-.game-card:nth-child(3) { animation-delay: 0.12s; }
+.game-card:nth-child(2) { animation-delay: 0.03s; }
+.game-card:nth-child(3) { animation-delay: 0.06s; }
 .game-card h2 { margin: 0; font-size: 22px; letter-spacing: 3px; }
 .game-desc { color: var(--muted); font-size: 14px; margin: 0; line-height: 1.6; min-height: 44px; }
 .game-icon { display: flex; gap: 8px; align-items: center; height: 40px; }
@@ -417,6 +418,88 @@ main { max-width: 1180px; margin: 0 auto; padding: 0 16px 48px; }
 }
 .toast.show { opacity: 1; transform: none; }
 
+/* ---------- 数学背景（math-bg.js） ---------- */
+#math-bg-canvas {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none; /* 不挡点击 */
+}
+body { position: relative; }
+.topbar, main { position: relative; z-index: 1; }
+
+/* ---------- 服务器区刷新状态 ---------- */
+.server-status { font-size: 13px; color: var(--muted); white-space: nowrap; }
+.server-status.error { color: #f0a596; cursor: pointer; text-decoration: underline; }
+
+/* ---------- PK splash（开局 VS 动效） ---------- */
+.pk-splash {
+  position: fixed; inset: 0; z-index: 150;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(10, 7, 2, 0.72);
+  backdrop-filter: blur(2px);
+  cursor: pointer;
+  animation: pkIn 0.25s ease;
+}
+.pk-splash[hidden] { display: none; }
+@keyframes pkIn { from { opacity: 0; } to { opacity: 1; } }
+.pk-box { text-align: center; animation: pkZoom 0.3s ease; }
+@keyframes pkZoom { from { transform: scale(0.85); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+.pk-vs {
+  font-size: clamp(44px, 12vw, 84px);
+  font-weight: 900; letter-spacing: 6px;
+  background: linear-gradient(180deg, var(--gold2), var(--gold));
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+  text-shadow: 0 0 32px rgba(212, 162, 78, 0.35);
+  margin: 6px 0;
+}
+.pk-names { font-size: clamp(17px, 4vw, 24px); font-weight: 700; }
+.pk-game { color: var(--muted); margin-top: 8px; }
+.pk-skip { color: var(--muted); font-size: 12px; margin-top: 18px; }
+
+/* ---------- AI 悬浮窗（ai-chat.js） ---------- */
+.ai-fab {
+  position: fixed; right: 16px; bottom: 16px; z-index: 90;
+  border: 1px solid #a97c2e;
+  background: linear-gradient(180deg, var(--gold2), var(--gold));
+  color: #241a05; font-weight: 700;
+  border-radius: 999px; padding: 11px 18px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+}
+.ai-panel {
+  position: fixed; right: 16px; bottom: 72px; z-index: 90;
+  width: min(360px, calc(100vw - 32px));
+  max-height: min(480px, 70vh);
+  display: flex; flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6);
+  overflow: hidden;
+}
+.ai-panel[hidden] { display: none; }
+.ai-panel-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 12px; border-bottom: 1px solid var(--line);
+}
+.ai-panel-title { font-weight: 700; }
+.ai-log {
+  flex: 1; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 12px; min-height: 160px;
+}
+.ai-msg {
+  background: #1c150a; border: 1px solid var(--line);
+  border-radius: 9px; padding: 8px 10px;
+  font-size: 14px; line-height: 1.6; word-break: break-word;
+  white-space: pre-wrap;
+}
+.ai-msg.mine { background: #4a3413; border-color: #6b4d1f; align-self: flex-end; max-width: 90%; }
+.ai-msg.ai { align-self: flex-start; max-width: 95%; }
+.ai-status { min-height: 20px; padding: 0 12px 4px; font-size: 12px; }
+.ai-input-row { display: flex; gap: 8px; padding: 0 12px 12px; }
+.ai-input-row input { flex: 1; min-width: 0; }
+
 /* ---------- 响应式 ---------- */
 @media (max-width: 960px) {
   .game-grid { grid-template-columns: 1fr 1fr; }
@@ -453,15 +536,35 @@ main { max-width: 1180px; margin: 0 auto; padding: 0 16px 48px; }
     background: linear-gradient(180deg, var(--gold2), var(--gold));
     color: #241a05; font-weight: 700; border-color: #a97c2e;
   }
-  #view-room[data-tab="chat"] .board-area,
-  #view-room[data-tab="moves"] .board-area { display: none; }
+  .mtab { position: relative; }
+  .mtab-badge {
+    position: absolute; top: 2px; right: 10px;
+    background: var(--red); color: #fff;
+    border-radius: 999px; font-size: 11px; line-height: 16px;
+    min-width: 16px; padding: 0 4px; text-align: center;
+  }
+  .mtab-badge[hidden] { display: none; }
+
+  /* 手机：聊天 / 记录是覆盖在棋盘区域上的面板（不是整页替换），
+     点“棋盘” tab 立刻回到棋盘（board-area 从不 display:none）。 */
+  .room-layout { position: relative; }
   #view-room[data-tab="board"] .side-panel { display: none; }
   #view-room[data-tab="chat"] .panel-players,
   #view-room[data-tab="chat"] .panel-moves { display: none; }
   #view-room[data-tab="moves"] .panel-players,
   #view-room[data-tab="moves"] .panel-chat { display: none; }
+  #view-room[data-tab="chat"] .side-panel,
+  #view-room[data-tab="moves"] .side-panel {
+    display: block;
+    position: absolute; top: 0; left: 0; right: 0; bottom: 0; z-index: 10;
+    background: var(--bg);
+    overflow-y: auto;
+    padding-bottom: 8px;
+  }
   #view-room[data-tab="chat"] .panel-chat,
   #view-room[data-tab="moves"] .panel-moves { min-height: 55vh; }
   #view-room[data-tab="chat"] .chat-log { max-height: 55vh; }
+  .ai-fab { bottom: 76px; }
+  .ai-panel { bottom: 132px; }
   .board-wrap { max-width: 100%; }
 }

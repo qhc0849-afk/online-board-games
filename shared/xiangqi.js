@@ -530,12 +530,17 @@ function quiesce(board, alpha, beta, side, q, ctx) {
 }
 
 // 负极大值搜索；side: 红 +1 / 黑 -1；ctx: { deadline, nodes, evalFn, quiesce }
-function negamax(board, depth, alpha, beta, side, ply, ctx) {
+function negamax(board, depth, alpha, beta, side, ply, ctx, canExt = true) {
   if ((++ctx.nodes & 255) === 0 && Date.now() > ctx.deadline) throw TIMEOUT;
   const color = side === 1 ? 'red' : 'black';
   const moves = orderMoves(board, legalMovesOnBoard(board, color));
   if (moves.length === 0) return -MATE + ply; // 绝杀/困毙：轮到走棋方输
   if (depth === 0) {
+    // L5 将军延伸：轮到走棋方被将军时不直接静态评估，多搜一层
+    // （每条搜索线最多延一次，避免无限延伸；超时由 deadline 兜底）
+    if (ctx.extendCheck && canExt && inCheck(board, color)) {
+      return negamax(board, 1, alpha, beta, side, ply, ctx, false);
+    }
     return ctx.quiesce ? quiesce(board, alpha, beta, side, 0, ctx) : side * ctx.evalFn(board);
   }
   let best = -Infinity;
@@ -555,9 +560,9 @@ function negamax(board, depth, alpha, beta, side, ply, ctx) {
 //   L2：深度 2、基础评估（旧 2 档）
 //   L3：深度 3、基础评估（旧 3 档）
 //   L4：深度 4、增强评估（位置分）
-//   L5：深度 4、增强评估 + 吃子静态搜索
+//   L5：深度 5（迭代加深，超时回退 4 层）、增强评估 + 吃子静态搜索 + 将军延伸
 // 迭代加深：先浅后深，超时用上一层已完成的结果；单步耗时上限见 LEVEL_LIMIT_MS
-const LEVEL_DEPTH = { 1: 1, 2: 2, 3: 3, 4: 4, 5: 4 };
+const LEVEL_DEPTH = { 1: 1, 2: 2, 3: 3, 4: 4, 5: 5 };
 const LEVEL_LIMIT_MS = { 1: 200, 2: 200, 3: 800, 4: 2000, 5: 2000 };
 const BLUNDER_RATE = 0.25; // L1 随手走棋的概率
 
@@ -578,7 +583,7 @@ export function aiMove(state, level = 2) {
   let bestMove = moves[0]; // 兜底：总有合法着法可走
   // 迭代加深：先浅后深，超时则用上一层已完成的结果
   for (let depth = 1; depth <= targetDepth; depth++) {
-    const ctx = { deadline, nodes: 0, evalFn, quiesce: lv === 5 };
+    const ctx = { deadline, nodes: 0, evalFn, quiesce: lv === 5, extendCheck: lv === 5 };
     let alpha = -Infinity;
     let depthBest = null;
     try {
