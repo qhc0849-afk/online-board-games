@@ -1,12 +1,12 @@
 # online-board-games — 契约（所有开发人员必读）
 
-目标：在线象棋 / 围棋 / 五子棋真人对战网站。Cloudflare Workers + Durable Objects 部署，源码仓库 `qhc0849-afk/online-board-games`。
+目标：在线象棋 / 围棋 / 五子棋真人对战网站。Cloudflare Workers（只剩 Lobby 一个 Durable Object，管房间列表）+ MQTT 公共 broker（实时对战走国内节点），源码仓库 `qhc0849-afk/online-board-games`。
 工作目录：`~/workspace/board-games/`（最终推送到 GitHub，不要自己 push、不要部署）。
 
 ## 技术选型（已定，不要改）
 - 前端：无框架，原生 JS + Canvas + CSS。`public/` 下直接放静态文件，不做前端构建。
 - 共享棋类逻辑：纯 ES Module JS（`shared/*.js`），零依赖、无 Node API，可同时被 Worker（wrangler 打包）和浏览器（`<script type="module">`）直接 import。**注意部署形态**：wrangler `[assets]` 只托管 `public/`，所以浏览器端 import 的是 `public/shared/*.js`（`scripts/sync-shared.mjs` 在 build/dev/deploy 前自动从 `shared/` 同步过去，生成物不提交）；Worker 端直接打包引用 `shared/`。前端 import 路径一律写 `./shared/<game>.js`（相对于 `public/`）。
-- 后端：TypeScript Worker + 两个 Durable Object（Room、Lobby），WebSocket 实时对战。
+- 后端：TypeScript Worker + 一个 Durable Object（Lobby，房间注册表 + 匹配队列）。实时对战**不再走 Worker/DO 的 WebSocket**，改走 MQTT over WSS（公共 broker，国内节点优先，见“MQTT 混合迁移”一节）。房主客户端当裁判（`public/room-host.js` 是旧 Room DO 规则的纯逻辑移植，消息形状与旧服务端一字不改）。
 - 部署：`wrangler.toml` + `package.json`（devDependencies 只有 wrangler 与 typescript）。
 
 ## 目录结构
@@ -16,10 +16,10 @@ package.json
 README.md
 CONTRACT.md            # 本文件
 src/
-  worker.ts            # 入口：/api/*、/ws/* 路由，其余走静态资源
-  room.ts              # Room Durable Object（一个房间一个实例）
-  lobby.ts             # Lobby Durable Object（匹配队列 + 房间注册表）
-  protocol.ts          # WS 消息 TypeScript 类型（仅类型）
+  worker.ts            # 入口：/api/*、/ws/match 路由，其余走静态资源（/ws 房间路由已删）
+  util.ts              # 纯函数（房间名/大小校验、SHA-256、房主/重开颜色、presence 常量），Room 逻辑的单一来源
+  lobby.ts             # Lobby Durable Object（匹配队列 + 房间注册表 + presence）
+  protocol.ts          # 消息 TypeScript 类型（仅类型；“服务端”消息现由房主客户端生成）
   ai-proxy.ts          # AI 聊天代理 POST /api/ai/chat（key/地址只从环境变量读）
   shared.d.ts          # shared/*.js 的 ambient 类型声明（实测不生效，import 前用 @ts-ignore，见 README）
   workers.d.ts         # Workers 运行时最小 ambient 声明（未引入 @cloudflare/workers-types）
@@ -28,10 +28,13 @@ shared/
   xiangqi.js           # 象棋规则 + AI
   go.js                # 围棋规则 + AI（9/13/19 路）
 public/
-  index.html
-  app.js               # SPA 入口：视图切换、房间/匹配/聊天接线
+  index.html           # 加载 mqtt.min.js（经典 script，window.mqtt）后再加载 app.js
+  app.js               # SPA 入口：视图切换、房间/匹配/聊天接线（MQTT 房间频道 + 房主选举/接管）
   style.css
   boards.js            # 三棋 Canvas 渲染 + 动画 + 触摸/鼠标交互
+  mqtt.min.js          # mqtt.js 4.3.7 UMD（360 baomitu CDN 下载，文本文件可进 GitHub 推送）
+  mqtt-room.js         # RoomChannel：包 mqtt.js，连 broker、订阅主题、过滤自己回声、节点回退
+  room-host.js         # 房主权威引擎（纯逻辑，旧 Room DO 的 handleMove/handleChat/handleResign/handleRematch*/handleLeave/alarm 移植）
   sound.js             # WebAudio 合成音效
   ai-chat.js           # AI 悬浮窗（调自家 /api/ai/chat）
   math-bg.js           # 首页数学曲线背景（Canvas + rAF）
@@ -41,7 +44,8 @@ public/
   blog/                # 静态博客（网站介绍 + 三棋科普文章）
 test/
   gomoku.test.js xiangqi.test.js go.test.js   # node:test，可直接 node --test 运行
-  backend.test.js      # 后端协议冒烟（Room/Lobby 行为，node:test）
+  backend.test.js      # 后端协议冒烟（Lobby 行为 + util 纯函数，node:test）
+  mqtt-room.test.js    # 房主引擎 + RoomChannel 单元测试（注入假 mqtt 库，不连真实 broker）
 ```
 
 ## 棋盘大小“小 / 中 / 大”（2026-11-28 定）
@@ -121,65 +125,66 @@ parseMove(str) -> Move | null
 - 结论：三棋全部严格单调 L1<L2<L3<L4<L5；L1 对 L3 接近全败（五子棋 100%、围棋 90%、象棋 100%）；L4 对 L5 均有可测差距（五子棋 56%、围棋 80%、象棋 65%）。
 - 诚实记录的短板：五子棋 L3-L4（58%）与 L4-L5（56%）差距真实但不大，再往上需换引擎架构；象棋 L4-L5 的 65% 多数为裁决局，新 L5 单步约 2000ms；围棋多数对局打到 200 手上限后数子裁决（L2-L3 有 14/20 局）。**不许只改名不改棋力**：改难度名或数字而不改搜索/评估，一律视为违规。
 
-## 房间系统（REST，2026-11-28）
-- 建房：`POST /api/rooms { game, size?, name?, code?, password?, public? }` → `{ roomId, code, name, public }`。
+## 房间系统（REST，2026-11-28；2026-12-05 MQTT 迁移改过返回体）
+- 建房：`POST /api/rooms { game, size?, name?, code?, password?, public? }` → `{ roomId, code, name, public, broker, topic, secret }`（多了 MQTT 接入信息：`broker` 为 `wss://broker-cn.emqx.io:8084/mqtt`，`topic` 为 `obg/room/<24 位随机 secret>`，`secret` 只在建房/加入响应里给，**绝不出现在房间列表里**——roomId 是公开的，不能兼做主题）。
   - `game`：`gomoku` | `xiangqi` | `go`（非法 400 `{ error: 'invalid game' }`）。
   - `name`：可自定义；空或不传默认“{棋种}房间”（五子棋房间 / 象棋房间 / 围棋房间），超 24 字符截断。`state` 消息的 `room` 里带 `name`。
   - `code`：6 位数字字符串，可自定义；不传由服务端随机生成；已被占用 400 `{ error: 'code_taken' }`。
-  - `password`：可选；服务端只存 SHA-256 摘要（hex，Room DO 快照内），原始密码不落盘、不进日志、不回显；最长 64 字符，超长 400。
+  - `password`：可选；服务端只存 SHA-256 摘要（hex，Lobby 登记项内），原始密码不落盘、不进日志、不回显；最长 64 字符，超长 400。
   - `public`：是否公开列入房间列表，默认 `true`；只有显式传 `false` 才是私密房。
-- 加入：`POST /api/rooms/join { code?, roomId?, password? }`（code 与 roomId 二选一）→ `{ roomId }`；都不传 400；房间不存在 404 `{ error: 'room_not_found' }`；密码错 403 `{ error: 'wrong_password' }`。密码校验在 join 这一步做（Lobby 问 Room DO 内部接口核对摘要）；拿到 roomId 后连 WS 不再二次校验（roomId 是随机 UUID，本身即凭证）。
-- 房间列表（服务器区数据源）：`GET /api/rooms?game=` → `{ rooms: [{ roomId, code, name, game, size, players, hasPassword }] }`。只列**公开**且**可加入**（`players < 2`，`players` 是已占座位数、数字）的房间，按建房时间倒序；`game` 可选过滤，非法棋种 400。匹配建房默认 `public=false`，不进列表。
-- 房间注册表（Lobby DO）：`roomId -> { roomId, code, name, game, size, public, hasPassword, players, createdAt, updatedAt }` + `code -> roomId` 映射，持久化在 `ctx.storage`（键 `lobby`）。建房登记；座位数变化 Room DO 调 `POST /sync { roomId, players, version }` 同步；座位清零调 `POST /unregister { roomId }` 注销（列表项 + 码映射一起清，码可重用）。过期清理：Lobby 每 10 分钟闹钟，超 30 分钟无动静的登记项探针问 Room DO `GET /status`——没人在线注销、有人在只刷新 `updatedAt`；登记为空停闹钟，下次建房再起。探针以“有人在线”为准，不以 `updatedAt` 为准（一局下两小时不会被误删）。
-  - **2026-12-05 修过的两个同步坑**：① sweep 探针把任何失败/非 200 都当“房已死”删登记——活房会被误删；现改为探针失败 = “未知”，只在明确没人在线时才注销；② `/sync` 是 fire-and-forget 的绝对人数，乱序到达会把人数写回旧值；现为座位加版本号（Room `seatVersion`，每次入座/离座 +1，`playersVersion` 记在 Lobby 登记项上），Lobby 只接受版本号更大的同步。
-- Room DO 内部接口（只供 Lobby 调，不对外）：`POST /init`（建房，含 name/public/password）、`POST /verify { password? }`（密码核对）、`GET /status`（`{ players, connected, recentDisconnect, game, size }`，供过期清理探针；`recentDisconnect` 表示有座位在 60 秒重连宽限内刚断线——探针遇到它也不注销）。
-- 房间列表接口带 `Cache-Control: no-store`（客户端刷新也用 no-store，见前端要求）。
+- 加入：`POST /api/rooms/join { code?, roomId?, password? }`（code 与 roomId 二选一）→ `{ roomId, broker, topic, secret, seats, host, game, size?, name, code }`；都不传 400；房间不存在 404 `{ error: 'room_not_found' }`；密码错 403 `{ error: 'wrong_password' }`。密码校验在 join 这一步做；拿到 broker/topic/secret 后连 MQTT 不再二次校验（secret 本身即凭证）。`seats` 是加入者当下应看到的座位：正在房里的人（60 秒内报过到）+ 还没来报到的匹配预留座；早已离开的人不算在内，否则新加入者的房主引擎会以为房里还有两个掉线的人。
+- 房间内报到（presence）：`POST /api/rooms/:id/presence { name, action: 'join'|'leave'|'heartbeat', color?, broker? }` → `{ ok: true }`。客户端入房时报 `join`、每 15 秒报 `heartbeat`、干净离开时报 `leave`（`leave` 同时释放座位）。Lobby 据此算列表人数（60 秒内报过到的不同名字）。
+- 房间列表（服务器区数据源）：`GET /api/rooms?game=` → `{ rooms: [{ roomId, code, name, game, size, players, hasPassword }] }`。只列**公开**且**可加入**（`players < 2`，`players` 是 60 秒内报过到的人数、数字）的房间，按建房时间倒序；`game` 可选过滤，非法棋种 400。匹配建房默认 `public=false`，不进列表。
+- 房间注册表（Lobby DO）：`roomId -> { roomId, code, name, game, size, public, hasPassword, passwordHash, broker, secret, seats, presence: { name -> { lastSeen, color?, broker? } }, createdAt, updatedAt }` + `code -> roomId` 映射，持久化在 `ctx.storage`（键 `lobby`）。过期清理：Lobby 每 10 分钟闹钟，超 30 分钟无人报到的登记项注销（列表项 + 码映射一起清，码可重用）；登记为空停闹钟，下次建房再起。**不再探针问 Room DO**（Room DO 已删）——以 presence 为准。
+- Room DO 已删（2026-12-05）：`src/room.ts` 本地已删除；GitHub 推送通道删不掉文件，远端仍留一份死代码（worker.ts 不再 import，wrangler.toml 不再绑定），无害。`POST /sync` 与 `POST /unregister` 的 Room DO 联动已废弃，改走 presence。
 
-## WS 消息协议（JSON，客户端 <-> Worker/DO）
-- 建房：`POST /api/rooms`（见上）；进房 WS：`GET /ws?room=<roomId>&name=<昵称>`（Worker 转给 Room DO）。
-- 匹配 WS：`GET /ws/match?game=<game>&size?=&name=<昵称>`（Worker 转给 Lobby DO，单例 `LOBBY.idFromName('global')`）。
-- 客户端 → 服务端：
-  - `{ t: 'join', name }`、`{ t: 'move', move, seq }`（seq 为递增整数，乐观落子用）、`{ t: 'chat', text }`（text 限 200 字符）
-  - `{ t: 'resign' }`、`{ t: 'leave' }`（主动离开，见下）
-  - 重开（新协议，2026-12-05）：`{ t: 'rematch_propose' }`（对局中仅房主可提；终局后任一方可提）、`{ t: 'rematch_accept' }`、`{ t: 'rematch_decline' }`。旧 `{ t: 'rematch' }` / `{ t: 'ready' }` 已废弃，服务端收到直接忽略。
-  - `{ t: 'ping' }` / `{ t: 'pong' }`（心跳，见下）
-- 服务端 → 客户端：
-  - `{ t: 'state', room: { id, code, name, game, size?, host, players: [{ name, color, connected }], state, history: Move[], chat: ChatMsg[], status, rematch?: { by, kind } } }`（加入 / 重连 / 开新局时全量；落子只发增量 `{ t:'move' }`，不再每次全量广播）
-  - `{ t: 'joined', color: 'black'|'red'|'white'|null, spectating: boolean }`（null = 观战；开新局时服务端重发一次，客户端据此同步 myColor——这是 2026-11-28 旧流程“重开后棋盘无法落子”的根因：只广播 state 不重发 joined，换色后 myColor 过期导致 isMyTurn() 恒 false）
-  - `{ t: 'move', move, by, state, events, seq? }`、`{ t: 'move_ack', seq, ok, msg? }`（落子确认：ok 去掉 pending 标记；ok:false 客户端回滚并 toast）
+## MQTT 消息协议（2026-12-05 替代旧 WS；JSON，客户端 <-> 房主客户端，经公共 broker）
+- 接入：建房/加入/匹配成功后，客户端拿到的 `broker`（`wss://broker-cn.emqx.io:8084/mqtt`，国内节点）与 `topic`（`obg/room/<secret>`）连 MQTT（mqtt.js 4.3.7，QoS 0，不用 QoS 1——重发会把着法推两遍）。连不上国内节点时 8 秒超时自动切全球节点 `wss://broker.emqx.io:8084/mqtt`（美国俄勒冈；两节点不互通，极少数情况下两人可能落在不同节点，症状是“对方没反应”，presence 超时/重连后自愈）。每条消息带 `_from`（发送方 clientId），各端忽略自己发出的回声。
+- 控制消息（不进棋局引擎，只用于建房/接管，`src/protocol.ts` 的 `MqttControlMessage`）：
+  - `{ t: 'hello', name, at, clientId }`（入房/重连时发；`at` 是本端入房时间戳，先到的当房主）
+  - `{ t: 'presence', name, clientId }`（每 5 秒发一次，对端据此判掉线）
+  - `{ t: 'resync', name }`（房主重连后发，等 2 秒再广播自己的 state，避免与现任房主的 state 抢话）
+- 客户端 → 房主（请求；房主引擎处理后广播结果）：
+  - `{ t: 'move', name, move, seq }`（seq 为递增整数，乐观落子用）、`{ t: 'chat', name, text }`（text 限 200 字符）
+  - `{ t: 'resign', name }`、`{ t: 'leave', name }`（主动离开，见下）
+  - 重开：`{ t: 'rematch_propose', name }`（对局中仅房主可提；终局后任一方可提）、`{ t: 'rematch_accept', name }`、`{ t: 'rematch_decline', name }`。旧 `{ t: 'rematch' }` / `{ t: 'ready' }` 已废弃，引擎收到直接忽略。
+  - **没有 ping/pong**——心跳改走 presence（见下节）。
+- 房主 → 房间内所有人（广播；与旧服务端消息形状一字不改，`src/protocol.ts` 的 `ServerMessage`）：
+  - `{ t: 'state', room: { id, code, name, game, size?, host, players: [{ name, color, connected }], state, history: Move[], chat: ChatMsg[], status, rematch?: { by, kind }, runner: { id, since } } }`（加入 / 重连 / 开新局 / 房主 30 秒同步时全量；落子只发增量 `{ t:'move' }`，不再每次全量广播）。`runner` 是当前房主引擎的运行者（接管判断用）。
+  - **没有 `{ t: 'joined' }`**——各端从 `state.room.players` 里按自己名字认颜色/观战身份（`session.myName` 入房时固定，见“（你）”一条）。这是旧流程“重开后棋盘无法落子”的同类根因：只广播 state 不重发 joined，换色后 myColor 过期导致 isMyTurn() 恒 false；新流程在 `state` 处理开头就从 players 里重算 myColor。
+  - `{ t: 'move', move, by, state, events, seq? }`、`{ t: 'move_ack', seq, ok, msg?, for? }`（落子确认：ok 去掉 pending 标记；ok:false 客户端回滚并 toast；`for` 指定收件人名字，非收件人忽略——MQTT 是广播，定向消息必须带 `for`）、`{ t: 'error', msg, for? }`（同理）
   - `{ t: 'chat', name, text, ts }`
   - `{ t: 'system', text }`、`{ t: 'gameover', winner, reason }`（作废时 `winner` 为 `null`）
   - `{ t: 'players', players, host }`（座位变化时发；也带 host）
   - `{ t: 'rematch_proposed', by, kind }`（kind `'midgame'` | `'postgame'`）、`{ t: 'rematch_accepted' }`、`{ t: 'rematch_declined', by }`、`{ t: 'rematch_expired' }`
-  - `{ t: 'error', msg }`
-  - `{ t: 'ping' }`（服务端心跳，客户端必须回 `{ t: 'pong' }`）、`{ t: 'pong' }`（服务端回客户端的 ping）
   - `{ t: 'player_left', name }`（一方主动离开时发给另一方）
-- 匹配流程（Lobby DO）：同一 game(+size) 的队列，先到先配对；配对成功给双方发 `{ t: 'matched', roomId, code }`，双方再各自连房间 WS；队列中发 `{ t: 'waiting', position }`；断开即出队。匹配成功后 Lobby 用 `ROOM.get(ROOM.idFromName(roomId))` 建房（把双方名字带过去）。
-- 房主（2026-12-05）：第一个入座者为房主，`state.room.host` 与 `players` 广播都带 host；房主离开后另一入座者接任。重开流程：
-  - 对局中：仅房主可提“重开一局”；对方弹同意/取消框；同意 → 新局（座位与颜色不变）；取消 → 双方继续当前对局，棋局原样不动。
-  - 终局后：任一方可提“再来一把”，等对方同意才开新局；先手为上一局赢者（赢者执黑——五子棋/围棋黑方、象棋红方，必要时换座；作废或和棋时换先）。
-  - 服务端记待定提议 `{ by, kind, at }`，广播 `rematch_proposed`；60 秒无人回应自动作废并广播 `rematch_expired`；提议中重进房间的一方从 `state.room.rematch` 看到待定提议，横幅提示“对方想再来一局，点「再来一局」同意”，点按钮即为同意。
-- Room DO 规则：权威校验——只接受轮到该颜色、且 legalMoves 包含的着法，否则回 `{ t:'move_ack', seq, ok:false, msg }`（另有 `{ t:'error' }` 兜底）；着法、聊天、胜负广播给房间内所有连接；断线 60 秒内可凭同一 name 重连回座（名字 + 颜色即身份，不做密码）；一方认输 / 掉线超 60 秒未回判另一方胜；开新局只在双方同意后（见上）。
-- 房间码：6 位数字。Room DO 实例名即 roomId（`crypto.randomUUID()`），code 映射保存在 Lobby DO（code -> roomId）。
+- 匹配流程（Lobby DO 的 `/ws/match` 保留，仍是 WS）：同一 game(+size) 的队列，先到先配对；配对成功给双方发 `{ t: 'matched', roomId, code }`，双方再各自调 `POST /api/rooms/join { roomId }` 拿 broker/topic/secret 后连 MQTT（不再连房间 WS）；队列中发 `{ t: 'waiting', position }`；断开即出队。匹配成功后 Lobby 直接建房（把双方名字带过去做预留座）。
+- 房主选举与接管（`public/app.js` + `public/room-host.js`）：
+  - 入房时各端发 `hello`，等 2 秒选举窗口：窗口内收到 `state` 就当客人；收到更早的 `hello` 就延长窗口；窗口到期没收到 `state`，自己当房主（用 join 响应里的预留座位建引擎）。
+  - 房主（2026-12-05）：第一个入座者为房主，`state.room.host` 与 `players` 广播都带 host；房主离开后另一入座者接任。重开流程与旧版相同（对局中仅房主可提；终局后任一方可提，等对方同意；赢者先行；提议 60 秒过期作废；`state.room.rematch` 下发待定提议）。
+  - 接管：非房主每 5 秒检查房主引擎运行者的 presence——15 秒无声且本端已入座且已有棋局，就用当前棋局快照建引擎接管（`runner.since` 为接管时刻）。原房主重连后：收到现任房主的 `state`，比较 `runner.since`——更早的赢（平局比 clientId 小者赢）；输者让位、采用赢者的 state；赢者若发现对方 history 更长（自己断线期间下了更多手），则采用对方的 state 重建引擎。房主每 30 秒广播一次全量 `state`，丢包的着法广播可自愈。
+- 房主引擎规则（`public/room-host.js`，旧 Room DO 规则的移植）：权威校验——只接受轮到该颜色、且 legalMoves 包含的着法，否则回 `{ t:'move_ack', seq, ok:false, msg }`（另有 `{ t:'error' }` 兜底，带 `for`）；着法、聊天、胜负广播给房间内所有连接；断线 60 秒内可凭同一 name 重连回座（名字 + 颜色即身份，不做密码）；一方认输 / 掉线超 60 秒未回判另一方胜；开新局只在双方同意后（见上）。
+- 房间码：6 位数字。roomId（`crypto.randomUUID()`）是 Lobby 登记键，code 映射保存在 Lobby DO（code -> roomId）；MQTT 主题 secret 与 roomId 无关，另行随机生成。
 
-## 心跳与断连（2026-11-28 定位并修复）
-- **根因**：旧后端与旧前端两侧都没有心跳。空闲连接会被中间的 NAT / 运营商 / 代理无声掐掉，任何一方要到下次发消息或收到 TCP 关闭时才发现，于是前端立刻翻成“连接断开，正在重连…”并重连——就是“总断连、指示灯频闪”。服务端本身没有主动断开、也没有空闲超时。
-- **心跳协议（2026-12-05 收紧）**：Room DO 每 ~15 秒（`HEARTBEAT_MS = 15_000`，原 25 秒）给房间内全部连接（含观战者）发 `{ t: 'ping' }`，客户端收到必须立即回 `{ t: 'pong' }`；客户端也可发 ping，服务端回 pong。任何消息（pong / 着法 / 聊天 / join）都算“还活着”。超 45 秒（`HEARTBEAT_TIMEOUT_MS`，原 75 秒，约 3 次 ping 无回应）无消息，服务端主动关闭（code 1001，`heartbeat timeout`），随后走正常断线流程（60 秒内同名重连可回座；超 60 秒未回且对方在线才判负）——心跳超时只等于“发现连接死了”，不直接判负、不丢对局。
-- 实现：Room DO 一个统一闹钟同时驱动心跳与掉线判负；闹钟只在“有在线连接”或“有待判负的掉线座位”时才排；DO 被唤醒后心跳记录（内存态）为空，闹钟里对无记录的连接先按“刚见到”宽限一轮，不误杀。匹配队列（Lobby DO）的连接不做服务端心跳（排队是短时等待，断开即出队、前端重排即可）。成本：每个有人的房间每 25 秒唤醒一次 DO，免费版可接受。
-- **前端必须配合**：收到 `{ t: 'ping' }` 立即回 `{ t: 'pong' }`（已在 app.js 的房间 WS 消息处理里实现），否则长考/观战不动的连接会在 75 秒后被服务端关闭。
+## 心跳与断连（2026-12-05 MQTT 迁移后）
+- **两层 presence，各管各的**：
+  - 主题层（MQTT）：各端每 5 秒向主题发 `{ t: 'presence', name, clientId }`；对端 15 秒没收到某人的 presence 就判他掉线（房主引擎 `markDisconnected`，座位标 `connected: false`，不立即判负）；房主引擎每 5 秒 tick 一次，掉线超 60 秒未回且对方在线才判负（与旧规则相同）。房主本人掉线由另一端接管（见“房主选举与接管”）。
+  - 服务端层（REST）：客户端入房报 `join`、每 15 秒报 `heartbeat`、离开报 `leave`；Lobby 以 60 秒内报过到为准算列表人数。REST presence 只影响列表显示，不影响对局内的掉线判定。
+- **前端必须配合**：MQTT 断开后 mqtt.js 每 2 秒自动重连；60 秒断线宽限内同名续座（重连后拿全量 state，座位/颜色/棋局保留）；重连中显示状态，超宽限才判负。重连回来先发 `resync`、等 2 秒再广播自己的 state（房主），避免与现任房主抢话。
+- **旧 WS 心跳已废弃**：Room DO 的 15 秒 ping / 45 秒超时已随 Room DO 删除；`{ t:'ping' }` / `{ t:'pong' }` 不再发、收到也忽略。
 
 ## 对手干净离开 vs 断连（2026-11-28）
-- **主动离开**：客户端发 `{ t: 'leave' }`（前端在“离开房间 / 回首页”确认后发送）。服务端：立即释放座位（**不走 60 秒断线宽限**），清掉此人的重开投票；向其余连接广播 `{ t: 'player_left', name }`（前端弹“对手已离开房间”，给 [等待] / [离开房间] 两个选择——等待就是留在房间里等新玩家进来）；进行中的对局**作废，不判胜负**（`{ t: 'gameover', winner: null, reason: '{name} 离开了房间，对局作废' }`）；广播新的全量 `state` 与 `players`；座位清零时从 Lobby 列表注销。座位先删、后关连接（code 1000，原因 `leave`），随后的 close 回调里已找不到座位，不会再标成掉线。座位释放后新玩家可加入占空座，两人到齐后按 2026-12-05 的重开提议流程开新局（终局后赢者先行；作废局无赢者时换先）。
+- **主动离开**：客户端发 `{ t: 'leave', name }`（前端在“离开房间 / 回首页”确认后发送）并调 `POST /api/rooms/:id/presence { action: 'leave' }`。房主引擎：立即释放座位（**不走 60 秒断线宽限**），清掉此人的重开投票；向其余连接广播 `{ t: 'player_left', name }`（前端弹“对手已离开房间”，给 [等待] / [离开房间] 两个选择——等待就是留在房间里等新玩家进来）；进行中的对局**作废，不判胜负**（`{ t: 'gameover', winner: null, reason: '{name} 离开了房间，对局作废' }`）；广播新的全量 `state` 与 `players`。座位释放后新玩家可加入占空座，两人到齐后按重开提议流程开新局（终局后赢者先行；作废局无赢者时换先）。
 - **断连仍走老路**：没发 `leave` 就断开（关页面、断网、切后台被系统杀掉），座位保留 60 秒，凭同名重连可回座；超 60 秒未回且对方在线才判对方胜。观战者离开只移除观战身份，不广播 `player_left`，不作废对局。匹配队列里发 `{ t: 'leave' }` 仍是出队（原有行为不变）。
 
-## Worker 入口（src/worker.ts）
+## Worker 入口（src/worker.ts，2026-12-05 MQTT 迁移后）
 - `GET /` 与静态资源：`env.ASSETS.fetch(request)`；SPA 单页（`not_found_handling = "single-page-application"`）。
-- `POST /api/rooms`、`POST /api/rooms/join`、`GET /api/rooms?game=`、`GET /api/health`。
+- `POST /api/rooms`、`POST /api/rooms/join`、`POST /api/rooms/:id/presence`、`GET /api/rooms?game=`、`GET /api/health`。
 - `POST /api/ai/chat`：AI 聊天代理（见下节）。
-- `GET /ws`、`GET /ws/match`：101 升级后转给对应 DO；非 WS 请求返回 426。
+- `GET /ws/match`：101 升级后转给 Lobby DO（匹配队列）；非 WS 请求返回 426。**`/ws` 房间路由已删**（实时对局走 MQTT，不再经 Worker）。
 - `wrangler.toml` 关键内容（以实际生成为准）：
   - name = "online-board-games"，main = "src/worker.ts"，compatibility_date = "2025-01-01"
-  - durable_objects.bindings：ROOM class Room、LOBBY class Lobby；DO 类声明用新式 `[exports.Room]` / `[exports.Lobby]`（type = "durable-object"，storage = "sqlite"）。注意：wrangler 4.169 已移除旧式 `[[durable_objects.migrations]]`（tag v1 / new_sqlite_classes），写了会被当作意外字段忽略、DO 类不被创建。
+  - durable_objects.bindings：只有 LOBBY class Lobby；DO 类声明用新式 `[exports.Lobby]`（type = "durable-object"，storage = "sqlite"）。注意：wrangler 4.169 已移除旧式 `[[durable_objects.migrations]]`（tag v1 / new_sqlite_classes），写了会被当作意外字段忽略、DO 类不被创建。
   - [assets] directory = "./public"，binding = "ASSETS"，not_found_handling = "single-page-application"
 
 ## AI 聊天代理（2026-12-05，`src/ai-proxy.ts`，前端只调自家接口）
@@ -228,6 +233,15 @@ parseMove(str) -> Move | null
 - 本地 WS 冒烟（改协议后必跑）：乐观落子 ack、断线重连续座、服务器区刷新、房主重开同意/取消、终局再来一把赢者先手、双人重开后可落子（回归项）、提议 60 秒过期、旧 rematch 消息被忽略。
 - 所有文件 UTF-8，中文注释。不要提交 node_modules，不要写死任何密钥、域名。
 
+## 2026-12-05 MQTT 混合迁移（本轮，用户选定方案 a）
+- **为什么改**：内地联机延迟仍大。参考站 wuziqi.imqhc.top 是纯静态站 + MQTT over WSS 到公共 broker `wss://broker.emqx.io:8084/mqtt`（mqtt.js 4.3.7 从 360 baomitu CDN 加载），无自有对局服务器、无匹配、无服务端权威、无聊天。快的原因：落子只是一次 pub/sub，没有“客户端 → Cloudflare Worker/DO → 对方”的往返；Cloudflare 免费版在内地无节点，流量常经香港/新加坡/美国，延迟与丢包都高。EMQX 官方另有 **`broker-cn.emqx.io`（腾讯云上海）**，香港测 35ms；两节点不互通。
+- **方案**：混合——Worker 只管房间列表/建房/加入/匹配，实时对局走 MQTT 国内节点。不是全抄参考站（要保留服务器区、密码房、房主权威、聊天、重开、断线判定）。
+- **改动**：`src/util.ts`（新建，纯函数）、`src/lobby.ts`（重写：登记 + presence + 密码 + broker/secret）、`src/worker.ts`（删 `/ws` 与 ROOM 绑定，加 presence 路由）、`src/room.ts`（删，见上）、`src/protocol.ts`（CreateRoomResponse/JoinRoomResponse 加 broker/topic/secret/seats，删 ping/pong，加 MqttControlMessage）、`wrangler.toml`（删 ROOM 绑定与 `[exports.Room]`）、`public/mqtt-room.js`（新建 RoomChannel）、`public/room-host.js`（新建房主引擎）、`public/mqtt.min.js`（新建，mqtt.js 4.3.7 UMD）、`public/app.js`（重接线：connectRoom/publishRoom/选举/接管/presence 心跳）、`index.html`（mqtt script 标签 + 页脚文案改“实时对局走 MQTT 国内节点”）、`test/mqtt-room.test.js`（新建）、`test/backend.test.js`（改 heartbeat 测试为 presence 测试）。
+- **验证（2026-12-05，本地）**：`node --test` 73/73（53 旧 + 20 新）；`npm run typecheck` 通过；`wrangler deploy --dry-run` 通过（44 个资源，总上传 29.00 KiB / gzip 8.63 KiB；绑定只剩 LOBBY + ASSETS）。Layer 1 冒烟（wrangler dev + 真实 broker-cn，双 Node 客户端，完整对局：建房/加入/落子/聊天/认输/重开/断线重连/房主接管/快速匹配）**全部通过**。Layer 2 浏览器冒烟（真实 app.js，双上下文）：建房/加入/聊天/认输/重开已通；**棋盘点按落子曾 3 项失败，根因是测试在开局 PK 动画（1.5 秒）还没消失时就点了棋盘——动画盖住棋盘，点按只起“跳过”作用，产品行为，动画上写着“点击跳过”；测试已改为等动画消失再落子，待重跑**。
+- **冒烟中修过的测试侧问题（不是产品 bug）**：① Node 冒烟第一次连不上 broker-cn（双节点 8 秒超时）——后证实是瞬时问题，同一段代码随后直连成功（本机出口代理偶发慢）；② 冒烟脚本的 `chat` 数组属性覆盖了 `chat()` 方法、`this.channel` 为空时 tick 里直接 publish 崩溃、满员房不应列入服务器区（旧行为：只列可加入的房）、重开后赢者是甲（黑方）不是乙（乙认输）——测试期望写反了。
+- **冒烟中抓到的产品 bug（已修）**：`public/app.js` 一行注释写着 `rematch_*/leave`，`*/` 把块注释提前闭合，整页 JS 语法报错、页面动不了。修法：改写注释避开 `*/`。教训：`node --test` 不解析 app.js（浏览器模块），浏览器 JS 改完必须跑 `node --input-type=module --check < public/*.js`（现 17 个文件全过）再上浏览器测。
+- **诚实边界**：① 公共 broker（broker-cn / broker.emqx.io）无鉴权、无 SLA、无 uptime 保证；房间靠 24 位随机主题 secret 隔离，无逐消息签名，知道 secret 就能发消息——v1 接受这个取舍，不许宣称“安全”。② broker 挂了或被墙，实时对局即断；回退方案是切回 Worker/DO（旧架构代码已删，需重写，不是一键开关）。③ 内地延迟改善是预期（上海节点），本机无法实测——最终以用户在洛阳实玩为准。④ 极少数情况下两人可能落在不同 broker 节点（国内/全球回退不一致），症状是“对方没反应”，presence 超时/重连后自愈。
+
 ## 2026-11-28 点测复修（线上实测发现的问题）
 - **对手离开必须优先于结算框**：服务端先发 `player_left`、紧接着发 `gameover`（winner null，作废）。客户端收到作废的 gameover 时不得弹结算框——player_left 已弹过等待框（[等待] [离开房间]）的，只标状态为结束；没收到 player_left 的（例如重连后），用原因里的名字补一个等待框。`showGameOver` 里 winner 为 null 且原因含“离开/作废”时，标题与正文写“对局作废”，不得写“双方握手言和”（对方是走了，不是握手）。
 - **作废/终局后重开要给提示**（2026-12-05：旧 `rematchPending` 投票字段已废弃，改走新协议 `state.room.rematch { by, kind }`；横幅要求不变）：重进房间的一方（没看到之前的 system 广播）据此在横幅看到“对方想再来一局，点「再来一局」同意”；本方已提议的看到“已发送重开请求，等对方确认”；终局且双方都在房里的默认横幅是“对局已结束，点「再来一局」重开一局”——对局结束后横幅不得直接藏起来，否则终局棋盘看着像卡住了。
@@ -238,6 +252,8 @@ parseMove(str) -> Move | null
 
 ## 已知坑（不要重蹈）
 - `.board-overlay { display: flex }` 会覆盖浏览器对 `hidden` 属性的 `display: none`，遮罩会一直盖在棋盘上挡住全部点按——凡是用 `hidden` 控制的元素，若 CSS 里写了 `display`，必须另补一条 `[hidden] { display: none; }`（`#modal-root[hidden]` 与 `.board-overlay[hidden]` 已有此规则）。
+- **块注释里不许出现 `*/`**：`public/app.js` 曾有一行 `rematch_*/leave` 写在 `/** */` 注释里，`*/` 提前闭合注释，整页 JS 语法报错。写注释时避开 `*/`（用 `rematch_propose 等` 或 `rematch/leave`）。
+- **开局 PK 动画盖住棋盘 1.5 秒**：动画期间点按只起“跳过”作用，不落子（设计如此，动画上写着“点击跳过”）。浏览器冒烟/点测时，等 `#pk-splash` 消失（`hidden` 为 true）再点棋盘，否则第一手会被动画吃掉。
 - 前端模块 reachable from productionModule 必须永不使用 `import.meta`（见 cf-vps-monitor 的教训，同理）。
 - wrangler `[assets]` 只托管 `public/`，浏览器端共享模块走 `public/shared/`（`scripts/sync-shared.mjs` 同步，生成物不提交）。
 - 并行改文件时 `wrangler dev` 的文件监听会 reload 并杀掉全部 WS 连接、取消待触发的闹钟——本地联调冒烟时用冻结快照测，不要边改边测。

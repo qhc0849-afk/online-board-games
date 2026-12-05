@@ -112,7 +112,7 @@
         <li><b>棋谱博客</b>：想先学规则、看看技巧？点顶栏“棋谱博客”，有象棋、围棋、五子棋的入门科普与实战文章。</li>
       </ol>
     </div>
-    <footer class="foot">棋友汇 · 在线对战由 Cloudflare Workers + Durable Objects 驱动</footer>
+    <footer class="foot">棋友汇 · 房间列表由 Cloudflare Workers 驱动，实时对局走 MQTT 国内节点</footer>
   </section>
 
   <!-- ============ 房间 ============ -->
@@ -184,6 +184,7 @@
 
 <div id="modal-root" hidden></div>
 <div id="toast-root" aria-live="polite"></div>
+<script src="mqtt.min.js"></script>
 <script type="module" src="app.js"></script>
 </body>
 </html>

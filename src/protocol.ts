@@ -1,5 +1,5 @@
-// WS 消息协议的类型定义（仅类型，与 CONTRACT.md 一致）。
-// 运行时不产生任何代码；服务端与客户端共用同一份形状约定。
+// MQTT 消息协议的类型定义（仅类型，与 CONTRACT.md 一致）。
+// 运行时不产生任何代码；房主引擎（public/room-host.js）与前端共用同一份形状约定。
 
 /** 棋种 */
 export type GameType = 'gomoku' | 'xiangqi' | 'go';
@@ -121,12 +121,57 @@ export interface CreateRoomRequest {
   public?: boolean;
 }
 
-/** POST /api/rooms 返回 */
+/** POST /api/rooms 返回（2026-12-05 MQTT 混合迁移：建房直接返回 MQTT 接入信息，创建者凭此连接） */
 export interface CreateRoomResponse {
   roomId: string;
   code: string;
   name: string;
   public: boolean;
+  /** 实时节点（默认国内节点 broker-cn） */
+  broker: string;
+  /** MQTT 主题 `obg/room/<secret>` */
+  topic: string;
+  /** 主题密钥（只发给建房者，绝不进公开列表） */
+  secret: string;
+}
+
+/** 房间内一个座位（预留座位 / 当前座位，名字 + 颜色） */
+export interface RoomSeat {
+  name: string;
+  color: Color;
+}
+
+/** POST /api/rooms/join 返回（2026-12-05 MQTT 混合迁移：加入者凭此连接 MQTT 对局） */
+export interface JoinRoomResponse {
+  roomId: string;
+  /** 实时节点（默认国内节点 broker-cn） */
+  broker: string;
+  /** MQTT 主题 `obg/room/<secret>` */
+  topic: string;
+  /** 主题密钥（只发给通过密码校验的加入者，绝不进公开列表） */
+  secret: string;
+  /** 预留座位（匹配建房的双方；手动房为空，由房主引擎在 hello 时分座） */
+  seats: RoomSeat[];
+  /** 房主名字（第一个入座者；无预留座位时为空） */
+  host?: string;
+  game: GameType;
+  size?: number;
+  name: string;
+  code: string;
+}
+
+/** 客户端连接 MQTT 房间所需的全部信息（create 与 join 响应共用的子集） */
+export interface RoomJoinInfo {
+  roomId: string;
+  broker: string;
+  topic: string;
+  secret: string;
+  seats: RoomSeat[];
+  host?: string;
+  game: GameType;
+  size?: number;
+  name: string;
+  code: string;
 }
 
 /** POST /api/rooms/join 请求（code 与 roomId 二选一） */
@@ -137,9 +182,24 @@ export interface JoinRoomRequest {
   password?: string;
 }
 
-/** POST /api/rooms/join 返回 */
-export interface JoinRoomResponse {
-  roomId: string;
+/** POST /api/rooms/:id/presence 请求：在房 presence 上报 */
+export interface PresenceRequest {
+  /** 房间内名字 */
+  name: string;
+  /** join：入房；heartbeat：每 15 秒一次；leave：离开 */
+  action: 'join' | 'leave' | 'heartbeat';
+  /** 入座颜色（入座后才有；供登记项同步座位） */
+  color?: Color | null;
+  /** 该客户端实际连上的实时节点（排障用） */
+  broker?: string;
+}
+
+/** POST /api/rooms/:id/presence 返回 */
+export interface PresenceResponse {
+  ok: boolean;
+  broker: string;
+  /** 在房人数（60 秒内报过到的名字数） */
+  players: number;
 }
 
 /** GET /api/rooms 返回 */
@@ -148,17 +208,32 @@ export interface RoomListResponse {
 }
 
 // ---------------------------------------------------------------------------
-// 客户端 -> 服务端
+// 房间消息：经 MQTT 主题广播（JSON，见 public/mqtt-room.js）。
+// 2026-12-05 MQTT 混合迁移后不再有 Room DO：
+// - 客户端 -> 主题：落子/聊天/认输/重开/离开等“请求”，由房主客户端的
+//   引擎（public/room-host.js）校验并生成下面的“服务端”消息再广播；
+// - “服务端”消息由房主客户端生成（与旧 Room DO 发的形状完全一致），
+//   前端 handleServerMessage 不用改；房主同时把生成的结果本地过一遍。
+// 每条消息带 `_from`（发送方 clientId），接收方忽略自己发的消息。
 // ---------------------------------------------------------------------------
+
+/** MQTT 主题上的控制消息（不经过游戏引擎，由频道层处理） */
+export type MqttControlMessage =
+  /** 入房打招呼：房主据此分座 / 回全量 state；带 at 时间戳供房主选举（先到的当房主引擎） */
+  | { t: 'hello'; name: string; at: number; clientId: string }
+  /** 在房心跳（每 5 秒）：对端据此判断谁还在线（15 秒无声判掉线） */
+  | { t: 'presence'; name: string }
+  /** 请求全量 state（重连后同步用）：房主回 { t: 'state' } */
+  | { t: 'resync'; name: string };
 
 export type ClientMessage =
   | { t: 'join'; name: string }
   | { t: 'move'; move: Move; seq?: number }
   | { t: 'chat'; text: string }
   | { t: 'resign' }
-  /** 旧重开投票流程（已废弃）：服务端收到直接忽略，不做任何处理 */
+  /** 旧重开投票流程（已废弃）：房主引擎收到直接忽略，不做任何处理 */
   | { t: 'rematch' }
-  /** 旧重开投票流程（已废弃）：服务端收到直接忽略，不做任何处理 */
+  /** 旧重开投票流程（已废弃）：房主引擎收到直接忽略，不做任何处理 */
   | { t: 'ready' }
   /** 重开提议：对局中仅房主可提；对局结束后任一方可提 */
   | { t: 'rematch_propose' }
@@ -167,13 +242,12 @@ export type ClientMessage =
   /** 拒绝对方的重开提议 */
   | { t: 'rematch_decline' }
   | { t: 'leave' }
-  /** 心跳：客户端发给服务端，服务端回 { t: 'pong' } */
-  | { t: 'ping' }
-  /** 心跳：客户端回服务端的 ping；任何消息都算作“还活着”，pong 只是最轻量的那种 */
-  | { t: 'pong' };
+  /** 客户端 -> 房主引擎的落子请求已在上面；MQTT 层的心跳是 presence（见 MqttControlMessage），
+   *  旧 WS 的 ping/pong 已随 Room DO 删除，不再使用。 */
+  ;
 
 // ---------------------------------------------------------------------------
-// 服务端 -> 客户端
+// 房主引擎 -> 客户端（经 MQTT 主题广播，与旧 Room DO 发的形状一致）
 // ---------------------------------------------------------------------------
 
 export type ServerMessage =
@@ -202,8 +276,4 @@ export type ServerMessage =
   /** 对方拒绝重开：by 为拒绝者名字；棋局状态不变，可继续下棋或稍后再提 */
   | { t: 'rematch_declined'; by: string }
   /** 重开提议 60 秒无人回应，自动作废 */
-  | { t: 'rematch_expired' }
-  /** 心跳：服务端每 ~15 秒发给全部连接，客户端应回 { t: 'pong' } */
-  | { t: 'ping' }
-  /** 心跳：服务端回客户端的 ping */
-  | { t: 'pong' };
+  | { t: 'rematch_expired' };

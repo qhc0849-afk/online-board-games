@@ -1,12 +1,12 @@
 // 后端纯函数与常量测试（node:test）。
-// src/room.ts 是 TypeScript：Node 24 的类型剥离可直接 import（无枚举/命名空间，
+// src/util.ts 是纯 TypeScript：Node 24 的类型剥离可直接 import（无枚举/命名空间，
 // 只有可擦除的类型语法）；这里只测不依赖 DurableObject 运行时的纯逻辑，
-// WS 协议级行为由 /tmp 的本地冒烟脚本对 wrangler dev 实测覆盖。
+// Lobby 协议级行为由 /tmp 的本地冒烟脚本对 wrangler dev 实测覆盖。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  HEARTBEAT_MS,
-  HEARTBEAT_TIMEOUT_MS,
+  PRESENCE_HEARTBEAT_MS,
+  PRESENCE_TIMEOUT_MS,
   REMATCH_PROPOSAL_MS,
   RECONNECT_MS,
   applyRematchColors,
@@ -17,12 +17,12 @@ import {
   normalizeRoomName,
   resolveSize,
   sha256Hex,
-} from '../src/room.ts';
+} from '../src/util.ts';
 
-test('心跳收紧：15s ping、45s 超时（约 3 次 ping 无回应）', () => {
-  assert.equal(HEARTBEAT_MS, 15_000);
-  assert.equal(HEARTBEAT_TIMEOUT_MS, 45_000);
-  assert.equal(HEARTBEAT_TIMEOUT_MS, HEARTBEAT_MS * 3);
+test('presence 心跳：15s 上报、60s 失联（与断线重连宽限一致）', () => {
+  assert.equal(PRESENCE_HEARTBEAT_MS, 15_000);
+  assert.equal(PRESENCE_TIMEOUT_MS, 60_000);
+  assert.equal(PRESENCE_TIMEOUT_MS, RECONNECT_MS);
 });
 
 test('重开提议与重连宽限常量', () => {

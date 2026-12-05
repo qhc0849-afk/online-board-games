@@ -1,14 +1,11 @@
 # 在线象棋 / 围棋 / 五子棋真人对战
-# Cloudflare Workers + Durable Objects（Room、Lobby）+ 静态资源
+# Cloudflare Workers + Durable Object（Lobby：匹配队列 + 房间登记）+ 静态资源
+# 实时对局走 MQTT（broker-cn.emqx.io 国内节点），房主客户端当裁判；Room DO 已随 MQTT 迁移删除。
 name = "online-board-games"
 main = "src/worker.ts"
 compatibility_date = "2025-01-01"
 
-# Durable Objects：ROOM 一个房间一个实例；LOBBY 全局单例（匹配队列 + 房间码映射）
-[[durable_objects.bindings]]
-name = "ROOM"
-class_name = "Room"
-
+# Durable Objects：LOBBY 全局单例（匹配队列 + 房间码映射 + 房间登记 + presence）
 [[durable_objects.bindings]]
 name = "LOBBY"
 class_name = "Lobby"
@@ -17,10 +14,6 @@ class_name = "Lobby"
 #（config schema 里已无 migrations 字段，写了会被当作“意外字段”忽略，
 # 导致 DO 类不被创建）。新式写法是在顶层 [exports] 声明 DO 导出，
 # 与 migrations 互斥。见 README.md「部署说明」。
-[exports.Room]
-type = "durable-object"
-storage = "sqlite"
-
 [exports.Lobby]
 type = "durable-object"
 storage = "sqlite"

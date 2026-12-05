@@ -1,25 +1,25 @@
-// Worker 入口：路由 /api/* 与 /ws/*，其余走静态资源。
+// Worker 入口：路由 /api/* 与 /ws/match，其余走静态资源。
 //
-// 路由（见 CONTRACT.md 与 .contract-backend.md）：
-// - POST /api/rooms        建房 -> { roomId, code, name, public }（经 Lobby 统一分配/校验房间码）
+// 路由（见 CONTRACT.md，2026-12-05 MQTT 混合迁移后）：
+// - POST /api/rooms        建房 -> { roomId, code, name, public, broker, topic, secret }（经 Lobby）
 // - GET  /api/rooms?game=  房间列表 -> { rooms: [...] }（只含公开且可加入的房）
-// - POST /api/rooms/join   { code?, roomId?, password? } -> { roomId }
+// - POST /api/rooms/join   { code?, roomId?, password? } -> { roomId, broker, topic, secret, seats, host, ... }
+// - POST /api/rooms/:id/presence  在房 presence 上报 -> { ok, broker, players }（经 Lobby）
 // - POST /api/ai/chat     AI 聊天代理（“棋”天大圣），key 与接口地址只从环境变量读
 // - GET  /api/health      健康检查
-// - GET  /ws?room=&name=  进房 WS，升级后转给 Room DO（ROOM.idFromName(roomId)）
 // - GET  /ws/match?...    匹配 WS，升级后转给 Lobby DO 单例（LOBBY.idFromName('global')）
 // - 其余请求              env.ASSETS.fetch(request)（SPA 静态资源）
-// 非 WS 请求访问 /ws* 返回 426。
+// 实时对局不再经过 Worker：落子/聊天/认输/重开走 MQTT（broker-cn.emqx.io），
+// 房主客户端当裁判（见 public/room-host.js）。旧 GET /ws 房间 WS 与 Room DO 已删除。
+// 非 WS 请求访问 /ws/match 返回 426。
 
 import type { GameType } from './protocol';
-import { GAME_TYPES, resolveSize } from './room';
+import { GAME_TYPES, resolveSize } from './util';
 import { handleAiChat } from './ai-proxy';
 
-export { Room } from './room';
 export { Lobby } from './lobby';
 
 export interface Env {
-  ROOM: DurableObjectNamespace;
   LOBBY: DurableObjectNamespace;
   ASSETS: Fetcher;
   // AI 聊天代理（POST /api/ai/chat）：在 Cloudflare Dashboard 配 Secret/变量，
@@ -147,18 +147,28 @@ async function handleFetch(request: Request, env: Env): Promise<Response> {
     return handleJoinRoom(request, env);
   }
 
-  if (url.pathname === '/api/ai/chat' && request.method === 'POST') {
-    return handleAiChat(request, env);
+  // 在房 presence 上报：POST /api/rooms/<roomId>/presence（经 Lobby）。
+  // 客户端在房期间每 15 秒报一次到场，离开时报 leave；决定列表人数与过期清理。
+  const presenceMatch = url.pathname.match(/^\/api\/rooms\/([^/]+)\/presence$/);
+  if (presenceMatch && request.method === 'POST') {
+    let body: unknown = {};
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: 'invalid JSON' }, 400);
+    }
+    const lobby = env.LOBBY.get(env.LOBBY.idFromName('global'));
+    return lobby.fetch(
+      new Request('http://do/presence', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...(body as Record<string, unknown>), roomId: presenceMatch[1] }),
+      }),
+    );
   }
 
-  if (url.pathname === '/ws') {
-    if (!isWebSocketUpgrade(request)) {
-      return new Response('Upgrade Required', { status: 426 });
-    }
-    const roomId = url.searchParams.get('room');
-    if (!roomId) return json({ error: 'room required' }, 400);
-    const stub = env.ROOM.get(env.ROOM.idFromName(roomId));
-    return stub.fetch(request);
+  if (url.pathname === '/api/ai/chat' && request.method === 'POST') {
+    return handleAiChat(request, env);
   }
 
   if (url.pathname === '/ws/match') {
@@ -173,8 +183,8 @@ async function handleFetch(request: Request, env: Env): Promise<Response> {
     return stub.fetch(request);
   }
 
-  // /api/* 与 /ws* 未命中路由时不落到静态资源，直接 404。
-  if (url.pathname.startsWith('/api/') || url.pathname === '/ws' || url.pathname === '/ws/match') {
+  // /api/* 与 /ws/match 未命中路由时不落到静态资源，直接 404。
+  if (url.pathname.startsWith('/api/') || url.pathname === '/ws/match') {
     return json({ error: 'not found' }, 404);
   }
 

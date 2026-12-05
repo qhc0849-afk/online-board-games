@@ -5,6 +5,8 @@ import { sound } from './sound.js';
 import { createBoard } from './boards.js';
 import { initAiChat } from './ai-chat.js';
 import { startMathBg, stopMathBg } from './math-bg.js';
+import { RoomChannel, MQTT_BROKER_CN } from './mqtt-room.js';
+import { createHostEngine } from './room-host.js';
 import {
   loadShared, TUTORIALS, lessonsFor, createTutorialRunner,
   isLessonDone, GAME_NAMES,
@@ -143,7 +145,34 @@ const session = {
   roomId: null,
   code: null,
   roomName: null,
-  ws: null,
+  /** MQTT 房间频道（代替旧 session.ws；实时对局走 broker-cn 国内节点） */
+  channel: null,
+  /** 房主引擎（本端是房主时才有；代替旧 Room DO 的服务端权威） */
+  engine: null,
+  /** 本端是否在跑房主引擎 */
+  amRunner: false,
+  /** join/create 响应里的 MQTT 接入信息 */
+  broker: null,
+  topic: null,
+  roomSecret: null,
+  /** join/create 响应里的预留座位（匹配建房的双方） */
+  joinSeats: [],
+  /** 房主选举：本端 hello 的时间戳（先到的当房主引擎） */
+  helloAt: 0,
+  /** 房主选举窗口截止时间（窗口内没收到 state 就自己当房主引擎） */
+  electionUntil: 0,
+  /** 对端最后一次 presence 的时间（名字 -> 时间戳；15 秒无声判掉线） */
+  peerLastSeen: {},
+  /** 对端 clientId -> { name, lastSeen }（房主引擎运行者的在线判断用） */
+  peerClients: {},
+  /** 房主上次广播全量 state 的时间（每 30 秒一次，兜底丢消息） */
+  lastStateSyncAt: 0,
+  /** join/create 响应原样保存（断线重连时用它重新连接） */
+  joinInfo: null,
+  /** 当前房主引擎运行者的 clientId（state.room.runner.id；接管判断用） */
+  runnerId: null,
+  /** 当前房主引擎运行者的当选时间（state.room.runner.since） */
+  runnerSince: 0,
   matchWs: null,
   myColor: null,
   spectating: false,
@@ -192,6 +221,9 @@ let aiTimerId = null;
 let reconnectTimerId = null;
 let lobbyTimerId = null;
 let ackTimerId = null; // 乐观落子等 move_ack 的超时定时器
+let presenceTimerId = null; // 在房 presence 上报（每 15 秒向 Worker 报一次到场）
+let engineTickTimerId = null; // 房主引擎定时检查（每 5 秒：提议过期、掉线判负、presence 超时）
+let electionTimerId = null; // 房主选举窗口定时器
 
 // ---------- 棋盘 ----------
 function ensureBoard() {
@@ -370,8 +402,10 @@ function sendChat() {
   if (!text) return;
   if (text.length > 200) { toast('聊天消息最多 200 字'); return; }
   if (session.mode === 'ai') { toast('人机对战暂不支持聊天'); return; }
-  if (!session.ws || session.ws.readyState !== WebSocket.OPEN) { toast('未连接到房间，消息发不出去'); return; }
-  session.ws.send(JSON.stringify({ t: 'chat', text: text.slice(0, 200) }));
+  if (!publishRoom({ t: 'chat', name: session.myName, text: text.slice(0, 200) })) {
+    toast('未连接到房间，消息发不出去');
+    return;
+  }
   input.value = '';
 }
 
@@ -631,7 +665,7 @@ function legalTargetsFrom(x, y) {
 }
 
 function sendMove(move) {
-  if (!session.ws || session.ws.readyState !== WebSocket.OPEN) {
+  if (!publishRoomReady()) {
     toast('未连接到房间');
     return;
   }
@@ -670,7 +704,9 @@ function sendMove(move) {
   renderHistory();
   syncBoard();
   renderTurnBanner();
-  session.ws.send(JSON.stringify({ t: 'move', move, seq }));
+  // 落子请求经 MQTT 主题发给房主引擎校验（房主是本端时，引擎在本端跑，
+  // publishRoom 会先本地处理再广播；对方是房主时，房主校验后广播回来）。
+  publishRoom({ t: 'move', name: session.myName, move, seq });
   // 等确认超时：8s 内既无 move_ack 也无 move 广播，只去掉 pending 标记、
   // 不回滚（没有证据表明这步非法；服务端广播 / error 到达时再处理）。
   if (ackTimerId) clearTimeout(ackTimerId);
@@ -922,20 +958,18 @@ function proposeRematch() {
   if (session.mode !== 'online') return;
   // 对方已提议在等我：点“再来一局”就是同意（重进房间只看到横幅、没看到弹窗时也一样）。
   if (session.rematchProposal && session.rematchProposal.by !== session.myName) {
-    if (!session.ws || session.ws.readyState !== WebSocket.OPEN) {
+    if (!publishRoom({ t: 'rematch_accept', name: session.myName })) {
       toast('未连接到房间');
       return;
     }
-    session.ws.send(JSON.stringify({ t: 'rematch_accept' }));
     return;
   }
   if (!session.over && !isHost()) { toast('只有房主可以提议重开'); return; }
   if (session.rematchProposal) { toast('已有重开请求在等待对方确认'); return; }
-  if (!session.ws || session.ws.readyState !== WebSocket.OPEN) {
+  if (!publishRoom({ t: 'rematch_propose', name: session.myName })) {
     toast('未连接到房间');
     return;
   }
-  session.ws.send(JSON.stringify({ t: 'rematch_propose' }));
   session.rematchProposal = { by: session.myName, kind: session.over ? 'postgame' : 'midgame' };
   renderTurnBanner();
   toast('已发送重开请求，等对方确认');
@@ -953,15 +987,11 @@ function showRematchProposalModal(by, kind) {
     </div>`);
   modal.querySelector('#btn-rematch-accept').addEventListener('click', () => {
     closeModal();
-    if (session.ws && session.ws.readyState === WebSocket.OPEN) {
-      session.ws.send(JSON.stringify({ t: 'rematch_accept' }));
-    }
+    publishRoom({ t: 'rematch_accept', name: session.myName });
   });
   modal.querySelector('#btn-rematch-decline').addEventListener('click', () => {
     closeModal();
-    if (session.ws && session.ws.readyState === WebSocket.OPEN) {
-      session.ws.send(JSON.stringify({ t: 'rematch_decline' }));
-    }
+    publishRoom({ t: 'rematch_decline', name: session.myName });
     session.rematchProposal = null;
     renderTurnBanner();
   });
@@ -1021,80 +1051,176 @@ function setOnlineMode(game, size) {
   session.reconnectStartedAt = null;
   session.shouldReconnect = true;
   session.roomName = null;
+  // MQTT 房间状态复位（旧房间的频道/引擎/选举状态不得带进新房间）。
+  session.channel = null;
+  session.engine = null;
+  session.amRunner = false;
+  session.broker = null;
+  session.topic = null;
+  session.roomSecret = null;
+  session.joinSeats = [];
+  session.joinInfo = null;
+  session.runnerId = null;
+  session.runnerSince = 0;
+  session.helloAt = 0;
+  session.electionUntil = 0;
+  session.peerLastSeen = {};
+  session.peerClients = {};
+  session.lastStateSyncAt = 0;
+  if (presenceTimerId) { clearInterval(presenceTimerId); presenceTimerId = null; }
+  if (engineTickTimerId) { clearInterval(engineTickTimerId); engineTickTimerId = null; }
+  if (electionTimerId) { clearTimeout(electionTimerId); electionTimerId = null; }
   lastMove = null;
   myTurnNotified = false;
   loadShared(game).then((m) => { session.mod = m; }).catch(() => { session.mod = null; });
 }
 
-function connectRoom(roomId) {
+function connectRoom(joinInfo) {
   const name = getNickname() || randomName();
   session.myName = name; // 本标签页的身份：此后判“你”一律用它，不用 localStorage 的昵称
-  const url = `${wsBase()}/ws?room=${encodeURIComponent(roomId)}&name=${encodeURIComponent(name)}`;
+  session.joinInfo = joinInfo;
+  session.roomId = joinInfo.roomId;
+  session.broker = joinInfo.broker || MQTT_BROKER_CN;
+  session.topic = joinInfo.topic;
+  session.roomSecret = joinInfo.secret || null;
+  session.joinSeats = joinInfo.seats || [];
+  if (joinInfo.code) session.code = joinInfo.code;
+  if (joinInfo.name) session.roomName = joinInfo.name;
+  if (joinInfo.game) session.game = joinInfo.game;
+  if (joinInfo.size) session.size = joinInfo.size;
+  session.helloAt = Date.now();
+  session.peerLastSeen = {};
+  session.peerClients = {};
+  session.runnerId = null;
+  session.runnerSince = 0;
   setConn('connecting', '连接中…');
-  const ws = new WebSocket(url);
-  session.ws = ws;
-
-  ws.addEventListener('open', () => {
-    if (session.ws !== ws) return; // 旧连接（已离开又重连过）直接忽略
+  const channel = new RoomChannel({
+    broker: session.broker,
+    topic: session.topic,
+    onMessage: handleRoomMessage,
+    onConnect: onChannelConnect,
+    onDisconnect: onChannelDisconnect,
+  });
+  session.channel = channel;
+  channel.connect().then(() => {
+    // 连上即视为已连接（onChannelConnect 里发 hello、同步状态）。
     session.reconnectAttempts = 0;
     session.reconnectStartedAt = null;
     setConn('online', '已连接');
-    ws.send(JSON.stringify({ t: 'join', name }));
-  });
-
-  ws.addEventListener('message', (ev) => {
-    if (session.ws !== ws) return; // 旧房间的残留消息不得再处理
-    let msg;
-    try { msg = JSON.parse(ev.data); } catch (e) { return; }
-    // 心跳：服务端每 ~25 秒发 ping，必须立即回 pong，否则服务端 75 秒收不到任何消息
-    // 会判定失联主动断开（长考/观战不动时也会断，就是“断连频闪”的根因之一）。
-    if (msg.t === 'ping') { try { ws.send(JSON.stringify({ t: 'pong' })); } catch (e) {} return; }
-    if (msg.t === 'pong') return; // 服务端回 ping（客户端不主动发 ping，忽略即可）
-    handleServerMessage(msg);
-  });
-
-  ws.addEventListener('close', () => {
-    if (session.ws !== ws) return;
-    if (!session.shouldReconnect || session.mode !== 'online') {
-      setConn('offline', '未连接');
-      return;
-    }
-    setConn('reconnecting', '重连中…');
-    addChatMsg({ system: true, text: '连接断开，正在重连…（60 秒内重连可回到座位）' });
-    scheduleReconnect(roomId);
-  });
-
-  ws.addEventListener('error', () => {
-    if (session.ws !== ws) return;
+  }).catch((err) => {
+    if (session.channel !== channel || session.mode !== 'online') return;
     setConn('offline', '连接失败');
+    toast('实时节点连不上：' + (err && err.message ? err.message : '请检查网络后重试'));
+    showReconnectButton();
   });
+  // 房主选举窗口：2 秒内没收到别人的 state，自己当房主引擎。
+  session.electionUntil = Date.now() + 2000;
+  restartElectionTimer();
+  // 在房 presence（Worker 侧列表人数与过期清理用）与房主引擎定时检查。
+  void reportPresence('join');
+  startPresenceHeartbeat();
+  startEngineTick();
 }
 
-// 退避 1s、2s、5s、上限 15s；60 秒宽限内同名续座（服务端凭名字回座）。
-// 超过 60 秒仍未连上，停下来给一个手动“重新连接”按钮，不再无限重试。
-const RECONNECT_BACKOFF_MS = [1000, 2000, 5000, 15000];
+// ---------- MQTT 房间消息 ----------
+
+/** 房间频道是否可用（已连接，或本端就是房主引擎——本端请求可直接进本端引擎）。 */
+function publishRoomReady() {
+  return session.mode === 'online'
+    && (session.engine !== null || (session.channel && session.channel.isConnected()));
+}
+
+/**
+ * 发一条房间请求（move/chat/resign/rematch/leave）。
+ * 本端是房主时直接进本端引擎，生成的结果本地处理 + 广播；否则发到 MQTT 主题等房主处理。
+ * 返回是否发出（未连接时返回 false，调用方 toast 提示）。
+ */
+function publishRoom(msg) {
+  if (session.mode !== 'online') return false;
+  if (session.engine) {
+    const out = session.engine.handleRequest(msg.name || session.myName, msg);
+    for (const m of out) {
+      handleServerMessage(m);
+      publishBroadcast(m);
+    }
+    return true;
+  }
+  if (!session.channel || !session.channel.isConnected()) return false;
+  return session.channel.publish(msg);
+}
+
+/** 广播一条房主引擎生成的结果（本地已处理过，这里只发到主题；断线时静默丢弃，靠 30 秒 state 同步兜底）。 */
+function publishBroadcast(msg) {
+  if (!session.channel) return false;
+  try {
+    return session.channel.publish(msg);
+  } catch (e) {
+    return false;
+  }
+}
+
+/** 频道连上（首次 + 每次重连）：打招呼 + 同步状态。 */
+function onChannelConnect() {
+  if (session.mode !== 'online' || !session.channel) return;
+  session.reconnectAttempts = 0;
+  session.reconnectStartedAt = null;
+  setConn('online', '已连接');
+  // 每次连上都打招呼：房主据此分座 / 回全量 state（重连回座也靠它）。
+  session.channel.publish({ t: 'hello', name: session.myName, at: session.helloAt, clientId: session.channel.clientId });
+  if (session.engine) {
+    // 本端是房主：先问一句有没有更新的状态（断线期间对方可能接管并走了几步），
+    // 2 秒后没收到更新的状态再广播自己的 state，避免用旧棋盘盖掉对方的新棋。
+    session.channel.publish({ t: 'resync', name: session.myName });
+    if (reconnectTimerId) clearTimeout(reconnectTimerId);
+    reconnectTimerId = setTimeout(() => {
+      reconnectTimerId = null;
+      if (session.mode !== 'online' || !session.engine || !session.channel) return;
+      const m = session.engine.getStateMessage();
+      session.lastStateSyncAt = Date.now();
+      handleServerMessage(m);
+      publishBroadcast(m);
+    }, 2000);
+  }
+}
+
+/** 频道断开：mqtt.js 会自动重连（每 2 秒）；60 秒仍未连上则停下来给手动重连按钮。 */
+function onChannelDisconnect() {
+  if (session.mode !== 'online' || !session.channel) return;
+  if (!session.shouldReconnect) {
+    setConn('offline', '未连接');
+    return;
+  }
+  setConn('reconnecting', '重连中…');
+  addChatMsg({ system: true, text: '连接断开，正在重连…（60 秒内重连可回到座位）' });
+  scheduleReconnect();
+}
+
+// 60 秒宽限内同名续座（房主引擎凭名字回座）；超过 60 秒仍未连上，
+// 停掉自动重连，给一个手动“重新连接”按钮，不再无限重试。
 const RECONNECT_GRACE_MS = 60000;
-function scheduleReconnect(roomId) {
+function scheduleReconnect() {
   if (session.reconnectStartedAt == null) session.reconnectStartedAt = Date.now();
   const elapsed = Date.now() - session.reconnectStartedAt;
   if (elapsed >= RECONNECT_GRACE_MS) {
     session.reconnectStartedAt = null;
+    if (session.channel) {
+      try { session.channel.end(); } catch (e) { /* ignore */ }
+    }
     setConn('offline', '连接断开');
     toast('连接断开，请点击“重新连接”');
-    showReconnectButton(roomId);
+    showReconnectButton();
     return;
   }
-  const delay = RECONNECT_BACKOFF_MS[Math.min(session.reconnectAttempts, RECONNECT_BACKOFF_MS.length - 1)];
-  session.reconnectAttempts += 1;
   setConn('reconnecting', '重连中…');
+  // mqtt.js 自己每 2 秒重连，这里只设一个 60 秒的截止检查。
   if (reconnectTimerId) clearTimeout(reconnectTimerId);
   reconnectTimerId = setTimeout(() => {
     reconnectTimerId = null;
-    if (session.shouldReconnect && session.mode === 'online') connectRoom(roomId);
-  }, delay);
+    if (session.shouldReconnect && session.mode === 'online') scheduleReconnect();
+  }, Math.min(RECONNECT_GRACE_MS - elapsed, 5000));
 }
 
-function showReconnectButton(roomId) {
+function showReconnectButton() {
   const banner = $('#turn-banner');
   if (!banner) return;
   banner.hidden = false;
@@ -1102,8 +1228,258 @@ function showReconnectButton(roomId) {
   banner.querySelector('#btn-reconnect').addEventListener('click', () => {
     session.reconnectAttempts = 0;
     session.reconnectStartedAt = null;
-    connectRoom(roomId);
+    reconnectRoom();
   });
+}
+
+/** 手动重连：重建频道再连一次（房主引擎保留，断线期间对方可能已接管，重连后靠 state 同步对齐）。 */
+function reconnectRoom() {
+  if (!session.joinInfo) return;
+  if (session.channel) {
+    try { session.channel.end(); } catch (e) { /* ignore */ }
+    session.channel = null;
+  }
+  connectRoom(session.joinInfo);
+}
+
+/** 记一笔对端的在线时间（hello / presence 都算；15 秒无声判掉线）。 */
+function notePeer(clientId, name) {
+  const now = Date.now();
+  if (clientId) session.peerClients[clientId] = { name, lastSeen: now };
+  if (name) session.peerLastSeen[name] = now;
+}
+
+/** 房主选举窗口定时器：窗口到期还没收到别人的 state，自己当房主引擎。 */
+function restartElectionTimer() {
+  if (electionTimerId) clearTimeout(electionTimerId);
+  const wait = Math.max(0, session.electionUntil - Date.now());
+  electionTimerId = setTimeout(() => {
+    electionTimerId = null;
+    if (session.mode !== 'online' || session.amRunner) return;
+    if (session.state !== null) return; // 已收到别人的 state：对方是房主
+    becomeRunner();
+  }, wait);
+}
+
+/**
+ * 本端当房主引擎：用 join 预留座位（匹配）或当前 session（接管）建引擎，
+ * 给自己分座，结果本地处理 + 广播。
+ */
+function becomeRunner() {
+  if (session.mode !== 'online' || session.amRunner || !session.mod || !session.channel) return;
+  const hasState = session.state !== null;
+  const seats = hasState
+    ? (session.players || []).filter((p) => p.color !== null).map((p) => ({ name: p.name, color: p.color }))
+    : (session.joinSeats || []).map((s) => ({ name: s.name, color: s.color }));
+  const snap = hasState ? {
+    gameState: session.state,
+    history: session.history,
+    chat: session.chat,
+    status: session.status,
+    rematchProposal: session.rematchProposal,
+  } : {};
+  session.engine = createHostEngine({
+    game: session.game,
+    size: session.size,
+    mod: session.mod,
+    roomId: session.roomId,
+    code: session.code,
+    name: session.roomName,
+    seats,
+    ...snap,
+    runner: { id: session.channel.clientId, since: Date.now() },
+  });
+  session.amRunner = true;
+  session.runnerId = session.channel.clientId;
+  session.runnerSince = Date.now();
+  // 给自己分座（回座或占座）；对端若还在线（presence 新鲜）也顺手标在线。
+  const out = [];
+  out.push(...session.engine.seatPlayer(session.myName).outgoing);
+  for (const p of (session.players || [])) {
+    if (!p || p.name === session.myName || p.color === null) continue;
+    if ((Date.now() - (session.peerLastSeen[p.name] || 0)) <= 15000) {
+      out.push(...session.engine.seatPlayer(p.name).outgoing);
+    }
+  }
+  for (const m of out) {
+    handleServerMessage(m);
+    publishBroadcast(m);
+  }
+  session.lastStateSyncAt = Date.now();
+}
+
+/** 本端让出房主引擎（对方先跑）：销毁本端引擎，采用对方的 state；随后重新打招呼让对方给自己分座。 */
+function standDown() {
+  session.engine = null;
+  session.amRunner = false;
+  session.runnerId = null;
+  session.runnerSince = 0;
+  if (session.channel && session.channel.isConnected()) {
+    session.channel.publish({ t: 'hello', name: session.myName, at: session.helloAt, clientId: session.channel.clientId });
+  }
+}
+
+/** 收到对方的 hello：记在线时间；本端是房主则给对方分座；选举窗口内对方更早则延长窗口等它先跑。 */
+function onHello(msg) {
+  if (session.mode !== 'online') return;
+  notePeer(msg.clientId, msg.name);
+  if (!session.amRunner && session.state === null && msg.at < session.helloAt) {
+    session.electionUntil = Math.max(session.electionUntil, Date.now() + 2000);
+    restartElectionTimer();
+  }
+  if (session.engine) {
+    const { outgoing } = session.engine.seatPlayer(msg.name);
+    for (const m of outgoing) {
+      handleServerMessage(m);
+      publishBroadcast(m);
+    }
+    void reportPresence('heartbeat'); // 座位变化后立即同步一次登记项
+  }
+}
+
+/** 收到对方的 presence：只记在线时间（掉线判断与房主接管在 engineTick 里做）。 */
+function onPresence(msg) {
+  if (session.mode !== 'online') return;
+  notePeer(msg.clientId, msg.name);
+}
+
+/**
+ * 频道消息总入口（RoomChannel 的 onMessage，已过滤掉自己发的回显）。
+ * 请求类只有房主引擎处理；广播类走 handleServerMessage；state 带房主选举信息。
+ */
+function handleRoomMessage(msg) {
+  if (session.mode !== 'online') return;
+  const t = msg.t;
+  if (t === 'hello') { onHello(msg); return; }
+  if (t === 'presence') { onPresence(msg); return; }
+  // 请求类（房主引擎的输入）：move 请求没有 state/by，chat 请求没有 name/ts。
+  const isRequest = (t === 'move' && msg.state === undefined)
+    || (t === 'chat' && msg.ts === undefined)
+    || t === 'resign' || t === 'rematch_propose' || t === 'rematch_accept'
+    || t === 'rematch_decline' || t === 'leave' || t === 'resync';
+  if (isRequest) {
+    if (session.engine) {
+      const out = session.engine.handleRequest(msg.name || '', msg);
+      for (const m of out) {
+        handleServerMessage(m);
+        publishBroadcast(m);
+      }
+    }
+    return;
+  }
+  // 广播类：state 可能来自另一个同时跑起来的房主引擎，按“先跑的赢”让位；
+  // 对方的 state 若比本端新（history 更长），即使它后跑也采用（断线重连后同步用）。
+  if (t === 'state' && msg.room && msg.room.runner && session.amRunner && session.channel) {
+    const other = msg.room.runner;
+    const mine = { id: session.channel.clientId, since: session.runnerSince };
+    if (other.id !== mine.id) {
+      const otherEarlier = other.since < mine.since
+        || (other.since === mine.since && other.id < mine.id);
+      const otherNewer = (msg.room.history || []).length > session.history.length;
+      if (otherEarlier) {
+        standDown(); // 对方先跑：让位，采用对方的 state
+      } else if (otherNewer) {
+        // 对方后跑但棋局更新（本端断线期间它接管并走了棋）：用对方的 state 重建本端引擎。
+        const snap = session.state ? {
+          gameState: msg.room.state,
+          history: msg.room.history,
+          chat: msg.room.chat,
+          status: msg.room.status,
+          rematchProposal: msg.room.rematch || null,
+        } : null;
+        if (snap && session.mod) {
+          session.engine = createHostEngine({
+            game: session.game,
+            size: session.size,
+            mod: session.mod,
+            roomId: session.roomId,
+            code: session.code,
+            name: session.roomName,
+            seats: (msg.room.players || []).filter((p) => p.color !== null).map((p) => ({ name: p.name, color: p.color })),
+            ...snap,
+            runner: { id: session.channel.clientId, since: Date.now() },
+          });
+          session.runnerId = session.channel.clientId;
+          session.runnerSince = Date.now();
+        }
+      } else {
+        return; // 本端先跑且更新：忽略对方的 state（对方收到本端的 state 后会让位）
+      }
+    }
+  }
+  handleServerMessage(msg);
+}
+
+/** 在房 presence 上报（Worker 侧列表人数与过期清理用；失败不影响对局）。 */
+async function reportPresence(action) {
+  if (!session.roomId || !session.myName) return;
+  try {
+    await fetch(`/api/rooms/${encodeURIComponent(session.roomId)}/presence`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: session.myName,
+        action,
+        color: session.myColor,
+        broker: session.channel ? session.channel.connectedBroker : undefined,
+      }),
+    });
+  } catch (e) { /* ignore */ }
+}
+
+function startPresenceHeartbeat() {
+  if (presenceTimerId) clearInterval(presenceTimerId);
+  presenceTimerId = setInterval(() => {
+    if (session.mode === 'online') void reportPresence('heartbeat');
+  }, 15000);
+}
+
+/** 房主引擎定时检查（每 5 秒）：presence 广播、提议过期/掉线判负、对端掉线标记、30 秒 state 同步、房主接管。 */
+function startEngineTick() {
+  if (engineTickTimerId) clearInterval(engineTickTimerId);
+  engineTickTimerId = setInterval(() => {
+    if (session.mode !== 'online') return;
+    const now = Date.now();
+    // 1. 本端 presence（5 秒一次，对端据此判断本端还在线）。
+    if (session.channel && session.channel.isConnected()) {
+      session.channel.publish({ t: 'presence', name: session.myName, clientId: session.channel.clientId });
+    }
+    if (session.engine) {
+      // 2. 提议过期、掉线判负。
+      const out = session.engine.tick(now);
+      for (const m of out) {
+        handleServerMessage(m);
+        publishBroadcast(m);
+      }
+      // 3. 对端掉线（15 秒无 presence）：标记掉线座位（60 秒宽限由引擎的 tick 判负）。
+      for (const p of (session.players || [])) {
+        if (!p || p.name === session.myName || p.color === null) continue;
+        if (p.connected === false) continue;
+        const last = session.peerLastSeen[p.name] || 0;
+        if (now - last > 15000) {
+          const out2 = session.engine.markDisconnected(p.name, last || now);
+          for (const m of out2) {
+            handleServerMessage(m);
+            publishBroadcast(m);
+          }
+        }
+      }
+      // 4. 每 30 秒广播一次全量 state（兜底 QoS 0 丢消息）。
+      if (now - session.lastStateSyncAt > 30000) {
+        session.lastStateSyncAt = now;
+        const m = session.engine.getStateMessage();
+        handleServerMessage(m);
+        publishBroadcast(m);
+      }
+    } else if (session.runnerId) {
+      // 非房主：房主引擎运行者 15 秒无声 -> 接管（本端必须是入座玩家且已有棋局）。
+      const runnerSeen = session.peerClients[session.runnerId];
+      const last = runnerSeen ? runnerSeen.lastSeen : 0;
+      if (now - last > 15000 && session.myColor !== null && session.state !== null) {
+        becomeRunner();
+      }
+    }
+  }, 5000);
 }
 
 function showOpponentLeftModal(name) {
@@ -1136,6 +1512,19 @@ function handleServerMessage(msg) {
       session.size = room.size || session.size;
       session.players = room.players || [];
       session.host = room.host || null; // 房主：第一个入座者，离开后另一人接任
+      // MQTT 下没有 joined 消息：从 players 里认自己的颜色/观战身份（按本标签页入房名）。
+      const mySeat = (room.players || []).find((p) => p.name === session.myName);
+      if (mySeat) {
+        const wasSpectating = session.spectating;
+        session.myColor = mySeat.color;
+        session.spectating = mySeat.color === null;
+        if (session.spectating && !wasSpectating) toast('房间已满，你以观战身份加入');
+      }
+      // 房主引擎运行者（接管判断用；本端是房主时就是自己）。
+      if (room.runner) {
+        session.runnerId = room.runner.id || null;
+        session.runnerSince = room.runner.since || 0;
+      }
       session.state = room.state;
       session.history = room.history || [];
       session.status = room.status;
@@ -1322,6 +1711,9 @@ function handleServerMessage(msg) {
       break;
     }
     case 'error': {
+      // MQTT 是广播：房主引擎的拒绝带 for（只针对发错的那一方），
+      // 不是给本端的直接忽略，否则对方一次非法着法会把本端的 pending 落子也回滚掉。
+      if (msg.for && msg.for !== session.myName) break;
       sound.play('error');
       // 落子被拒也可能以 error 形式回来：有 pending 就回滚。
       if (session.pendingMove) rollbackPendingMove(msg.msg || '操作失败');
@@ -1439,7 +1831,8 @@ async function createRoom(game, size, opts = {}) {
     session.code = res.code;
     session.roomName = res.name || opts.name || null;
     enterRoomView();
-    connectRoom(res.roomId);
+    // 建房响应已带 MQTT 接入信息（broker/topic/secret），直接连房间主题。
+    connectRoom(res);
   } catch (e) {
     session.mode = null;
     if (e.status === 400 && e.body && e.body.error === 'code_taken') {
@@ -1481,7 +1874,8 @@ async function joinRoomById(room, password) {
     session.roomId = res.roomId;
     session.roomName = room.name || null;
     enterRoomView();
-    connectRoom(res.roomId);
+    // join 响应带 MQTT 接入信息（broker/topic/secret/seats/host），凭此连房间主题。
+    connectRoom(res);
     return true;
   } catch (e) {
     session.mode = null;
@@ -1508,7 +1902,8 @@ async function joinRoomByCode(game, code, password) {
     const res = await apiPost('/api/rooms/join', { code, ...(password ? { password } : {}) });
     session.roomId = res.roomId;
     enterRoomView();
-    connectRoom(res.roomId);
+    // join 响应带 MQTT 接入信息（broker/topic/secret/seats/host），凭此连房间主题。
+    connectRoom(res);
   } catch (e) {
     session.mode = null;
     if (e.status === 403 && !password) {
@@ -1611,6 +2006,20 @@ function startLobbyRefresh() {
   lobbyTimerId = setInterval(tick, 15000);
 }
 
+/** 匹配成功后：调 join 拿 MQTT 接入信息（broker/topic/secret/预留座位），再连房间主题。 */
+async function joinMatchedRoom(roomId) {
+  try {
+    const res = await apiPost('/api/rooms/join', { roomId });
+    session.roomId = res.roomId;
+    connectRoom(res);
+  } catch (e) {
+    session.mode = null;
+    toast('匹配成功但加入房间失败，请重试');
+    setConn('offline', '未连接');
+    showView('home');
+  }
+}
+
 function startMatch(game, size) {
   setOnlineMode(game, size);
   const name = getNickname() || randomName();
@@ -1651,7 +2060,8 @@ function startMatch(game, size) {
       session.code = msg.code;
       closeModal();
       enterRoomView();
-      connectRoom(msg.roomId);
+      // 匹配成功后先调 join 拿 MQTT 接入信息（broker/topic/secret/预留座位），再连房间主题。
+      void joinMatchedRoom(msg.roomId);
     } else if (msg.t === 'error') {
       toast(msg.msg || '匹配失败');
       closeModal();
@@ -1690,21 +2100,41 @@ function askLeaveConfirm() {
 function leaveRoom() {
   session.shouldReconnect = false;
   // 清掉所有残留定时器：AI 思考定时器（否则离开后 AI 还会落子、终局还会在首页弹结算框）、
-  // 重连定时器（否则离开后还可能自动重连回房间）。
+  // 重连定时器（否则离开后还可能自动重连回房间）、presence 与房主引擎定时器。
   if (aiTimerId) { clearTimeout(aiTimerId); aiTimerId = null; }
   if (reconnectTimerId) { clearTimeout(reconnectTimerId); reconnectTimerId = null; }
   if (ackTimerId) { clearTimeout(ackTimerId); ackTimerId = null; }
+  if (presenceTimerId) { clearInterval(presenceTimerId); presenceTimerId = null; }
+  if (engineTickTimerId) { clearInterval(engineTickTimerId); engineTickTimerId = null; }
+  if (electionTimerId) { clearTimeout(electionTimerId); electionTimerId = null; }
+  // 先给对端发主动离开消息（对方会收到 player_left 提示），再断开频道；
+  // 房主引擎在本端时，leave 请求先进本端引擎（生成 player_left/gameover），再广播。
   try {
-    if (session.ws && session.ws.readyState === WebSocket.OPEN) {
-      // 先给对端发主动离开消息（对方会收到 player_left 提示），再关连接
-      session.ws.send(JSON.stringify({ t: 'leave' }));
-      session.ws.close();
+    if (session.channel) {
+      publishRoom({ t: 'leave', name: session.myName });
+      session.channel.end();
     }
   } catch (e) {}
+  // 向 Worker 报离开（列表人数立即更新；失败也无妨，60 秒后 presence 过期一样清掉）。
+  if (session.roomId && session.myName) void reportPresence('leave');
   try {
     if (session.matchWs) session.matchWs.close();
   } catch (e) {}
-  session.ws = null;
+  session.channel = null;
+  session.engine = null;
+  session.amRunner = false;
+  session.broker = null;
+  session.topic = null;
+  session.roomSecret = null;
+  session.joinSeats = [];
+  session.joinInfo = null;
+  session.runnerId = null;
+  session.runnerSince = 0;
+  session.helloAt = 0;
+  session.electionUntil = 0;
+  session.peerLastSeen = {};
+  session.peerClients = {};
+  session.lastStateSyncAt = 0;
   session.matchWs = null;
   session.mode = null;
   session.over = false;
@@ -1759,8 +2189,8 @@ function resign() {
     if (session.mode === 'ai') {
       session.over = true;
       showGameOver(session.ai.aiColor, '你认输了');
-    } else if (session.ws && session.ws.readyState === WebSocket.OPEN) {
-      session.ws.send(JSON.stringify({ t: 'resign' }));
+    } else if (session.mode === 'online') {
+      publishRoom({ t: 'resign', name: session.myName });
     }
   });
 }
@@ -1992,8 +2422,10 @@ function init() {
   startLobbyRefresh();
   window.addEventListener('beforeunload', () => {
     try {
-      if (session.ws && session.ws.readyState === WebSocket.OPEN) {
-        session.ws.send(JSON.stringify({ t: 'leave' }));
+      // 关页面也算主动离开：给对端发 leave（对方收到 player_left，本局作废），
+      // 再向 Worker 报离开。MQTT 发布是尽力而为，发不出去时对端靠 15 秒 presence 超时发现。
+      if (session.channel) {
+        publishRoom({ t: 'leave', name: session.myName });
       }
     } catch (e) {}
   });
