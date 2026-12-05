@@ -1,26 +1,28 @@
-// sound.js —— WebAudio 合成音效 + 三组实录音频片段（开局 / 胜利 / 失败，
+// sound.js —— WebAudio 合成音效 + 四组实录音频片段（开局 / 胜利 / 失败 / 象棋将军，
 // 每组每次随机挑一个；音频加载失败时回退到 WebAudio 合成版）
 // 首次用户交互后才创建 AudioContext（浏览器自动播放策略要求）。
 //
 // 实录片段以内嵌 data URI 随站发布（public/sounds/clips-pk.js、clips-win.js、
-// clips-lose.js，base64 内嵌，因为 GitHub 推送通道只支持 UTF-8 文本、mp3 二进制
-// 推不上去）；sound.js 按需动态 import 对应分组，首次交互时后台预热。
+// clips-lose.js、clips-check.js，base64 内嵌，因为 GitHub 推送通道只支持 UTF-8 文本、
+// mp3 二进制推不上去）；sound.js 按需动态 import 对应分组，首次交互时后台预热。
 // data URI 失败时再试 ./sounds/<key>.mp3 文件，最后回退合成音。
+// 音源：仓库根目录四个文件夹由用户提供（commit music）——
+//   开局音乐 → pk；成功音效随机播放 → win；失败音效随机播放 → lose；象棋将军时音效 → check。
 
 const MUTE_KEY = 'obg_muted';
 
-// 三组随机音效：开局 3 选 1、胜利 4 选 1、失败 6 选 1。
-// 音源为 myinstants 同款（soundinstants 直链取不到：其音频文件名带每文件不同
-// 的哈希、无法从 slug 猜出，且本站点拒绝非浏览器请求、两边浏览器都读不到源码）。
+// 四组随机音效：开局 3 选 1、胜利 5 选 1、失败 8 选 1、将军仅 1 个。
 const CLIP_CATEGORIES = {
-  pk: ['among-us-role-reveal', 'spiderman-meme-song', 'bing-bing-bing'],
-  win: ['yaaay', 'anime-wow', 'elevator-music', 'ohhhhhhh'],
-  lose: ['faaah', 'spongebob-fail', 'baby-laughing', 'vine-boom', 'galaxy-meme', 'bruh'],
+  pk: ['among-us-role-reveal', 'capcut-explosion', 'vv-bingbingbing'],
+  win: ['wtf', 'garfield-laugh', 'anime-wow', 'ohhhhhhh', 'yaaaaaaaay'],
+  lose: ['gaia-aiya', 'auuuughhh-snore', 'baby-laughing', 'bruh', 'faaah', 'metal-pipe-clang', 'spongebob-fail', 'vine-boom'],
+  check: ['vv-bingbingbing'],
 };
 const CLIP_MODULES = {
   pk: './sounds/clips-pk.js',
   win: './sounds/clips-win.js',
   lose: './sounds/clips-lose.js',
+  check: './sounds/clips-check.js',
 };
 const CLIP_FILES = {}; // key -> './sounds/<key>.mp3'（本地留存文件，未进仓库，仅作回退）
 for (const keys of Object.values(CLIP_CATEGORIES)) {
@@ -79,7 +81,7 @@ class SoundManager {
 
   isMuted() { return this.muted; }
 
-  /** 后台预热三组实录片段（只下载内嵌模块文本，不解码音频）。 */
+  /** 后台预热四组实录片段（只下载内嵌模块文本，不解码音频）。 */
   preloadClips() {
     for (const kind of Object.keys(CLIP_CATEGORIES)) {
       void this._loadCategory(kind);
@@ -99,7 +101,7 @@ class SoundManager {
   }
 
   /**
-   * 播一组实录片段（kind: 'pk' | 'win' | 'lose'），每次随机挑一个。
+   * 播一组实录片段（kind: 'pk' | 'win' | 'lose' | 'check'），每次随机挑一个。
    * 遵守静音开关；内嵌 data URI / mp3 文件都失败时回退到 WebAudio 合成版。
    */
   playClip(kind) {
@@ -163,6 +165,7 @@ class SoundManager {
     if (kind === 'win') this.play('fanfare');
     else if (kind === 'lose') this.play('lose');
     else if (kind === 'pk') this.play('pk');
+    else if (kind === 'check') this.play('check');
   }
 
   /** 小号感音色：锯齿波 + 轻微颤音 + 快速起音、缓慢衰减。 */

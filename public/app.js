@@ -866,7 +866,7 @@ function maybeAiMove() {
 
 function playMoveSound(events) {
   if (events && Array.isArray(events.captured) && events.captured.length > 0) sound.play('capture');
-  else if (events && events.check) sound.play('check');
+  else if (events && events.check) sound.playClip('check'); // 象棋将军：播用户提供的将军音（失败回退合成提示音）
   else sound.play('place');
 }
 
