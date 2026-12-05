@@ -19,16 +19,19 @@ const CLIP_CATEGORIES = {
   check: ['vv-bingbingbing'],
 };
 const CLIP_MODULES = {
-  pk: './sounds/clips-pk.js',
-  win: './sounds/clips-win.js',
-  lose: './sounds/clips-lose.js',
-  check: './sounds/clips-check.js',
+  // ?v=2 缓存破坏：换过音效后旧版浏览器/边缘缓存仍会返回旧模块，加版本号强制取新文件。
+  pk: './sounds/clips-pk.js?v=2',
+  win: './sounds/clips-win.js?v=2',
+  lose: './sounds/clips-lose.js?v=2',
+  check: './sounds/clips-check.js?v=2',
 };
 const CLIP_FILES = {}; // key -> './sounds/<key>.mp3'（本地留存文件，未进仓库，仅作回退）
 for (const keys of Object.values(CLIP_CATEGORIES)) {
   for (const k of keys) CLIP_FILES[k] = './sounds/' + k + '.mp3';
 }
-const CLIP_LOAD_TIMEOUT_MS = 3000;
+// 内地访问 Cloudflare 无国内节点，600KB 左右的模块 3 秒常下不完；放宽到 10 秒，
+// 且超时只影响当次调用——底层 import 继续跑，下次调用能拿到已下好的模块。
+const CLIP_LOAD_TIMEOUT_MS = 10000;
 
 class SoundManager {
   constructor() {
@@ -88,16 +91,20 @@ class SoundManager {
     }
   }
 
-  /** 动态加载一组内嵌片段，带 3s 超时；失败返回 null（调用方走文件/合成回退）。 */
+  /**
+   * 动态加载一组内嵌片段。缓存的是底层 import 那个 Promise（不是 race 结果）：
+   * 若当次调用 10 秒没下完，只当次返回 null 走回退，import 继续在后台跑，
+   * 下次调用时 _clipModules[kind] 已是 resolve 好的模块，不再重新下载。
+   * 旧写法把 race 结果（超时即 null）缓存下来，慢网下一局开始整组音效永久失效。
+   */
   _loadCategory(kind) {
     if (!this._clipModules[kind]) {
-      const p = import(CLIP_MODULES[kind])
+      this._clipModules[kind] = import(CLIP_MODULES[kind])
         .then((m) => (m && m.CLIP_DATA_URIS) || null)
         .catch(() => null);
-      const timeout = new Promise((resolve) => setTimeout(() => resolve(null), CLIP_LOAD_TIMEOUT_MS));
-      this._clipModules[kind] = Promise.race([p, timeout]);
     }
-    return this._clipModules[kind];
+    const timeout = new Promise((resolve) => setTimeout(() => resolve(null), CLIP_LOAD_TIMEOUT_MS));
+    return Promise.race([this._clipModules[kind], timeout]);
   }
 
   /**
