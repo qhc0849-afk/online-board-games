@@ -1,21 +1,32 @@
-// sound.js —— WebAudio 合成音效 + 两个实录音频片段（PK 揭晓 / 终局小号，
-// 音频加载失败时回退到 WebAudio 合成版）
+// sound.js —— WebAudio 合成音效 + 三组实录音频片段（开局 / 胜利 / 失败，
+// 每组每次随机挑一个；音频加载失败时回退到 WebAudio 合成版）
 // 首次用户交互后才创建 AudioContext（浏览器自动播放策略要求）。
 //
-// 实录片段优先用内嵌 data URI（public/sounds/clips-data.js，base64 内嵌，
-// 因为 GitHub 推送通道只支持 UTF-8 文本、mp3 二进制推不上去）；
-// data URI 失败时再试 ./sounds/*.mp3 文件，最后回退合成音。
-import { CLIP_DATA_URIS } from './sounds/clips-data.js';
+// 实录片段以内嵌 data URI 随站发布（public/sounds/clips-pk.js、clips-win.js、
+// clips-lose.js，base64 内嵌，因为 GitHub 推送通道只支持 UTF-8 文本、mp3 二进制
+// 推不上去）；sound.js 按需动态 import 对应分组，首次交互时后台预热。
+// data URI 失败时再试 ./sounds/<key>.mp3 文件，最后回退合成音。
 
 const MUTE_KEY = 'obg_muted';
 
-// 实录音频（总协调人已下载验证，直接用）：
-//   pk-reveal.mp3 —— Among Us 角色揭晓音，4.57s
-//   game-end-fanfare.mp3 —— 胜利铜管小号，4.5s 带淡出
-const CLIP_URLS = {
-  pk: './sounds/pk-reveal.mp3',
-  fanfare: './sounds/game-end-fanfare.mp3',
+// 三组随机音效：开局 3 选 1、胜利 4 选 1、失败 6 选 1。
+// 音源为 myinstants 同款（soundinstants 直链取不到：其音频文件名带每文件不同
+// 的哈希、无法从 slug 猜出，且本站点拒绝非浏览器请求、两边浏览器都读不到源码）。
+const CLIP_CATEGORIES = {
+  pk: ['among-us-role-reveal', 'spiderman-meme-song', 'bing-bing-bing'],
+  win: ['yaaay', 'anime-wow', 'elevator-music', 'ohhhhhhh'],
+  lose: ['faaah', 'spongebob-fail', 'baby-laughing', 'vine-boom', 'galaxy-meme', 'bruh'],
 };
+const CLIP_MODULES = {
+  pk: './sounds/clips-pk.js',
+  win: './sounds/clips-win.js',
+  lose: './sounds/clips-lose.js',
+};
+const CLIP_FILES = {}; // key -> './sounds/<key>.mp3'（本地留存文件，未进仓库，仅作回退）
+for (const keys of Object.values(CLIP_CATEGORIES)) {
+  for (const k of keys) CLIP_FILES[k] = './sounds/' + k + '.mp3';
+}
+const CLIP_LOAD_TIMEOUT_MS = 3000;
 
 class SoundManager {
   constructor() {
@@ -26,11 +37,12 @@ class SoundManager {
       this.muted = localStorage.getItem(MUTE_KEY) === '1';
     } catch (e) { /* 忽略存储异常 */ }
     this._unlocked = false;
-    this._clips = {}; // kind -> HTMLAudioElement（预加载后复用）
-    this._clipsReady = {}; // kind -> true（canplaythrough）| false（加载失败，走合成回退）
+    this._clipModules = {}; // kind -> Promise<map | null>（动态 import 结果缓存）
+    this._clipAudios = {}; // 'kind:key' -> HTMLAudioElement（按需创建后复用）
+    this._clipFailed = new Set(); // 'kind:key'（data URI 与文件都失败过，直接走合成回退）
   }
 
-  /** 在首次指针/键盘交互时调用一次，解锁音频，并预加载两个实录片段。 */
+  /** 在首次指针/键盘交互时调用一次，解锁音频，并后台预热三组实录片段。 */
   bindFirstGesture() {
     if (this._unlocked) return;
     this._unlocked = true;
@@ -67,56 +79,89 @@ class SoundManager {
 
   isMuted() { return this.muted; }
 
-  /** 预加载两个实录音频片段（preload=auto，播放时立即响应）。
-   * 优先内嵌 data URI，失败则试同目录 mp3 文件，再失败走合成回退。 */
+  /** 后台预热三组实录片段（只下载内嵌模块文本，不解码音频）。 */
   preloadClips() {
-    for (const [kind, url] of Object.entries(CLIP_URLS)) {
-      if (this._clips[kind]) continue;
-      try {
-        const audio = new Audio();
-        audio.preload = 'auto';
-        audio.addEventListener('canplaythrough', () => { this._clipsReady[kind] = true; });
-        audio.addEventListener('error', () => {
-          if (!audio.dataset.triedFile && url) {
-            audio.dataset.triedFile = '1';
-            audio.src = url; // 内嵌 data URI 不行，试 mp3 文件
-            audio.load();
-          } else {
-            this._clipsReady[kind] = false;
-          }
-        });
-        audio.src = (CLIP_DATA_URIS && CLIP_DATA_URIS[kind]) || url;
-        audio.load();
-        this._clips[kind] = audio;
-      } catch (e) {
-        this._clipsReady[kind] = false;
-      }
+    for (const kind of Object.keys(CLIP_CATEGORIES)) {
+      void this._loadCategory(kind);
     }
+  }
+
+  /** 动态加载一组内嵌片段，带 3s 超时；失败返回 null（调用方走文件/合成回退）。 */
+  _loadCategory(kind) {
+    if (!this._clipModules[kind]) {
+      const p = import(CLIP_MODULES[kind])
+        .then((m) => (m && m.CLIP_DATA_URIS) || null)
+        .catch(() => null);
+      const timeout = new Promise((resolve) => setTimeout(() => resolve(null), CLIP_LOAD_TIMEOUT_MS));
+      this._clipModules[kind] = Promise.race([p, timeout]);
+    }
+    return this._clipModules[kind];
   }
 
   /**
-   * 播一个实录片段（kind: 'pk' | 'fanfare），遵守静音开关。
-   * 音频未加载好 / 播放被拒 / 加载失败时，回退到 WebAudio 合成版。
+   * 播一组实录片段（kind: 'pk' | 'win' | 'lose'），每次随机挑一个。
+   * 遵守静音开关；内嵌 data URI / mp3 文件都失败时回退到 WebAudio 合成版。
    */
   playClip(kind) {
+    void this._playClip(kind);
+  }
+
+  async _playClip(kind) {
     if (this.muted) return;
-    this.preloadClips();
-    const audio = this._clips[kind];
-    if (audio && this._clipsReady[kind] !== false) {
-      try {
-        audio.currentTime = 0;
-        const p = audio.play();
-        if (p && typeof p.catch === 'function') {
-          p.catch(() => this._playClipFallback(kind));
-        }
-        return;
-      } catch (e) { /* fall through 到合成回退 */ }
+    const keys = CLIP_CATEGORIES[kind];
+    if (!keys || keys.length === 0) return;
+    const key = keys[Math.floor(Math.random() * keys.length)];
+    const id = kind + ':' + key;
+    if (this._clipFailed.has(id)) {
+      this._playClipFallback(kind);
+      return;
     }
-    this._playClipFallback(kind);
+    const map = await this._loadCategory(kind);
+    const dataUri = map ? map[key] : null;
+    const audio = this._getClipAudio(kind, key);
+    const fileUrl = CLIP_FILES[key];
+    const onError = () => {
+      if (audio.src !== fileUrl && audio.dataset.triedFile !== '1') {
+        audio.dataset.triedFile = '1';
+        audio.src = fileUrl; // 内嵌 data URI 不行，试 mp3 文件
+        audio.load();
+      } else {
+        this._clipFailed.add(id);
+        this._playClipFallback(kind);
+      }
+    };
+    if (!audio.dataset.errorWired) {
+      audio.dataset.errorWired = '1';
+      audio.addEventListener('error', onError);
+    }
+    audio.preload = 'auto';
+    if (dataUri) {
+      audio.dataset.triedFile = '';
+      audio.src = dataUri;
+    } else {
+      audio.dataset.triedFile = '1';
+      audio.src = fileUrl;
+    }
+    try {
+      audio.currentTime = 0;
+      const p = audio.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => this._playClipFallback(kind));
+      }
+    } catch (e) {
+      this._playClipFallback(kind);
+    }
+  }
+
+  _getClipAudio(kind, key) {
+    const id = kind + ':' + key;
+    if (!this._clipAudios[id]) this._clipAudios[id] = new Audio();
+    return this._clipAudios[id];
   }
 
   _playClipFallback(kind) {
-    if (kind === 'fanfare') this.play('fanfare');
+    if (kind === 'win') this.play('fanfare');
+    else if (kind === 'lose') this.play('lose');
     else if (kind === 'pk') this.play('pk');
   }
 
@@ -141,7 +186,7 @@ class SoundManager {
     filter.Q.value = 0.8;
     g.gain.setValueAtTime(0.0001, t0);
     g.gain.exponentialRampToValueAtTime(vol, t0 + 0.03);
-    g.gain.setValueAtTime(vol, t0 + Math.max(0.05, dur - 0.12));
+    g.gain.setValueAtTime(vol, Math.max(0.05, dur - 0.12) + t0);
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
     osc.connect(filter).connect(g).connect(this.master);
     osc.start(t0);

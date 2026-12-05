@@ -879,8 +879,8 @@ function showGameOver(winner, reason) {
   let title = '对局结束';
   if (abandoned) title = '对局作废';
   else if (winner === 'draw') title = '和棋！';
-  else if (winner && me && winner === me) { title = '你赢了！'; sound.playClip('fanfare'); }
-  else if (winner) { title = '你输了'; sound.playClip('fanfare'); }
+  else if (winner && me && winner === me) { title = '你赢了！'; sound.playClip('win'); }
+  else if (winner) { title = '你输了'; sound.playClip('lose'); }
   // 赛后评价（纯前端按本方结果算）：赢了“算你牛逼！”，输了“菜就多练”，和棋“平分秋色，再接再厉”。
   // 观战者（me 为空）不显示评价。
   let evalLine = '';

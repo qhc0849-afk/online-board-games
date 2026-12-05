@@ -8,6 +8,8 @@ const MAX_CONTEXT_MESSAGES = 12; // 最近 6 轮（user+assistant 成对）
 const FIRST_RESPONSE_TIP_MS = 19000; // 后端首响可能约 19s：到点仍无响应要给等待提示
 const TIMEOUT_MS = 90000; // 90s 无响应算超时
 const NOT_CONFIGURED_TEXT = 'AI 聊天尚未配置，请联系站长在 Cloudflare 后台添加密钥后使用';
+const HISTORY_KEY = 'obg_ai_chat_history_v1'; // 对话记录存在本地浏览器（localStorage）
+const MAX_SAVED_MESSAGES = 100; // 本地最多保留 100 条
 
 let initialized = false;
 let history = []; // [{ role: 'user' | 'assistant', content }]
@@ -38,6 +40,10 @@ function buildDom() {
 
   const head = el('div', 'ai-panel-head');
   head.appendChild(el('span', 'ai-panel-title', '♞ “棋”天大圣'));
+  const clearBtn = el('button', 'btn small ghost ai-clear', '清空记录');
+  clearBtn.type = 'button';
+  clearBtn.title = '清除本地保存的对话记录';
+  head.appendChild(clearBtn);
   const collapseBtn = el('button', 'btn small ghost ai-collapse', '收起');
   collapseBtn.type = 'button';
   head.appendChild(collapseBtn);
@@ -66,7 +72,31 @@ function buildDom() {
 
   document.body.appendChild(fab);
   document.body.appendChild(panel);
-  return { fab, panel, log, status, input, sendBtn, collapseBtn };
+  return { fab, panel, log, status, input, sendBtn, collapseBtn, clearBtn };
+}
+
+function loadHistory() {
+  try {
+    const raw = localStorage.getItem(HISTORY_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return [];
+    return arr.filter((m) => m && (m.role === 'user' || m.role === 'assistant')
+      && typeof m.content === 'string' && m.content.length > 0);
+  } catch (e) { return []; }
+}
+
+function saveHistory() {
+  try {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(history.slice(-MAX_SAVED_MESSAGES)));
+  } catch (e) { /* 存储满或被禁时静默跳过，不影响聊天 */ }
+}
+
+function clearHistory() {
+  history = [];
+  try { localStorage.removeItem(HISTORY_KEY); } catch (e) { /* 忽略 */ }
+  els.log.innerHTML = '';
+  addMsg('assistant', '俺是“棋”天大圣，象棋围棋五子棋都懂，问招、复盘、讲棋理都行。');
 }
 
 function addMsg(role, text) {
@@ -102,6 +132,7 @@ async function sendMessage() {
   els.input.value = '';
   history.push({ role: 'user', content: text });
   addMsg('user', text);
+  saveHistory();
 
   setThinking(true);
   setStatus('思考中…');
@@ -152,6 +183,7 @@ async function sendMessage() {
     }
     history.push({ role: 'assistant', content: String(reply) });
     addMsg('assistant', String(reply));
+    saveHistory();
   } catch (e) {
     if (e && e.name === 'AbortError') {
       addMsg('assistant', '等待超时（超过 90s 未响应），请稍后再试。');
@@ -176,10 +208,16 @@ export function initAiChat() {
   els = buildDom();
   els.fab.addEventListener('click', () => togglePanel());
   els.collapseBtn.addEventListener('click', () => togglePanel(false));
+  els.clearBtn.addEventListener('click', () => { clearHistory(); });
   els.sendBtn.addEventListener('click', () => { void sendMessage(); });
   els.input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') void sendMessage();
   });
-  // 首次打开时打个招呼（不发请求、不占上下文）
-  addMsg('assistant', '俺是“棋”天大圣，象棋围棋五子棋都懂，问招、复盘、讲棋理都行。');
+  // 恢复本地保存的对话记录；没有记录时才打招呼（招呼语本身不存）
+  history = loadHistory();
+  if (history.length > 0) {
+    for (const m of history) addMsg(m.role, m.content);
+  } else {
+    addMsg('assistant', '俺是“棋”天大圣，象棋围棋五子棋都懂，问招、复盘、讲棋理都行。');
+  }
 }
