@@ -18,6 +18,13 @@ class_name = "Lobby"
 type = "durable-object"
 storage = "sqlite"
 
+# Room 已随 MQTT 迁移删除。Cloudflare 要求用 deleted 墓碑退役其命名空间，
+# 否则部署在“Durable Object exports reconciliation”报错 orphaned_provisioned_namespace
+#（2026-12-05 构建失败即因此）。墓碑保留在此，命名空间已退役后也无害。
+[exports.Room]
+type = "durable-object"
+state = "deleted"
+
 # 静态资源：public/ 直接托管（无前端构建），SPA 单页回退
 [assets]
 directory = "./public"
