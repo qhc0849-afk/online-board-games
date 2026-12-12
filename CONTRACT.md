@@ -190,6 +190,7 @@ parseMove(str) -> Move | null
 ## AI 聊天代理（2026-12-05，`src/ai-proxy.ts`，前端只调自家接口）
 - 入口：`POST /api/ai/chat`，请求体 `{ messages: [{ role: 'user'|'assistant', content }] }`，返回 `{ reply }`。只留最后 30 条、每条截断 4000 字符；非法体 400；非 POST 405。
 - 上游：OpenAI 兼容接口，模型固定 `deepseek/deepseek-chat-v3`，`temperature 0.9`、`max_tokens 800`，服务端注入 system prompt（“棋”天大圣：风趣幽默的棋坛老友，精通象棋/围棋/五子棋，中文，回答简短生动，不胡编规则，不确定的直说不确定）。上游超时 60 秒；上游非 200 / 网络错 / 超时 / 空回复 → 502 `{ error: 'ai_upstream_error' }`。
+- **模式（2026-12-12）**：请求体可带 `mode`：`chat`（默认，聊天人设，temp 0.9 / max_tokens 800）、`analyze`（终局复盘人设：90 字内一段话、点名关键手、末尾一句建议，temp 0.7 / 240）、`guide`（人机指点人设：只输出 JSON `{"move":"着法","reason":"30字内理由"}`，temp 0.3 / 180）。未知 mode 按 chat 处理。测试：`test/ai-proxy.test.js`（mock 上游，7 例）。`AI_API_KEY` Secret 用户已于 2026-12-12 前加好，线上 `/api/ai/chat` 实测返回真实回复（约 2.2 秒），不要再让用户加。
 - **安全红线**：API key 与上游地址只从 Worker 环境变量读（`AI_API_KEY`、`AI_ENDPOINT`），绝不写进文件、仓库、记忆或日志；`ai-proxy.ts` 里不写死任何真实接口地址做 fallback。缺 env → 503 `{ error: 'ai_not_configured' }`，前端据此显示友好的“未配置”提示。
 - **用户需在 Cloudflare Dashboard 做的事**（部署后 AI 聊天才能用）：Workers & Pages → online-board-games → Settings → Variables and Secrets：① 新建 **Secret** 名 `AI_API_KEY`，值粘贴用户手里的 key（必须是 Secret 类型，不要建成普通变量）；② 新建**变量**名 `AI_ENDPOINT`，值 `https://silent-butterfly-6c33.qhc-4a5.workers.dev/`（末尾斜杠可有可无，代码会去掉再拼 `/v1/chat/completions`；不要填完整路径）。保存后对新请求即生效；若仍报未配置，重新部署一次。
 - 已验证（2026-12-05）：总协调人用 curl 临时验证上游一次（key 只在命令里，用完即弃，不落盘）——HTTP 200，OpenAI 兼容 JSON，首响约 19.4 秒（冷启动）；代理本体用本地 mock 上游验证通过（正常 200 / 缺 env 503 / 非法体 400 / GET 405 / 上游 500 → 502 / 上游挂起 60.4 秒后 502 超时）；本地 wrangler dev 实测：无 env 时 `POST /api/ai/chat` → 503 `ai_not_configured`，配 mock env 时返回 mock 回复且上游收到模型与 system 人设。
@@ -251,6 +252,14 @@ parseMove(str) -> Move | null
 - **提示点走子后要清掉**：`syncBoard` 默认传 `hints: []`，只在调用方显式传 hints 时覆盖——boards.js 的 setState 是 Object.assign 合并，不传 hints 会保留上一次的提示点。
 - **象棋最后一手标记画在棋子外圈**：金色圈画在 0.2 格会落在浅色棋子面上，对比太弱看着像没有标记；改成 0.52 格（棋子半径约 0.46 格），圈落在棋子外、木纹上才清楚。五子棋/围棋的石子深色，红圈画在石子内也清楚，保持 0.2 格。
 - **回首页立即刷新服务器区**：`showView('home')` 时调一次 `refreshLobby(false)`，不只靠 15 秒定时刷新，否则刚建好的房 / 刚离开的房在列表里会滞留一会儿才变。
+
+## 2026-12-12 终局动画 / AI 复盘指点 / 篆书主页（本轮，用户四项需求）
+- **终局动画「胜负已分」**（`public/gameover-splash.js` + `public/gameover-img.js`）：分出胜负时结算框前先播约 1.9 秒动画——用户绿幕图抠图后的透明 WebP（1280 宽，base64 内嵌 JS，开局动态 import 预热）大字砸屏（缩放过冲+震屏+火花粒子），赢金色光晕、输暗红去饱和，下方小字「你 赢 了 / 你 输 了」（观战显示胜方），点击跳过；和棋不播（胜负未分）、作废不播。`prefers-reduced-motion` 只淡入淡出。动画期间对方提议重开不弹提议框（`settlementPending`，横幅+结算框「再来一局」已能同意），免得盖掉结算框。
+- **结算框 AI 复盘**（死因/胜因）：动画播放同时并行发 `mode:'analyze'` 请求（棋谱压成回合列表，长局留头 15+尾 30 回合），结算框内「棋天大圣复盘」一段话填入；12 秒超时/AI 失败走本地复盘（按终局局面算：五连方向、认输、围棋数子差），标题改「本局复盘」不冒充 AI。和棋也复盘，作废不复盘。观战标题修为「X方获胜」（旧版误写「你输了」），观战不播胜负音。
+- **AI 指点（仅人机，真人对战不加）**：房间按钮 `#btn-guide`「棋天大圣指点」，只在人机模式显示（`enterRoomView` 控制，真人房间 display:none 已实测）。局面序列化：五子棋/围棋文本棋盘（●○·，行号上→下、列字母左→右，围棋列跳 I、带提子与劫争禁着点），象棋棋子清单带 (x,y) 坐标。`mode:'guide'` 返回 JSON 后用 `parseMove` + `legalMoves` 校验合法性；不合法/联系不上退回本地 5 档引擎一步并在聊天栏说明（「大圣这步走不通，换这步试试」），不重试 AI。推荐点在棋盘上金色呼吸圈（`boards.js` meta.suggest，象棋起终点双圈），理由写聊天栏；落子/悔棋/终局/离开清圈。局面在等待期间变化则丢弃结果。
+- **主页篆书滚动背景**（`public/home-fx.js` + `public/seal-font.css` + `seal-font-license.txt`）：《孟子·告子上》弈秋全文四行，战国中山王篆（敬峰中山王篆 JFZSKSealScript，SIL OFL 1.1）子集 woff2 base64 内嵌；缺字 弈/诲/鹄/围 用 NNV Trien（OFL）补齐并缩放对齐，字体改名 QiyouSeal（OFL 保留名要求），`unicode-range` 分流。文字从左往右缓缓滚动（translateX -50%→0 无缝循环，四行不同速度/大小/透明度），只在首页、页面隐藏暂停、reduced-motion 静态展示。**不要**把子集字体换回全量字体（2MB+），改文案先确认子集覆盖新字。
+- **主页互动**（`home-fx.js`，参考 jiejoe.com 的好玩感但收着）：鼠标墨迹拖尾（金色墨点渐隐）、点空白处落黑/白子交替（涟漪+落子声，点按钮/输入框/链接/AI 窗不落子）、游戏卡片 3D 倾斜+光标光晕、主标题逐字接近浮起。DPR≤1.5、只在首页跑、reduced-motion 停拖尾/倾斜/标题。`showView` 启停，与 math-bg 同生命周期。index.html 给 style.css/seal-font.css/app.js 加了 `?v=20261212` 防旧缓存，改这三文件时记得 bump 版本号。
+- 验证（2026-12-12 本地）：tests 80/80、typecheck、wrangler dry-run 通过；headless Chrome + mock AI 上游冒烟：篆书四行滚动/标题反应/卡片倾斜/点按落子、指点 H8+理由、指点兜底、认输动画（lose）→结算+复盘、再来一局、回首页篆书恢复、手机视口、真人房间无指点按钮、L5 代打赢拉完了的赢棋动画（win）→结算+复盘，全过无页面错误。
 
 ## 已知坑（不要重蹈）
 - `.board-overlay { display: flex }` 会覆盖浏览器对 `hidden` 属性的 `display: none`，遮罩会一直盖在棋盘上挡住全部点按——凡是用 `hidden` 控制的元素，若 CSS 里写了 `display`，必须另补一条 `[hidden] { display: none; }`（`#modal-root[hidden]` 与 `.board-overlay[hidden]` 已有此规则）。

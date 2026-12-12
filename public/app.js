@@ -5,6 +5,8 @@ import { sound } from './sound.js';
 import { createBoard } from './boards.js';
 import { initAiChat } from './ai-chat.js';
 import { startMathBg, stopMathBg } from './math-bg.js';
+import { showGameOverSplash, preloadGameOverImg } from './gameover-splash.js';
+import { startHomeFx, stopHomeFx } from './home-fx.js';
 import { RoomChannel, MQTT_BROKER_CN } from './mqtt-room.js';
 import { createHostEngine } from './room-host.js';
 import {
@@ -80,8 +82,9 @@ function showView(name) {
   window.scrollTo({ top: 0 });
   // 数学背景只在首页视图运行时绘制（math-bg.js 内部还受
   // prefers-reduced-motion 与页面可见性控制）。
-  if (name === 'home') startMathBg();
-  else stopMathBg();
+  // 首页互动层（篆书滚动背景 + 墨迹/落子/倾斜，home-fx.js）同理只在首页跑。
+  if (name === 'home') { startMathBg(); startHomeFx(); }
+  else { stopMathBg(); stopHomeFx(); }
   // 回到首页立即刷新一次服务器区：只靠 15 秒定时刷新的话，刚建好的房 / 刚离开的房
   // 在列表里会滞留一会儿才变，看着像“服务器区不自动刷新”。
   if (name === 'home') void refreshLobby(false);
@@ -211,6 +214,8 @@ const session = {
   /** 对方主动离开的名字（player_left 到过）；作废标记（gameover winner null 且原因为离开） */
   opponentLeft: null,
   abandoned: false,
+  /** AI 指点推荐点 [{x,y}]（仅人机模式，落子/悔棋/终局后清除） */
+  suggest: null,
 };
 
 let board = null; // createBoard 实例
@@ -282,6 +287,8 @@ function syncBoard(meta = {}) {
     // 提示点默认清空：boards.js 的 setState 是 Object.assign 合并，不传 hints
     // 会保留上一次的提示点——走子后旧提示点会残留在棋盘上。
     hints: [],
+    // AI 指点推荐点随 session 走，清除时置 null 即可。
+    suggest: session.suggest || null,
     ...meta,
   });
 }
@@ -436,6 +443,7 @@ function renderRematchButtons() {
 
 // ---------- 回合横幅 / 遮罩 ----------
 function renderTurnBanner() {
+  renderGuideBtn(); // AI 指点按钮的可用状态跟回合走（仅人机模式显示）
   const banner = $('#turn-banner');
   if (!banner) return;
   renderRematchButtons(); // 对局中 / 终局后重开按钮的显隐都跟对局状态走
@@ -511,6 +519,10 @@ function enterRoomView() {
   $('#room-code').textContent = session.code ? `房间码 ${session.code}` : '人机对战';
   $('#btn-copy-code').style.display = session.code ? '' : 'none';
   $('#btn-undo').style.display = session.mode === 'ai' ? '' : 'none';
+  // AI 指点只在人机对战出现（真人对战不加，免得不公平）
+  $('#btn-guide').style.display = session.mode === 'ai' ? '' : 'none';
+  session.suggest = null;
+  preloadGameOverImg(); // 终局动画图后台预热，结算时不用等下载
   $('#btn-pass').style.display = session.game === 'go' ? '' : 'none';
   $('#chat-input').disabled = session.mode === 'ai';
   $('#chat-input').placeholder = session.mode === 'ai' ? '人机模式暂不支持聊天' : '输入消息，Enter 发送（最多 200 字）';
@@ -824,6 +836,7 @@ function applyLocalMove(move) {
   session.ai.moves.push(move);
   session.history.push(move);
   lastMove = move;
+  session.suggest = null; // 落子后指点圈消失
   playMoveSound(result.events);
   renderHistory();
   renderPlayers();
@@ -855,6 +868,7 @@ function maybeAiMove() {
     session.ai.moves.push(move);
     session.history.push(move);
     lastMove = move;
+    session.suggest = null;
     playMoveSound(result.events);
     renderHistory();
     renderPlayers();
@@ -894,6 +908,7 @@ function undoAiMove() {
   lastMove = session.history[session.history.length - 1] || null;
   session.over = false;
   session.selected = null;
+  session.suggest = null;
   renderHistory();
   renderPlayers();
   syncBoard();
@@ -902,12 +917,20 @@ function undoAiMove() {
 }
 
 // ---------- 胜负结算 ----------
+// 终局流程（2026-12-12）：分出胜负时先播「胜负已分」动画（gameover-splash.js，
+// 约 1.9 秒可点击跳过），同时后台向 AI 要一段死因/胜因复盘，动画结束再弹结算框、
+// 复盘填进框里。和棋不播动画（胜负未分）但照常复盘；作废直接弹框、无复盘。
+let settlementPending = false; // 终局动画播放中：重开提议框先让位，横幅+结算框按钮已能同意
+let gameOverSeq = 0; // 防旧局的异步回调盖掉新局结算框
+
 function showGameOver(winner, reason) {
   session.over = true;
   session.lastWinner = winner;
+  session.suggest = null;
   renderPlayers();
   renderTurnBanner();
   renderWaitingOverlay();
+  syncBoard();
   const me = session.mode === 'ai' ? session.ai.humanColor : session.myColor;
   // 作废（winner 为 null 且原因为离开）不是和棋：标题与正文都写“对局作废”，
   // 不能写“双方握手言和”——对方是走了，不是握手。
@@ -916,7 +939,8 @@ function showGameOver(winner, reason) {
   if (abandoned) title = '对局作废';
   else if (winner === 'draw') title = '和棋！';
   else if (winner && me && winner === me) { title = '你赢了！'; sound.playClip('win'); }
-  else if (winner) { title = '你输了'; sound.playClip('lose'); }
+  else if (winner && me) { title = '你输了'; sound.playClip('lose'); }
+  else if (winner) title = (COLOR_LABEL[winner] || winner) + '获胜'; // 观战
   // 赛后评价（纯前端按本方结果算）：赢了“算你牛逼！”，输了“菜就多练”，和棋“平分秋色，再接再厉”。
   // 观战者（me 为空）不显示评价。
   let evalLine = '';
@@ -925,17 +949,292 @@ function showGameOver(winner, reason) {
     else if (winner === me) evalLine = '算你牛逼！';
     else if (winner) evalLine = '菜就多练';
   }
-  const modal = showModal(`
+  const seq = ++gameOverSeq;
+
+  const showSettlement = (analysisPromise) => {
+    const modal = showModal(`
     <h3>${escapeHtml(title)}</h3>
     <p>${abandoned ? '对局作废' : (winner && winner !== 'draw' ? escapeHtml(COLOR_LABEL[winner] || winner) + '获胜' : '双方握手言和')}</p>
     ${reason ? `<p class="muted">${escapeHtml(reason)}</p>` : ''}
     ${evalLine ? `<p class="game-eval">${escapeHtml(evalLine)}</p>` : ''}
+    ${analysisPromise ? `<div class="game-analysis">
+      <div class="ga-head">棋天大圣复盘</div>
+      <p class="ga-text ga-loading">正在复盘这局棋…</p>
+    </div>` : ''}
     <div class="modal-actions">
       <button class="btn" id="btn-over-home">返回首页</button>
       <button class="btn primary" id="btn-over-rematch">再来一局</button>
     </div>`);
-  modal.querySelector('#btn-over-home').addEventListener('click', () => { closeModal(); leaveRoom(); });
-  modal.querySelector('#btn-over-rematch').addEventListener('click', () => { closeModal(); rematch(); });
+    modal.querySelector('#btn-over-home').addEventListener('click', () => { closeModal(); leaveRoom(); });
+    modal.querySelector('#btn-over-rematch').addEventListener('click', () => { closeModal(); rematch(); });
+    if (analysisPromise) {
+      analysisPromise.then(({ text, ai }) => {
+        if (seq !== gameOverSeq || !modal.isConnected) return;
+        const head = modal.querySelector('.ga-head');
+        const body = modal.querySelector('.ga-text');
+        if (!body) return;
+        if (!ai && head) head.textContent = '本局复盘'; // AI 没答上来时的本地复盘，不冒充
+        body.textContent = text;
+        body.classList.remove('ga-loading');
+      });
+    }
+  };
+
+  if (!winner || abandoned) { showSettlement(null); return; }
+
+  // 复盘请求与终局动画并行发，动画播完时多半已经回来了；AI 失败/超时走本地复盘。
+  const analysisPromise = fetchAi('analyze', buildAnalysisPrompt(winner, reason, me), 12000)
+    .then((reply) => (reply
+      ? { text: reply.trim().slice(0, 220), ai: true }
+      : { text: localAnalysis(winner, reason, me), ai: false }))
+    .catch(() => ({ text: localAnalysis(winner, reason, me), ai: false }));
+
+  if (winner === 'draw') { showSettlement(analysisPromise); return; }
+
+  settlementPending = true;
+  const win = me ? winner === me : null;
+  const caption = me ? (win ? '你 赢 了' : '你 输 了') : (COLOR_LABEL[winner] || winner) + '获胜';
+  showGameOverSplash({ win, caption }).then(() => {
+    settlementPending = false;
+    if (seq === gameOverSeq) showSettlement(analysisPromise);
+  });
+}
+
+/** 调自家 AI 代理（mode: chat/analyze/guide），成功返回回复文本，失败/超时返回 null。 */
+async function fetchAi(mode, prompt, timeoutMs = 20000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch('/api/ai/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode, messages: [{ role: 'user', content: prompt }] }),
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return typeof data.reply === 'string' && data.reply.trim() ? data.reply : null;
+  } catch (e) {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** 把棋谱压成一小段给 AI 复盘：长局只留开头 15 回合 + 结尾 30 回合。 */
+function moveListText() {
+  const labels = session.history.map((m) => moveLabel(m));
+  const rounds = [];
+  for (let i = 0; i < labels.length; i += 2) {
+    rounds.push(`${i / 2 + 1}. ${labels[i]}${labels[i + 1] ? ' ' + labels[i + 1] : ''}`);
+  }
+  if (rounds.length > 45) {
+    const omitted = rounds.length - 45;
+    return [...rounds.slice(0, 15), `…（中间省略 ${omitted} 回合）…`, ...rounds.slice(-30)].join(' ');
+  }
+  return rounds.join(' ');
+}
+
+function coordNote() {
+  if (session.game === 'xiangqi') {
+    return '坐标格式 x,y-x,y：x 从左到右 0-8，y 从上（黑方底线）到下（红方底线）0-9。';
+  }
+  return '坐标如 H8：字母是列（从左到右），数字是行（从上到下）。';
+}
+
+function buildAnalysisPrompt(winner, reason, me) {
+  const sizeTxt = session.game === 'xiangqi' ? '标准棋盘' : `${session.size}路`;
+  const modeTxt = session.mode === 'ai'
+    ? `人机对战，电脑难度「${AI_LEVEL_NAMES[session.ai.level] || session.ai.level}」。`
+    : '真人对战。';
+  const meTxt = me
+    ? `我是${COLOR_LABEL[me]}，${winner === 'draw' ? '打平了' : winner === me ? '我赢了' : '我输了'}。`
+    : '我是观战者。';
+  const resultTxt = winner === 'draw' ? '和棋' : `${COLOR_LABEL[winner]}获胜`;
+  const ask = me && winner !== 'draw' && winner !== me
+    ? '请复盘：我输在哪、死因是什么，最后给一句建议。'
+    : me && winner === me
+      ? '请复盘：我赢在哪、胜因是什么，最后给一句建议。'
+      : '请复盘：胜负关键在哪，最后给一句建议。';
+  return `【${GAME_NAMES[session.game]} ${sizeTxt}】${modeTxt}${meTxt}` +
+    `结果：${resultTxt}${reason ? `（${reason}）` : ''}，共 ${session.history.length} 手。${coordNote()}\n` +
+    `棋谱（按顺序）：${moveListText()}\n${ask}`;
+}
+
+/** AI 没答上来时的本地复盘：按终局局面算一句实在话，不冒充 AI。 */
+function localAnalysis(winner, reason, me) {
+  const n = session.history.length;
+  const iWon = me && winner === me;
+  const iLost = me && winner && winner !== 'draw' && winner !== me;
+  if (winner === 'draw') return `下了 ${n} 手打成平手，势均力敌。再来一局，看看谁先露出破绽。`;
+  if (/认输/.test(reason || '')) {
+    if (iWon) return `对方在第 ${n} 手认输——你这局压得够狠。优势局稳稳收官，就是本事。`;
+    if (iLost) return `第 ${n} 手认输收场。局面崩了别硬撑，复盘看看是从哪一手开始被压制的，下次提前补防。`;
+    return `第 ${n} 手一方认输，${COLOR_LABEL[winner]}获胜。`;
+  }
+  if (session.game === 'gomoku') {
+    const dir = gomokuWinDirection(winner);
+    const last = session.history[n - 1] ? moveLabel(session.history[n - 1]) : '';
+    const line = dir ? `${dir}方向连成五子` : '连成五子';
+    if (iWon) return `第 ${n} 手 ${last} 落下，${line}，一击致命。这条线的铺垫做得漂亮。`;
+    if (iLost) return `死因：第 ${n} 手对方 ${last} ${line}。对方冲四的时候就要堵，下次盯紧三连以上的威胁。`;
+    return `第 ${n} 手 ${last} ${line}，${COLOR_LABEL[winner]}获胜。`;
+  }
+  if (session.game === 'xiangqi') {
+    if (iWon) return `第 ${n} 手绝杀收官。将军抽将、弃子攻杀这套打得很顺，继续保持。`;
+    if (iLost) return `死因：第 ${n} 手被将死。守将先看士象是否齐全，车炮压境时提前给将帅留个气口。`;
+    return `第 ${n} 手分出胜负，${COLOR_LABEL[winner]}获胜。`;
+  }
+  // 围棋
+  let scoreTxt = '';
+  try {
+    if (session.mod && session.mod.score && session.state) {
+      const s = session.mod.score(session.state);
+      if (s && typeof s.diff === 'number') scoreTxt = `数子差约 ${Math.abs(s.diff).toFixed(1)} 子，`;
+    }
+  } catch (e) {}
+  if (iWon) return `${scoreTxt}第 ${n} 手终局，你围得更实。官子收得干净，这局赢在后半盘。`;
+  if (iLost) return `${scoreTxt}第 ${n} 手终局。死因多半在中盘一块棋没活净，下次先把大龙安顿好再抢空。`;
+  return `${scoreTxt}第 ${n} 手终局，${COLOR_LABEL[winner]}获胜。`;
+}
+
+/** 五子棋终局：从最后一手沿四方向找五连，返回方向名（横/竖/斜）。 */
+function gomokuWinDirection(winner) {
+  const st = session.state;
+  const last = session.history[session.history.length - 1];
+  if (!st || !Array.isArray(st.board) || !last || typeof last.x !== 'number') return '';
+  const size = st.size || session.size || 15;
+  const val = winner === 'black' ? 1 : 2;
+  const dirs = [[1, 0, '横'], [0, 1, '竖'], [1, 1, '斜'], [1, -1, '斜']];
+  for (const [dx, dy, name] of dirs) {
+    let count = 1;
+    for (const s of [1, -1]) {
+      let x = last.x + dx * s;
+      let y = last.y + dy * s;
+      while (x >= 0 && y >= 0 && x < size && y < size && st.board[y * size + x] === val) {
+        count++; x += dx * s; y += dy * s;
+      }
+    }
+    if (count >= 5) return name;
+  }
+  return '';
+}
+
+// ---------- AI 指点（仅人机对战，真人对战不加） ----------
+// 点「棋天大圣指点」把当前局面发给本站 AI，推荐一步并在棋盘上金圈标出、
+// 理由写进聊天栏。AI 推荐不合法（占位/违规）或联系不上时，退回本地最强
+// 引擎（5 档）的一步并说明，不让玩家白等。
+let guidePending = false;
+
+function renderGuideBtn() {
+  const btn = $('#btn-guide');
+  if (!btn) return;
+  const usable = session.mode === 'ai' && session.ai && !session.over
+    && !session.ai.thinking && isMyTurn() && !guidePending;
+  btn.disabled = !usable;
+  btn.textContent = guidePending ? '大圣思考中…' : '棋天大圣指点';
+}
+
+async function askGuide() {
+  if (session.mode !== 'ai' || !session.ai || session.over || guidePending) return;
+  if (session.ai.thinking) { toast('电脑思考中，稍等一下'); return; }
+  if (!isMyTurn()) { toast('还没轮到你'); return; }
+  guidePending = true;
+  renderGuideBtn();
+  const stateAtAsk = session.state;
+  try {
+    const reply = await fetchAi('guide', buildGuidePrompt(), 25000);
+    if (session.state !== stateAtAsk || session.over || session.mode !== 'ai') return;
+    let move = null;
+    let reason = '';
+    if (reply) {
+      const m = reply.match(/\{[\s\S]*\}/);
+      if (m) {
+        try {
+          const obj = JSON.parse(m[0]);
+          if (obj && typeof obj.move === 'string') {
+            move = session.mod.parseMove(obj.move.trim());
+            reason = typeof obj.reason === 'string' ? obj.reason.trim().slice(0, 60) : '';
+          }
+        } catch (e) {}
+      }
+    }
+    const legal = session.mod.legalMoves(session.state);
+    const ok = move && legal.some((m) => JSON.stringify(m) === JSON.stringify(move));
+    if (!ok) {
+      move = session.mod.aiMove(session.state, 5);
+      reason = reply ? '大圣这步走不通，换这步试试' : '大圣暂时联系不上，先按这步走';
+    }
+    if (!move) { toast('这局没什么好指点的了'); return; }
+    session.suggest = move.pass ? null : suggestPoints(move);
+    syncBoard();
+    addChatMsg({
+      system: true,
+      text: `棋天大圣指点：${move.pass ? '停一手' : moveLabel(move)}${reason ? ' —— ' + reason : ''}`,
+    });
+    sound.play('chat');
+  } finally {
+    guidePending = false;
+    renderGuideBtn();
+  }
+}
+
+function suggestPoints(move) {
+  if (session.game === 'xiangqi' && move.from && move.to) {
+    return [{ x: move.from[0], y: move.from[1] }, { x: move.to[0], y: move.to[1] }];
+  }
+  return [{ x: move.x, y: move.y }];
+}
+
+/** 五子棋/围棋局面转文本棋盘：行号从上到下，列字母从左到右（与着法记录一致）。 */
+function boardGridText() {
+  const size = session.size;
+  const cols = session.game === 'go'
+    ? 'ABCDEFGHJKLMNOPQRST'.slice(0, size)
+    : 'ABCDEFGHIJKLMNO'.slice(0, size);
+  const board = session.state.board;
+  const lines = ['   ' + cols.split('').join(' ')];
+  for (let y = 0; y < size; y++) {
+    let row = String(y + 1).padStart(2, ' ') + ' ';
+    for (let x = 0; x < size; x++) {
+      const v = board[y * size + x];
+      row += (v === 1 ? '●' : v === 2 ? '○' : '·') + ' ';
+    }
+    lines.push(row.trimEnd());
+  }
+  return lines.join('\n');
+}
+
+function xiangqiPiecesText() {
+  const NAMES = {
+    red: { R: '车', N: '马', B: '相', A: '士', K: '帅', C: '炮', P: '兵' },
+    black: { R: '车', N: '马', B: '象', A: '士', K: '将', C: '炮', P: '卒' },
+  };
+  const byColor = { red: [], black: [] };
+  session.state.board.forEach((p, i) => {
+    if (!p) return;
+    byColor[p.c].push(`${NAMES[p.c][p.t] || p.t}(${i % 9},${Math.floor(i / 9)})`);
+  });
+  return `红方：${byColor.red.join(' ')}\n黑方：${byColor.black.join(' ')}`;
+}
+
+function buildGuidePrompt() {
+  const me = session.ai.humanColor;
+  const head = `【${GAME_NAMES[session.game]}${session.game === 'xiangqi' ? '' : ' ' + session.size + '路'}】` +
+    `我是${COLOR_LABEL[me]}，轮到我走。已下 ${session.history.length} 手` +
+    `${session.history.length ? `，最近几手：${session.history.slice(-6).map((m) => moveLabel(m)).join(' ')}` : ''}。`;
+  if (session.game === 'xiangqi') {
+    return `${head}\n坐标：x 从左到右 0-8，y 从上（黑方底线）到下（红方底线）0-9，括号里是棋子位置 (x,y)。\n` +
+      `${xiangqiPiecesText()}\n请推荐一步，move 格式如 "4,9-4,8"（起点-终点）。`;
+  }
+  let extra = '';
+  if (session.game === 'go') {
+    const cap = session.state.captures || { black: 0, white: 0 };
+    extra = `\n提子：黑提 ${cap.black} 子，白提 ${cap.white} 子。` +
+      (session.state.ko ? `劫争禁着点：${moveLabel({ x: session.state.ko[0], y: session.state.ko[1] })}，这步不能下。` : '');
+  }
+  return `${head}\n棋盘（●黑 ○白 ·空）：\n${boardGridText()}${extra}\n` +
+    `请推荐一步，move 格式如 "H8"（字母列、数字行）${session.game === 'go' ? '，或 "pass" 停一手' : ''}。`;
 }
 
 /**
@@ -1533,7 +1832,7 @@ function handleServerMessage(msg) {
       if (room.rematch && room.rematch.by) {
         const isNew = !session.rematchProposal || session.rematchProposal.by !== room.rematch.by;
         session.rematchProposal = { by: room.rematch.by, kind: room.rematch.kind || 'postgame' };
-        if (isNew && room.rematch.by !== session.myName) {
+        if (isNew && room.rematch.by !== session.myName && !settlementPending) {
           sound.play('chat');
           showRematchProposalModal(room.rematch.by, room.rematch.kind || 'postgame');
         }
@@ -1682,7 +1981,9 @@ function handleServerMessage(msg) {
       renderTurnBanner();
       if (msg.by && msg.by !== session.myName) {
         sound.play('chat');
-        showRematchProposalModal(msg.by, msg.kind || 'postgame');
+        // 终局动画播放中先不弹提议框，免得盖掉随后的结算框；
+        // 横幅已提示，结算框的「再来一局」点下去即同意。
+        if (!settlementPending) showRematchProposalModal(msg.by, msg.kind || 'postgame');
       } else {
         toast('已发送重开请求，等对方确认');
       }
@@ -2138,6 +2439,9 @@ function leaveRoom() {
   session.matchWs = null;
   session.mode = null;
   session.over = false;
+  session.suggest = null;
+  gameOverSeq++; // 离开后旧局的结算/复盘异步回调全部作废
+  settlementPending = false;
   session.ai = null;
   session.state = null;
   session.history = [];
@@ -2370,6 +2674,7 @@ function wireRoom() {
   $('#btn-leave').addEventListener('click', askLeaveConfirm);
   $('#btn-resign').addEventListener('click', resign);
   $('#btn-undo').addEventListener('click', undoAiMove);
+  $('#btn-guide').addEventListener('click', () => { void askGuide(); });
   $('#btn-rematch').addEventListener('click', rematch);
   $('#btn-rematch-midgame').addEventListener('click', rematch);
   $('#btn-copy-code').addEventListener('click', copyRoomCode);

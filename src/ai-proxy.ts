@@ -1,6 +1,8 @@
 // AI 聊天代理：POST /api/ai/chat（见 CONTRACT.md 接线说明）。
 // 纯 Worker 端转发：把前端发来的对话历史按 OpenAI 兼容格式转发给上游
-// 聊天模型，并在服务端注入“棋天大圣”的人设。
+// 聊天模型，并在服务端注入“棋天大圣”的人设。请求体可带 mode：
+// chat（缺省，悬浮窗聊天）/ analyze（终局复盘）/ guide（人机指点，
+// 只回 JSON 着法），各模式的人设、温度、max_tokens 见下方 MODES。
 //
 // 安全红线：API key 只从 env.AI_API_KEY 读取，绝不写进文件、日志、
 // 注释或测试；上游地址只从 env.AI_ENDPOINT 读取，不写死任何真实
@@ -20,13 +22,47 @@ const TIMEOUT_MS = 60_000;
 const MAX_MESSAGES = 30;
 const MAX_CONTENT_CHARS = 4000;
 
-// 服务端注入的人设：风趣幽默、精通象棋围棋五子棋，用中文聊天；
-// 回答简短生动，适当讲棋理、讲棋局，不胡编规则。
-const SYSTEM_PROMPT =
-  '你是“棋”天大圣，一位风趣幽默的棋坛老友，精通象棋、围棋、五子棋。' +
-  '你用中文和棋友聊天，回答简短生动，适当讲一点棋理、聊聊棋局，' +
-  '也可以调侃两句，但不要胡编棋类规则，也不要一本正经地长篇大论。' +
-  '遇到规则问题要按真实规则回答，不确定的就直说不确定。';
+// 三种模式（请求体 mode 字段，缺省/未知一律按 chat）：
+// - chat：悬浮窗聊天，人设风趣、回答简短生动；
+// - analyze：终局复盘（死因/胜因分析），只要一小段、越快越好；
+// - guide：人机对战指点，只输出 JSON 着法 + 一句理由，温度压低求稳。
+interface AiMode {
+  system: string;
+  temperature: number;
+  maxTokens: number;
+}
+
+const MODES: Record<string, AiMode> = {
+  chat: {
+    system:
+      '你是“棋”天大圣，一位风趣幽默的棋坛老友，精通象棋、围棋、五子棋。' +
+      '你用中文和棋友聊天，回答简短生动，适当讲一点棋理、聊聊棋局，' +
+      '也可以调侃两句，但不要胡编棋类规则，也不要一本正经地长篇大论。' +
+      '遇到规则问题要按真实规则回答，不确定的就直说不确定。',
+    temperature: 0.9,
+    maxTokens: 800,
+  },
+  analyze: {
+    system:
+      '你是“棋”天大圣，正在给棋友复盘刚结束的一局棋。根据给出的棋谱，' +
+      '用中文写一段简短复盘：先点明胜负关键（赢在哪或输在哪、关键一手是哪步），' +
+      '最后给一句实在的建议。全文不超过90字，只写一段话，不要标题、不要列表、' +
+      '不要客套开场白。语气风趣但不嘲讽，输了多鼓励。坐标看不懂就只谈大势，' +
+      '不要编造棋谱里没有的着法。',
+    temperature: 0.7,
+    maxTokens: 240,
+  },
+  guide: {
+    system:
+      '你是“棋”天大圣，正在指导棋友下棋。根据给出的局面推荐一步好棋。' +
+      '只输出一个 JSON 对象，不要任何其他文字，格式：' +
+      '{"move":"着法","reason":"一句话理由，不超过30字"}。' +
+      '着法格式严格按题目要求写。推荐的着法必须合法：不能落在已有棋子的位置，' +
+      '象棋不能走出棋盘、不能违反走法规则。理由要说清这步的意图（进攻、防守、做活等）。',
+    temperature: 0.3,
+    maxTokens: 180,
+  },
+};
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -68,15 +104,18 @@ export async function handleAiChat(request: Request, env: AiChatEnv): Promise<Re
     return json({ error: 'ai_not_configured' }, 503);
   }
 
-  let messages: ChatMessage[] | null;
+  let body: unknown;
   try {
-    messages = parseMessages(await request.json());
+    body = await request.json();
   } catch {
     return json({ error: 'invalid JSON' }, 400);
   }
+  const messages = parseMessages(body);
   if (!messages) {
     return json({ error: 'invalid messages' }, 400);
   }
+  const modeName = (body as { mode?: unknown }).mode;
+  const mode = (typeof modeName === 'string' && MODES[modeName]) || MODES.chat;
 
   const url = endpoint.replace(/\/+$/, '') + '/v1/chat/completions';
   const controller = new AbortController();
@@ -91,9 +130,9 @@ export async function handleAiChat(request: Request, env: AiChatEnv): Promise<Re
       },
       body: JSON.stringify({
         model: MODEL,
-        messages: [{ role: 'system', content: SYSTEM_PROMPT }, ...messages],
-        temperature: 0.9,
-        max_tokens: 800,
+        messages: [{ role: 'system', content: mode.system }, ...messages],
+        temperature: mode.temperature,
+        max_tokens: mode.maxTokens,
       }),
       signal: controller.signal,
     });

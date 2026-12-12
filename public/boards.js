@@ -62,6 +62,7 @@ export function createBoard(canvas, opts = {}) {
     lastMove: null, // {x,y} 或象棋 {from:[x,y], to:[x,y]}
     selected: null, // {x,y}
     hints: [], // [{x,y}]
+    suggest: null, // [{x,y}] AI 指点推荐点（金色呼吸圈，人机模式）
     myTurn: false,
     interactive: false,
     hover: null,
@@ -110,7 +111,7 @@ export function createBoard(canvas, opts = {}) {
 
   // ---------- 动画循环 ----------
   function needsLoop() {
-    return anims.length > 0 || meta.myTurn;
+    return anims.length > 0 || meta.myTurn || (meta.suggest && meta.suggest.length > 0);
   }
 
   function startLoop() {
@@ -502,6 +503,28 @@ export function createBoard(canvas, opts = {}) {
       }
     }
 
+    // AI 指点推荐点：金色呼吸圈 + 中心点（象棋为起点、终点两个圈，画在棋子外圈）
+    if (meta.suggest && meta.suggest.length) {
+      const sp = 0.5 + 0.5 * Math.sin(now / 280);
+      const base = currentGame === 'xiangqi' ? 0.52 : 0.34;
+      for (const s of meta.suggest) {
+        const { px, py } = pointToPixel(s.x, s.y);
+        ctx.save();
+        ctx.strokeStyle = `rgba(255, 205, 110, ${0.65 + 0.35 * sp})`;
+        ctx.lineWidth = 3;
+        ctx.shadowColor = 'rgba(255,190,80,0.9)';
+        ctx.shadowBlur = 14;
+        ctx.beginPath();
+        ctx.arc(px, py, layout.cell * (base + 0.08 * sp), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(px, py, layout.cell * 0.1, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(255, 220, 150, 0.95)';
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
     // 悬停预览（可落子且轮到你时）
     if (hoverPoint && meta.interactive && meta.myTurn) {
       const occupied = pieces.some((p) => p.x === hoverPoint.x && p.y === hoverPoint.y);
@@ -511,7 +534,7 @@ export function createBoard(canvas, opts = {}) {
       }
     }
 
-    if (anims.length > 0 || meta.myTurn) {
+    if (needsLoop()) {
       if (!loopRunning) startLoop();
     }
   }
@@ -568,6 +591,7 @@ export function createBoard(canvas, opts = {}) {
       meta.lastMove = null;
       meta.selected = null;
       meta.hints = [];
+      meta.suggest = null;
       meta.pending = null;
       computeLayout();
       requestRender();

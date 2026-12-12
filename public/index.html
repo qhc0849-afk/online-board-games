@@ -6,7 +6,8 @@
 <meta name="description" content="棋友汇——在线象棋、围棋、五子棋真人对战：快速匹配、房间对战、人机对战、新手教程。">
 <title>棋友汇 · 在线象棋 围棋 五子棋</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23111'/%3E%3Ccircle cx='12' cy='11' r='5' fill='%23444'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=20261212">
+<link rel="stylesheet" href="seal-font.css?v=20261212">
 </head>
 <body>
 <header class="topbar">
@@ -107,7 +108,7 @@
         <li><b>快速匹配</b>：点一下，系统自动找对手，配对成功直接开局。</li>
         <li><b>创建房间</b>：可以自定义房间名、6 位房间码、密码和是否公开；公开的房间会出现在“在线服务器区”。</li>
         <li><b>在线服务器区</b>：看看有哪些公开房间，直接点“加入”就能和真人对战。</li>
-        <li><b>人机对战</b>：点开后先选棋盘大小（小/中/大）、难度（拉完了 → 夯，共五档）和执子；可悔棋，适合练手；完全本地运行，不用联网。</li>
+        <li><b>人机对战</b>：点开后先选棋盘大小（小/中/大）、难度（拉完了 → 夯，共五档）和执子；可悔棋，适合练手；卡住时点「棋天大圣指点」，AI 会分析局面推荐一步（真人对战没有此功能）。</li>
         <li><b>对战中</b>：棋盘旁有聊天栏和着法记录；轮到你时棋盘边缘会发光并有提示音；中途离开会先问你确认。</li>
         <li><b>棋谱博客</b>：想先学规则、看看技巧？点顶栏“棋谱博客”，有象棋、围棋、五子棋的入门科普与实战文章。</li>
       </ol>
@@ -135,6 +136,7 @@
         <div class="room-actions">
           <button id="btn-pass" class="btn" style="display:none">停一手</button>
           <button id="btn-undo" class="btn" style="display:none">悔棋</button>
+          <button id="btn-guide" class="btn" style="display:none">棋天大圣指点</button>
           <button id="btn-rematch-midgame" class="btn" style="display:none">重开一局</button>
           <button id="btn-rematch" class="btn">再来一局</button>
           <button id="btn-resign" class="btn danger">认输</button>
@@ -185,6 +187,6 @@
 <div id="modal-root" hidden></div>
 <div id="toast-root" aria-live="polite"></div>
 <script src="mqtt.min.js"></script>
-<script type="module" src="app.js"></script>
+<script type="module" src="app.js?v=20261212"></script>
 </body>
 </html>
