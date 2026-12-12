@@ -2,10 +2,10 @@
 // 运行时不产生任何代码；房主引擎（public/room-host.js）与前端共用同一份形状约定。
 
 /** 棋种 */
-export type GameType = 'gomoku' | 'xiangqi' | 'go';
+export type GameType = 'gomoku' | 'xiangqi' | 'go' | 'tictactoe' | 'chess' | 'checkers' | 'ludo';
 
-/** 棋子颜色：五子棋/围棋用 black/white，象棋用 red/black */
-export type Color = 'black' | 'white' | 'red';
+/** 棋子颜色：五子棋/围棋/井字棋/跳棋 black/white，象棋 red/black，国际象棋 white/black，飞行棋 red/yellow */
+export type Color = 'black' | 'white' | 'red' | 'yellow';
 
 /** 胜负方：draw 为和棋，null 为未分胜负 */
 export type Winner = Color | 'draw' | null;
@@ -13,7 +13,10 @@ export type Winner = Color | 'draw' | null;
 /** 着法：五子棋/围棋 { x, y }，象棋 { from, to }，围棋停一手 { pass: true } */
 export type Move =
   | { x: number; y: number }
-  | { from: [number, number]; to: [number, number] }
+  | { from: [number, number]; to: [number, number]; promotion?: string }
+  | { path: Array<[number, number]> }
+  | { roll: true }
+  | { plane: number }
   | { pass: true };
 
 /** 对局状态（由 shared/* 的 status() 返回） */

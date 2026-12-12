@@ -279,6 +279,11 @@ class SoundManager {
       case 'select': // 点选棋子
         this._tone({ freq: 520, dur: 0.05, type: 'sine', vol: 0.18 });
         break;
+      case 'dice': // 掷骰：骰子滚动的哗啦声
+        [0, 0.07, 0.15, 0.24].forEach((d, i) =>
+          this._noise({ dur: 0.045, vol: 0.32 - i * 0.05, freq: 1800 + i * 500, delay: d }));
+        this._tone({ freq: 880, dur: 0.08, type: 'triangle', vol: 0.16, delay: 0.32 });
+        break;
       case 'error': // 非法着法
         this._tone({ freq: 180, dur: 0.12, type: 'sawtooth', vol: 0.14 });
         break;
@@ -287,14 +292,21 @@ class SoundManager {
           this._trumpet({ freq: f, dur: i === 3 ? 0.9 : 0.28, vol: 0.28, delay: i * 0.16 }));
         this._trumpet({ freq: 1318, dur: 0.9, vol: 0.2, delay: 0.64 });
         break;
-      case 'start': // 开始对局（仿植物大战僵尸点「开始游戏」的欢快上行琶音，合成版）
-        this._noise({ dur: 0.04, vol: 0.25, freq: 3000 });
-        [392, 523, 659, 784, 1046].forEach((f, i) => {
-          this._tone({ freq: f, dur: 0.16, type: 'triangle', vol: 0.34, delay: i * 0.075 });
-          this._tone({ freq: f * 2, dur: 0.1, type: 'sine', vol: 0.1, delay: i * 0.075 });
+      case 'start': // 开始对局（仿植物大战僵尸点「开始游戏」：弹跳上行+和弦收尾，合成版）
+        this._noise({ dur: 0.05, vol: 0.3, freq: 2600 });
+        this._tone({ freq: 196, freqEnd: 392, dur: 0.14, type: 'sine', vol: 0.32 });
+        [523, 659, 784, 1046].forEach((f, i) => {
+          const d = 0.08 + i * 0.11;
+          this._tone({ freq: f, dur: 0.2, type: 'triangle', vol: 0.36, delay: d });
+          this._tone({ freq: f * 1.5, dur: 0.16, type: 'sine', vol: 0.12, delay: d });
+          this._tone({ freq: f / 2, dur: 0.2, type: 'sine', vol: 0.16, delay: d });
         });
-        this._tone({ freq: 1318, dur: 0.34, type: 'triangle', vol: 0.26, delay: 0.4 });
-        this._tone({ freq: 1568, dur: 0.4, type: 'sine', vol: 0.14, delay: 0.46 });
+        // 收尾和弦（C 大调）+ 闪亮高音
+        [523, 659, 784, 1046].forEach((f) => {
+          this._tone({ freq: f, dur: 0.42, type: 'triangle', vol: 0.2, delay: 0.54 });
+        });
+        this._tone({ freq: 1568, dur: 0.4, type: 'sine', vol: 0.16, delay: 0.58 });
+        this._noise({ dur: 0.18, vol: 0.08, freq: 5200, delay: 0.54 });
         break;
       case 'pk': // PK 揭晓（合成回退版）：悬念低音 + 揭晓高音
         this._tone({ freq: 196, dur: 0.3, type: 'triangle', vol: 0.35 });

@@ -278,3 +278,11 @@ parseMove(str) -> Move | null
 - 免费版可用 Durable Objects，但仅限 SQLite 后端——本合同用的新式 `[exports.*]` 声明（storage = "sqlite"）正好符合，不可改用 KV 后端（KV 后端仅付费版）。
 - 免费额度：DO 请求 100,000/天，时长 13,000 GB-s/天。Room DO 的 WebSocket 必须用 Hibernation API（`state.acceptWebSocket()`），否则连接保持期间对象常驻内存、持续计费，很快烧完免费时长；用 Hibernation API 后空闲对象可被回收、连接由边缘保持，来消息时再唤醒。房间内存态（如座位、连接）不要只放内存——重连恢复所需的状态要能从 DO 存储或 `serializeAttachment` 恢复。
 - 部署认证注意：用户 2026-11-28 当天报过 Cloudflare API Token 已满 50 个上限，部署如需新建 Token 会失败，先复用已有 Token 或删掉不用的再建。
+
+## 2026-12-12 晚第三轮：PK 闪现修复 / 四种新棋 / 音乐灵动岛 / 每日一言
+- **PK 闪现多次根因**：开局全量 `state` 连发，旧判定 `freshGame = ... || session.pkShown` 把「已播」误判为新局反复重置标记重播；重连中途加入也补播。修复：freshGame 去掉 pkShown 条件；`maybePkSplash` 要求 history 为空（重连不补播，再来一局经 freshGame 重置仍播）；`showPkSplash` 幂等（dataset.showing 标记，**新建 div 的 hidden 默认为 false，不能用 hidden 判断在播**——曾因此 PK 层空盖棋盘挡点按）。
+- **新增四棋**（用户选定跳棋=中国跳棋六角星）：井字棋（黑×先，winLine）、国际象棋（白先，全规则含易位/吃过路兵/升变/逼和/三次重复，perft 20/400/8902 验证）、飞行棋（红先，确定性 LCG 骰子在 state.rngState，房主权威下客方乐观掷骰与房主一致；安全格/同色跳/飞线约定见 shared/ludo.js 头注释）、中国跳棋（黑先，轴向坐标 q,r，121 格，state.pieces 黑白各 10 子，着法 {path} 连跳全路径，进对方营地不得再出；无防堵营规则，随机对手子堵营是固有现象）。四棋同享：真人匹配/房间、人机五档、终局动画、AI 复盘、AI 指点（仅人机）、教程每棋 6 课、情景每棋 2 个、博客每棋 2 篇。固定棋盘 size 约定：tictactoe 3 / chess 8 / checkers 8（不透明）/ ludo 15。
+- **音乐窗口 + 灵动岛**（`public/music.js` + `public/dock.js`）：右下角「音乐」在「聊天」左，两窗互斥（dock 注册表，弹出 pop-in/收起 pop-out 动画）。播放走用户 music.imqhc.top 的 Meting 风格接口（types=search/url/pic，CORS 全开；**该接口有 nginx 限流，测试别连打**），直链失败走其 /audio-proxy。播放时顶部灵动岛（旋转封面+歌名+律动条+暂停/下一首，点岛开音乐窗）。
+- **每日一言**（`public/quotes.js`，40 条棋类名言按日轮换，顶栏右上，窄屏隐藏）；**滑动栏**改深色木纹+金色滑块贴合站内。
+- **人机流程再改**：点「人机对战」落子后**立即**打开设置（不停留、不拦截）；点「开始对弈」停留约 0.95 秒响开始音效（`sound.play('start')` 合成仿 PvZ，**原版音频是版权素材未放入**，用户把 mp3 放仓库可换）+ 屏幕明暗交替（transition.js startFlash），声音结束进对局。
+- 验证：tests 144/144、typecheck、本地冒烟（新棋人机走子/音乐互斥/每日一言/开局闪烁/跳棋六角星选子走子/教程列表）全过。资源版本 `?v=20261212c`。

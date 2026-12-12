@@ -53,6 +53,30 @@ export function coverReveal(holdMs = 430) {
   setTimeout(() => reveal(el), holdMs);
 }
 
+/**
+ * 开局明暗交替：屏幕在亮/暗之间闪烁约 950ms（配合开始音效），
+ * 结束后执行 cb 进入对局。reduced-motion 时直接 cb。
+ */
+export function startFlash(cb, durationMs = 950) {
+  if (REDUCED) { cb(); return; }
+  let el = document.getElementById('start-flash');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'start-flash';
+    el.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(el);
+  }
+  el.hidden = false;
+  el.classList.remove('flashing');
+  void el.offsetWidth;
+  el.classList.add('flashing');
+  setTimeout(() => {
+    el.hidden = true;
+    el.classList.remove('flashing');
+    cb();
+  }, durationMs);
+}
+
 /** 先盖幕布，停稳后执行 cb（跳转等），随后揭开。 */
 export function coverThen(cb, holdMs = 400) {
   if (REDUCED || busy) { cb(); return; }

@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="飞行棋入门：本站双人版规则——掷6起飞、吃子回基地、安全格、同色跳、飞线与终点跑道。">
+<title>飞行棋入门：规则与棋盘约定 · 棋友汇博客</title>
+<link rel="stylesheet" href="blog.css">
+</head>
+<body>
+<header class="blog-topbar">
+  <div class="blog-brand"><span class="mark">♞</span> 棋友汇 <small>博客</small></div>
+  <nav class="blog-nav">
+    <a href="/">回首页对弈</a>
+    <a href="./">博客首页</a>
+  </nav>
+</header>
+
+<main class="blog-main">
+  <article class="blog-section">
+    <h1>飞行棋入门：规则与棋盘约定</h1>
+    <p class="blog-meta"><span>飞行棋</span><span>入门</span></p>
+    <p>飞行棋是全家老小都能玩的竞速棋：掷骰子、开飞机、吃子翻盘。关于它的源流有多种说法，相传与古代印度的竞速棋类有关，后来在世界各地演变成不同的版本——各地的规则细节不完全一样，下面以本站规则为准。</p>
+
+    <h2>基本规则（本站双人版）</h2>
+    <ul>
+      <li><b>双方</b>：红方先行，黄方后行，每方四架飞机。</li>
+      <li><b>掷骰</b>：轮流掷一颗骰子，选一架飞机按点数沿轨道前进。掷出 <b>6</b> 可以额外再掷一次。</li>
+      <li><b>起飞</b>：飞机在基地里时，只有掷出 6 才能起飞到轨道起点。没掷到 6、又没有在轨道上的飞机，就跳过这一回合。</li>
+      <li><b>胜负</b>：四架飞机全部到达终点者胜。到达终点必须<b>点数刚好</b>，点数太大的飞机不能选。</li>
+    </ul>
+
+    <figure class="fig">
+      <svg viewBox="0 0 320 170" role="img" aria-label="飞行棋示意图：红黄飞机在轨道上竞速">
+        <rect x="20" y="60" width="280" height="50" rx="25" fill="#8a5a28"/>
+        <g fill="#5d3a17">
+          <circle cx="60" cy="85" r="5"/><circle cx="105" cy="85" r="5"/>
+          <circle cx="150" cy="85" r="5"/><circle cx="195" cy="85" r="5"/>
+          <circle cx="240" cy="85" r="5"/>
+        </g>
+        <text x="82" y="98" font-size="34" text-anchor="middle" fill="#e5484d">✈</text>
+        <text x="218" y="98" font-size="34" text-anchor="middle" fill="#f0c268">✈</text>
+        <g font-size="15" text-anchor="middle" fill="#b39d78">
+          <text x="82" y="140">红飞机</text>
+          <text x="218" y="140">黄飞机</text>
+          <text x="160" y="40">掷 6 起飞 · 落点吃子 · 四架全到终点获胜</text>
+        </g>
+      </svg>
+      <figcaption>竞速与吃子并存：跑得快不算赢，四架全到家才算。</figcaption>
+    </figure>
+
+    <h2>吃子与安全格</h2>
+    <p>飞机落在对方飞机所在的格子上，就把对方<b>吃回基地</b>，它得重新掷 6 才能起飞。轨道上有几个<b>安全格</b>（星格和双方的起飞点），停在安全格上的飞机不会被吃，对方落到同一格只能并排站着。</p>
+
+    <h2>同色格跳跃与飞线（本站约定）</h2>
+    <ul>
+      <li><b>同色格跳跃</b>：飞机落在自己颜色的格子上（相对进度为 4 的倍数时），沿轨道再向前跳 4 格，只跳一次。</li>
+      <li><b>飞线</b>：飞机恰好落在飞线入口（相对进度 18）时，直接飞越棋盘中心，落到相对进度 30。只飞一次，落点照样可以吃子。</li>
+      <li>跳跃和飞线都只在最终落点判定吃子，出发格不吃子。</li>
+    </ul>
+
+    <h2>终点跑道</h2>
+    <p>飞机绕轨道跑完一圈后拐进自己颜色的<b>终点跑道</b>，跑道里只有自己的飞机，对方追不进来。跑道尽头就是终点，点数刚好才能到达——所以临近终点时，常常要等一个小点数。</p>
+
+    <div class="callout">
+      <p class="callout-title">先记住三件事</p>
+      <p>掷 6 才能起飞且能再掷；落点吃子、安全格保命；终点必须点数刚好。剩下的跳跃和飞线，玩两局就熟了。</p>
+    </div>
+
+    <h2>在本站练习</h2>
+    <p>回<a href="/">首页</a>点飞行棋的“新手教程”：掷 6 起飞、吃子回基地、安全格、同色格跳跃、飞线、进终点跑道，六课走一遍。</p>
+  </article>
+
+  <nav class="post-nav">
+    <a href="./">← 博客首页</a>
+    <a href="ludo-tactics.html">飞行棋技巧：追逃、安全格与选飞机 →</a>
+  </nav>
+</main>
+
+<footer class="blog-foot">棋友汇博客 · 规则以本站实际对局为准 · 在线对战由 Cloudflare Workers + Durable Objects 驱动</footer>
+</body>
+</html>

@@ -23,12 +23,16 @@ export const PRESENCE_TIMEOUT_MS = 60_000;
 /** 重开提议有效期（毫秒）：60 秒内对方无回应，提议自动作废 */
 export const REMATCH_PROPOSAL_MS = 60_000;
 
-export const GAME_TYPES: readonly GameType[] = ['gomoku', 'xiangqi', 'go'];
+export const GAME_TYPES: readonly GameType[] = ['gomoku', 'xiangqi', 'go', 'tictactoe', 'chess', 'checkers', 'ludo'];
 /** 棋种中文名（默认房间名用，如“五子棋房间”） */
 export const GAME_NAMES: Record<GameType, string> = {
   gomoku: '五子棋',
   xiangqi: '象棋',
   go: '围棋',
+  tictactoe: '井字棋',
+  chess: '国际象棋',
+  checkers: '跳棋',
+  ludo: '飞行棋',
 };
 export const GO_SIZES: readonly number[] = [9, 13, 19];
 export const DEFAULT_GO_SIZE = 19;
@@ -41,6 +45,10 @@ export const FIRST_COLORS: Record<GameType, [Color, Color]> = {
   gomoku: ['black', 'white'],
   xiangqi: ['red', 'black'],
   go: ['black', 'white'],
+  tictactoe: ['black', 'white'],
+  chess: ['white', 'black'],
+  checkers: ['black', 'white'],
+  ludo: ['red', 'yellow'],
 };
 
 /** 房主：第一个入座（名字非空）的玩家；没人入座时为 undefined */
@@ -117,7 +125,16 @@ export function resolveXiangqiSize(size: unknown): number | null {
 export function resolveSize(game: GameType, size: unknown): number | null {
   if (game === 'go') return resolveGoSize(size);
   if (game === 'gomoku') return resolveGomokuSize(size);
-  return resolveXiangqiSize(size);
+  if (game === 'xiangqi') return resolveXiangqiSize(size);
+  // 固定棋盘：井字棋 3、国际象棋/跳棋 8、飞行棋 15；只接受该值或不传
+  const fixed: Partial<Record<GameType, number>> = {
+    tictactoe: 3, chess: 8, checkers: 8, ludo: 15,
+  };
+  const want = fixed[game];
+  if (want === undefined) return null;
+  if (size === undefined || size === null || size === '') return want;
+  const n = typeof size === 'string' ? Number(size) : size;
+  return typeof n === 'number' && Number.isInteger(n) && n === want ? n : null;
 }
 
 /** 房间名归一化：去空格、截断，空则用默认名「{棋种}房间」。 */

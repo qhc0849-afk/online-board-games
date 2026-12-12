@@ -791,3 +791,206 @@ body { position: relative; }
 @media (prefers-reduced-motion: reduce) {
   .view.active { animation: none; }
 }
+
+/* ---------- 滑动栏（贴合站内深色木纹+金色） ---------- */
+* { scrollbar-width: thin; scrollbar-color: #8a6a35 #1c150a; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: #1c150a; border-radius: 6px; }
+::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, #a97c2e, #6b4d1f);
+  border-radius: 6px;
+  border: 2px solid #1c150a;
+}
+::-webkit-scrollbar-thumb:hover { background: linear-gradient(180deg, var(--gold2), var(--gold)); }
+::-webkit-scrollbar-corner { background: #1c150a; }
+
+/* ---------- 每日一言（右上角） ---------- */
+.daily-quote {
+  font-size: 12px; color: var(--muted);
+  max-width: 340px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.daily-quote b { color: var(--gold2); font-weight: 600; }
+@media (max-width: 1100px) { .daily-quote { display: none; } }
+
+/* ---------- 悬浮窗弹出动画（dock.js） ---------- */
+.dock-panel { transform-origin: bottom right; }
+.dock-panel.pop-in { animation: dockPopIn 0.34s cubic-bezier(0.2, 0.9, 0.3, 1.18); }
+.dock-panel.pop-out { animation: dockPopOut 0.19s ease-in both; }
+@keyframes dockPopIn {
+  from { opacity: 0; transform: translateY(18px) scale(0.92); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes dockPopOut {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(12px) scale(0.95); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dock-panel.pop-in, .dock-panel.pop-out { animation: none; }
+}
+
+/* ---------- 音乐窗口（music.js） ---------- */
+.music-fab {
+  position: fixed; right: 122px; bottom: 16px; z-index: 90;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--gold2); font-weight: 700;
+  border-radius: 999px; padding: 11px 18px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+  cursor: pointer;
+}
+.music-fab:hover { border-color: #a97c2e; }
+.music-panel {
+  position: fixed; right: 16px; bottom: 72px; z-index: 90;
+  width: min(360px, calc(100vw - 32px));
+  max-height: min(540px, 76vh);
+  display: flex; flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6);
+  overflow: hidden;
+}
+.music-panel[hidden] { display: none; }
+.music-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 12px; border-bottom: 1px solid var(--line);
+}
+.music-title { font-weight: 700; color: var(--gold2); }
+.music-search-row { display: flex; gap: 8px; padding: 12px 12px 8px; }
+.music-source { flex: 0 0 auto; }
+.music-input { flex: 1; min-width: 0; }
+.music-hot { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 10px; }
+.music-chip {
+  border: 1px solid var(--line); background: #1c150a; color: var(--muted);
+  border-radius: 999px; padding: 3px 11px; font-size: 12px; cursor: pointer;
+}
+.music-chip:hover { color: var(--gold2); border-color: #a97c2e; }
+.music-list {
+  flex: 1; overflow-y: auto; min-height: 90px;
+  display: flex; flex-direction: column; gap: 2px; padding: 0 8px;
+}
+.music-item {
+  display: flex; justify-content: space-between; gap: 10px; align-items: baseline;
+  background: transparent; border: 0; border-radius: 8px;
+  padding: 8px 10px; cursor: pointer; text-align: left; color: var(--text);
+}
+.music-item:hover { background: #1c150a; }
+.music-item.active { background: #4a3413; }
+.music-item-name { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.music-item-artist { font-size: 12px; color: var(--muted); flex: 0 0 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.music-status { min-height: 20px; padding: 6px 12px 0; font-size: 12px; color: var(--muted); }
+.music-now {
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 12px 4px; border-top: 1px solid var(--line); margin-top: 6px;
+}
+.music-cover-wrap {
+  width: 52px; height: 52px; flex: 0 0 auto; border-radius: 50%;
+  background: radial-gradient(circle, #3a2c16 0 34%, #171208 35% 100%);
+  border: 1px solid var(--line); overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+}
+.music-cover { width: 100%; height: 100%; object-fit: cover; display: none; }
+.music-cover-wrap.has-cover .music-cover { display: block; }
+.music-cover-wrap.spinning { animation: coverSpin 9s linear infinite; }
+@keyframes coverSpin { to { transform: rotate(360deg); } }
+.music-now-text { flex: 1; min-width: 0; }
+.music-now-name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.music-now-artist { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.music-controls { display: flex; gap: 6px; align-items: center; }
+.music-ctl {
+  width: 36px; height: 36px; border-radius: 50%;
+  border: 1px solid var(--line); background: #1c150a; color: var(--text);
+  cursor: pointer; font-size: 14px;
+}
+.music-ctl.main {
+  width: 44px; height: 44px; font-size: 17px;
+  background: linear-gradient(180deg, var(--gold2), var(--gold));
+  color: #241a05; border-color: #a97c2e;
+}
+.music-progress-row { display: flex; align-items: center; gap: 8px; padding: 6px 12px 14px; }
+.music-time { font-size: 11px; color: var(--muted); min-width: 32px; text-align: center; }
+.music-progress { flex: 1; accent-color: var(--gold); }
+
+/* ---------- 灵动岛（music.js） ---------- */
+.music-island {
+  position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
+  z-index: 120;
+  display: flex; align-items: center; gap: 10px;
+  background: rgba(18, 13, 5, 0.92);
+  border: 1px solid #4a3a20;
+  border-radius: 999px;
+  padding: 7px 14px 7px 8px;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65);
+  cursor: pointer;
+  max-width: min(460px, calc(100vw - 24px));
+  backdrop-filter: blur(8px);
+}
+.music-island[hidden] { display: none; }
+.music-island.island-in { animation: islandIn 0.55s cubic-bezier(0.2, 0.9, 0.3, 1.25); }
+@keyframes islandIn {
+  from { opacity: 0; transform: translateX(-50%) translateY(-26px) scale(0.7); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+}
+.island-cover {
+  width: 36px; height: 36px; border-radius: 50%; object-fit: cover;
+  background: radial-gradient(circle, #3a2c16 0 34%, #171208 35% 100%);
+  border: 1px solid var(--line); flex: 0 0 auto;
+}
+.music-island.playing .island-cover { animation: coverSpin 9s linear infinite; }
+.island-text { min-width: 0; }
+.island-name { font-size: 13px; font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px; }
+.island-artist { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px; }
+.island-eq { display: flex; align-items: flex-end; gap: 2.5px; height: 16px; flex: 0 0 auto; }
+.island-eq span {
+  width: 3px; border-radius: 2px; background: var(--gold2); height: 30%;
+}
+.music-island.playing .island-eq span { animation: eqBounce 0.9s ease-in-out infinite; }
+.music-island.playing .island-eq span:nth-child(2) { animation-delay: 0.22s; }
+.music-island.playing .island-eq span:nth-child(3) { animation-delay: 0.44s; }
+.music-island.playing .island-eq span:nth-child(4) { animation-delay: 0.11s; }
+@keyframes eqBounce {
+  0%, 100% { height: 25%; }
+  50% { height: 100%; }
+}
+.island-ctl {
+  width: 32px; height: 32px; border-radius: 50%; flex: 0 0 auto;
+  border: 1px solid var(--line); background: #241a05; color: var(--gold2);
+  cursor: pointer; font-size: 13px;
+}
+@media (max-width: 720px) {
+  .music-fab { bottom: 76px; right: 122px; }
+  .music-panel { bottom: 132px; }
+  .island-name, .island-artist { max-width: 110px; }
+}
+
+/* 开局明暗交替（transition.js startFlash，配合开始音效） */
+#start-flash {
+  position: fixed; inset: 0; z-index: 165;
+  pointer-events: none;
+  background: #fff6dd;
+  opacity: 0;
+}
+#start-flash[hidden] { display: none; }
+#start-flash.flashing { animation: startFlash 0.95s ease-in-out both; }
+@keyframes startFlash {
+  0% { opacity: 0; background: #fff6dd; }
+  14% { opacity: 0.55; background: #fff6dd; }
+  28% { opacity: 0.08; background: #0a0703; }
+  42% { opacity: 0.5; background: #fff6dd; }
+  56% { opacity: 0.1; background: #0a0703; }
+  70% { opacity: 0.45; background: #fff6dd; }
+  84% { opacity: 0.12; background: #0a0703; }
+  100% { opacity: 0; background: #fff6dd; }
+}
+
+/* 新棋卡片图标 */
+.ttt-x { font-size: 34px; font-weight: 800; color: var(--text); line-height: 1; }
+.ttt-o { font-size: 34px; font-weight: 800; color: #e0655a; line-height: 1; }
+.chess-icon { font-size: 38px; line-height: 1; }
+.chess-icon.white { color: #faf6ea; text-shadow: 0 1px 3px rgba(0,0,0,0.7); }
+.chess-icon.black { color: #141414; text-shadow: 0 1px 2px rgba(240,230,210,0.5); }
+.ludo-icon { font-size: 34px; line-height: 1; }
+.ludo-icon.red { color: #e0655a; }
+.ludo-icon.yellow { color: #f0c268; }
+#btn-dice { font-size: 16px; padding: 10px 22px; }
+#btn-dice:disabled { opacity: 0.55; }

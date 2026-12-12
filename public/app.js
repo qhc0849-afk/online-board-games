@@ -2,11 +2,13 @@
 // 联机协议以 CONTRACT.md 为准；后端未就绪时人机与教程仍可离线使用。
 
 import { sound } from './sound.js';
-import { createBoard } from './boards.js';
+import { createBoard, ludoPlaneXY } from './boards.js';
 import { initAiChat } from './ai-chat.js';
+import { initMusic } from './music.js';
+import { initDailyQuote } from './quotes.js';
 import { showGameOverSplash, preloadGameOverImg } from './gameover-splash.js';
-import { startHomeFx, stopHomeFx } from './home-fx.js?v=20261212b';
-import { coverReveal, coverThen } from './transition.js';
+import { startHomeFx, stopHomeFx } from './home-fx.js?v=20261212c';
+import { coverReveal, coverThen, startFlash } from './transition.js';
 import { RoomChannel, MQTT_BROKER_CN } from './mqtt-room.js';
 import { createHostEngine } from './room-host.js';
 import {
@@ -21,7 +23,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
 const NAME_KEY = 'obg_name';
-const COLOR_LABEL = { black: '黑方', white: '白方', red: '红方', draw: '和棋' };
+const COLOR_LABEL = { black: '黑方', white: '白方', red: '红方', yellow: '黄方', draw: '和棋' };
 
 // AI 难度 5 档（从易到难，名字固定，见 .contract-frontend.md）
 const AI_LEVEL_NAMES = { 1: '拉完了', 2: 'NPC', 3: '人上人', 4: '顶级', 5: '夯' };
@@ -29,13 +31,13 @@ const AI_LEVEL_NAMES = { 1: '拉完了', 2: 'NPC', 3: '人上人', 4: '顶级', 
 const BOARD_SIZE_OPTIONS = {
   go: [['小', 9], ['中', 13], ['大', 19]],
   gomoku: [['小', 9], ['中', 13], ['大', 15]],
-  xiangqi: null,
+  xiangqi: null, tictactoe: null, chess: null, checkers: null, ludo: null,
 };
-const DEFAULT_AI_SIZE = { go: 13, gomoku: 15, xiangqi: 9 }; // 人机弹窗默认“中”；五子棋默认大（15 路，与现行逻辑一致）
-const DEFAULT_MATCH_SIZE = { go: 9, gomoku: 15, xiangqi: 9 }; // 快速匹配默认大小
+const DEFAULT_AI_SIZE = { go: 13, gomoku: 15, xiangqi: 9, tictactoe: 3, chess: 8, checkers: 8, ludo: 15 };
+const DEFAULT_MATCH_SIZE = { go: 9, gomoku: 15, xiangqi: 9, tictactoe: 3, chess: 8, checkers: 8, ludo: 15 };
 function sizeLabel(game, size) {
-  if (game === 'xiangqi') return '标准棋盘';
-  return size ? `${size} 路` : '';
+  if (game === 'go' || game === 'gomoku') return size ? `${size} 路` : '';
+  return '标准棋盘';
 }
 function playersCount(room) {
   // 后端列表里的 players 可能是数组也可能是人数数字，两边都兼容
@@ -294,6 +296,8 @@ function syncBoard(meta = {}) {
     hints: [],
     // AI 指点推荐点随 session 走，清除时置 null 即可。
     suggest: session.suggest || null,
+    movable: ludoMovablePoints(),
+    winLine: session.state.winLine || null,
     ...meta,
   });
 }
@@ -302,12 +306,16 @@ function syncBoard(meta = {}) {
 function pendingVisual() {
   const p = session.pendingMove;
   if (!p || !p.move) return null;
-  if (p.move.pass) return null; // 停一手没有落点
-  if (session.game === 'xiangqi') {
+  if (p.move.pass || p.move.roll || typeof p.move.plane === 'number') return null;
+  if (session.game === 'checkers') {
+    const end = p.move.path && p.move.path[p.move.path.length - 1];
+    return end ? { x: end[0], y: end[1], color: session.myColor } : null;
+  }
+  if (session.game === 'xiangqi' || session.game === 'chess') {
     const to = p.move.to;
     if (!to) return null;
     const piece = session.state && session.state.board
-      ? session.state.board[to[1] * 9 + to[0]]
+      ? session.state.board[to[1] * boardWidth() + to[0]]
       : null;
     // 注意：乐观应用后的 state 里棋子已在 to 处，pending 只画虚线圈标记即可；
     // 这里仍传 piece，boards.js 会跳过已在该点的棋子、只画圈。
@@ -319,10 +327,10 @@ function pendingVisual() {
 // ---------- 着法记录 ----------
 function moveLabel(move) {
   if (!move) return '';
-  if (move.pass) return '停一手';
   try {
     if (session.mod && session.mod.moveToString) return session.mod.moveToString(move);
   } catch (e) {}
+  if (move.pass) return '停一手';
   if (move.from) return `(${move.from[0]},${move.from[1]})→(${move.to[0]},${move.to[1]})`;
   return `(${move.x},${move.y})`;
 }
@@ -371,12 +379,17 @@ function renderPlayers() {
   }
 }
 
+const FIRST_COLORS_APP = {
+  gomoku: ['black', 'white'], xiangqi: ['red', 'black'], go: ['black', 'white'],
+  tictactoe: ['black', 'white'], chess: ['white', 'black'],
+  checkers: ['black', 'white'], ludo: ['red', 'yellow'],
+};
 function firstColor(game) {
-  return game === 'xiangqi' ? 'red' : 'black';
+  return (FIRST_COLORS_APP[game] || ['black', 'white'])[0];
 }
 function otherColor(game, color) {
-  if (game === 'xiangqi') return color === 'red' ? 'black' : 'red';
-  return color === 'black' ? 'white' : 'black';
+  const [a, b] = FIRST_COLORS_APP[game] || ['black', 'white'];
+  return color === a ? b : a;
 }
 
 function escapeHtml(s) {
@@ -447,8 +460,55 @@ function renderRematchButtons() {
 }
 
 // ---------- 回合横幅 / 遮罩 ----------
+// ---------- 飞行棋骰子 ----------
+function ludoMovablePoints() {
+  if (session.game !== 'ludo' || !session.state || !session.mod || session.over) return null;
+  if (!isMyTurn() || session.state.dice == null) return null;
+  try {
+    const planes = session.state.planes[session.myColor] || [];
+    return session.mod.legalMoves(session.state)
+      .filter((m) => typeof m.plane === 'number')
+      .map((m) => ludoPlaneXY(session.myColor, planes[m.plane], m.plane));
+  } catch (e) { return null; }
+}
+
+function renderDiceBtn() {
+  const btn = $('#btn-dice');
+  if (!btn || session.game !== 'ludo') return;
+  const st = session.state;
+  if (!st || session.over) { btn.textContent = '🎲 掷骰'; btn.disabled = true; return; }
+  if (st.dice != null) {
+    btn.textContent = `🎲 ${st.dice} 点`;
+    btn.disabled = true;
+  } else {
+    btn.textContent = '🎲 掷骰';
+    btn.disabled = !isMyTurn() || session.spectating
+      || (session.mode === 'ai' && session.ai && session.ai.thinking);
+  }
+}
+
+let autoPassKey = '';
+function maybeAutoPass() {
+  if (session.game !== 'ludo' || !session.state || !session.mod || session.over) return;
+  if (!isMyTurn() || session.spectating || session.state.dice == null) return;
+  let legal;
+  try { legal = session.mod.legalMoves(session.state); } catch (e) { return; }
+  if (!(legal.length === 1 && legal[0].pass)) return;
+  const key = session.history.length + ':' + session.state.dice + ':' + session.myColor;
+  if (autoPassKey === key) return;
+  autoPassKey = key;
+  toast(`掷出 ${session.state.dice} 点，没有飞机可走，自动跳过`);
+  setTimeout(() => {
+    if (session.game !== 'ludo' || session.over || !isMyTurn()) return;
+    if (session.state.dice == null) return;
+    submitMove({ pass: true });
+  }, 900);
+}
+
 function renderTurnBanner() {
   renderGuideBtn(); // AI 指点按钮的可用状态跟回合走（仅人机模式显示）
+  renderDiceBtn();
+  maybeAutoPass();
   const banner = $('#turn-banner');
   if (!banner) return;
   renderRematchButtons(); // 对局中 / 终局后重开按钮的显隐都跟对局状态走
@@ -481,7 +541,9 @@ function renderTurnBanner() {
   if (session.spectating) { banner.hidden = false; banner.textContent = '观战中'; return; }
   if (isMyTurn()) {
     banner.hidden = false;
-    banner.textContent = '轮到你了';
+    banner.textContent = session.game === 'ludo'
+      ? (session.state.dice == null ? '轮到你了，点「掷骰」' : `掷出 ${session.state.dice} 点，点一架发光的飞机`)
+      : '轮到你了';
     banner.classList.add('your-turn');
     if (!myTurnNotified) {
       myTurnNotified = true;
@@ -529,6 +591,7 @@ function enterRoomView() {
   session.suggest = null;
   preloadGameOverImg(); // 终局动画图后台预热，结算时不用等下载
   $('#btn-pass').style.display = session.game === 'go' ? '' : 'none';
+  $('#btn-dice').style.display = session.game === 'ludo' ? '' : 'none';
   $('#chat-input').disabled = session.mode === 'ai';
   $('#chat-input').placeholder = session.mode === 'ai' ? '人机模式暂不支持聊天' : '输入消息，Enter 发送（最多 200 字）';
   $('#chat-log').innerHTML = '';
@@ -567,6 +630,7 @@ function setRoomTab(tab) {
 }
 
 // ---------- PK splash（开局 VS 动效，1.5s 内，可点击跳过，每局只播一次） ----------
+let pkSplashTimer = null;
 function showPkSplash(nameA, nameB, gameLabel) {
   let splash = $('#pk-splash');
   if (!splash) {
@@ -575,6 +639,10 @@ function showPkSplash(nameA, nameB, gameLabel) {
     splash.className = 'pk-splash';
     document.body.appendChild(splash);
   }
+  // 正在播就不重播：重复调用会重置 innerHTML 重启动画、叠加音效，看着像闪现多次。
+  // 注意新建 div 的 hidden 默认为 false，不能用它判断是否在播，用 dataset 标记。
+  if (splash.dataset.showing) return;
+  splash.dataset.showing = '1';
   splash.innerHTML = `<div class="pk-box">
     <div class="pk-names">${escapeHtml(nameA)} ⚔ ${escapeHtml(nameB)}</div>
     <div class="pk-vs">VS</div>
@@ -585,15 +653,19 @@ function showPkSplash(nameA, nameB, gameLabel) {
   sound.playClip('pk');
   const hide = () => {
     splash.hidden = true;
+    delete splash.dataset.showing;
     splash.removeEventListener('click', hide);
+    if (pkSplashTimer) { clearTimeout(pkSplashTimer); pkSplashTimer = null; }
   };
   splash.addEventListener('click', hide);
-  setTimeout(hide, 1500);
+  pkSplashTimer = setTimeout(hide, 1500);
 }
 
-/** 真人对局：两人到齐且 phase playing 时播一次；人机：开局直接播（见 startAiGame）。 */
+/** 真人对局：两人到齐、phase playing 且还没落子时播一次；人机：开局直接播。
+ *  history>0 说明对局已在进行（重连/中途加入），不再补播 PK。 */
 function maybePkSplash() {
   if (session.mode !== 'online' || session.pkShown) return;
+  if (session.history && session.history.length > 0) return;
   if (!session.state || (session.state.phase && session.state.phase !== 'playing')) return;
   const players = session.players || [];
   if (players.length < 2) return;
@@ -609,8 +681,12 @@ function handleBoardPoint(x, y) {
   if (session.spectating) { toast('观战中不能落子'); return; }
   if (!isMyTurn()) { toast('还没轮到你'); return; }
 
-  if (session.game === 'xiangqi') {
-    handleXiangqiPoint(x, y);
+  if (session.game === 'xiangqi' || session.game === 'chess' || session.game === 'checkers') {
+    handleSelectPoint(x, y);
+    return;
+  }
+  if (session.game === 'ludo') {
+    handleLudoPoint(x, y);
     return;
   }
   const move = { x, y };
@@ -629,9 +705,48 @@ function handleBoardPoint(x, y) {
   }
 }
 
-function handleXiangqiPoint(x, y) {
+// 选子走子（象棋/国际象棋/跳棋）：点自己的子选中+提示，再点目标走子。
+// 跳棋着法是 {path:[[x,y],...]}（连跳全路径），点终点取匹配路径（多条取最长吃子）。
+// 国际象棋兵到底线弹升变选择（后/车/象/马）。
+function boardWidth() {
+  return session.game === 'xiangqi' ? 9 : 8;
+}
+
+function pieceAt(x, y) {
+  if (session.game === 'checkers') {
+    const pieces = session.state && session.state.pieces;
+    if (!pieces) return null;
+    for (const c of ['black', 'white']) {
+      if ((pieces[c] || []).some(([q, r]) => q === x && r === y)) return { c };
+    }
+    return null;
+  }
+  const b = session.state && session.state.board;
+  if (!b) return null;
+  return b[y * boardWidth() + x] || null;
+}
+
+function submitMove(move) {
+  session.selected = null;
+  if (session.mode === 'ai') {
+    applyLocalMove(move);
+  } else {
+    if (session.mod) {
+      const legal = session.mod.legalMoves(session.state);
+      if (!legal.some((m) => JSON.stringify(m) === JSON.stringify(move))) {
+        sound.play('error');
+        toast('这步不合法');
+        syncBoard();
+        return;
+      }
+    }
+    sendMove(move);
+  }
+}
+
+function handleSelectPoint(x, y) {
   const myColor = session.myColor;
-  const piece = session.state.board[y * 9 + x];
+  const piece = pieceAt(x, y);
   if (session.selected) {
     const [sx, sy] = session.selected;
     if (sx === x && sy === y) {
@@ -647,22 +762,36 @@ function handleXiangqiPoint(x, y) {
       syncBoard({ hints: legalTargetsFrom(x, y) });
       return;
     }
-    const move = { from: [sx, sy], to: [x, y] };
-    session.selected = null;
-    if (session.mode === 'ai') {
-      applyLocalMove(move);
-    } else {
-      if (session.mod) {
-        const legal = session.mod.legalMoves(session.state);
-        if (!legal.some((m) => JSON.stringify(m) === JSON.stringify(move))) {
-          sound.play('error');
-          toast('这步不合法');
-          syncBoard();
-          return;
-        }
+    if (session.game === 'checkers') {
+      const paths = session.mod.legalMoves(session.state).filter((m) =>
+        m.path && m.path[0][0] === sx && m.path[0][1] === sy
+        && m.path[m.path.length - 1][0] === x && m.path[m.path.length - 1][1] === y);
+      if (!paths.length) {
+        sound.play('error');
+        toast('这步不合法');
+        session.selected = null;
+        syncBoard();
+        return;
       }
-      sendMove(move);
+      paths.sort((a, b) => b.path.length - a.path.length);
+      submitMove(paths[0]);
+      return;
     }
+    if (session.game === 'chess') {
+      const variants = session.mod.legalMoves(session.state).filter((m) =>
+        m.from[0] === sx && m.from[1] === sy && m.to[0] === x && m.to[1] === y);
+      if (variants.length > 1) { // 升变四选一
+        showPromotionModal(variants);
+        return;
+      }
+      if (variants.length === 1) { submitMove(variants[0]); return; }
+      sound.play('error');
+      toast('这步不合法');
+      session.selected = null;
+      syncBoard();
+      return;
+    }
+    submitMove({ from: [sx, sy], to: [x, y] });
     return;
   }
   if (piece && piece.c === myColor) {
@@ -672,10 +801,60 @@ function handleXiangqiPoint(x, y) {
   }
 }
 
+function showPromotionModal(variants) {
+  const names = { q: '后 ♛', r: '车 ♜', b: '象 ♝', n: '马 ♞' };
+  const modal = showModal(`
+    <h3>兵升变</h3>
+    <p>选择升变成什么棋子：</p>
+    <div class="modal-actions">
+      ${variants.map((m) => `<button class="btn" data-promo="${m.promotion}">${names[m.promotion] || m.promotion}</button>`).join('')}
+    </div>`);
+  modal.querySelectorAll('[data-promo]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const move = variants.find((m) => m.promotion === btn.dataset.promo);
+      closeModal();
+      if (move) submitMove(move);
+    });
+  });
+}
+
+// 飞行棋点按：已掷骰时点自己的可移动飞机；未掷骰时提示点掷骰按钮。
+function handleLudoPoint(x, y) {
+  const st = session.state;
+  if (st.dice === null || st.dice === undefined) {
+    toast('先点「掷骰」');
+    return;
+  }
+  const legal = session.mod.legalMoves(st);
+  const movable = legal.filter((m) => typeof m.plane === 'number').map((m) => m.plane);
+  const planes = st.planes[session.myColor] || [];
+  for (const i of movable) {
+    const pos = ludoPlaneXY(session.myColor, planes[i], i);
+    if (Math.round(pos.x) === x && Math.round(pos.y) === y) {
+      submitMove({ plane: i });
+      return;
+    }
+  }
+  sound.play('error');
+  toast(movable.length ? '点一架发光的飞机' : '没有飞机可走');
+}
+
 function legalTargetsFrom(x, y) {
   if (!session.mod) return [];
   try {
-    return session.mod.legalMoves(session.state)
+    const legal = session.mod.legalMoves(session.state);
+    if (session.game === 'checkers') {
+      const seen = new Set();
+      const out = [];
+      for (const m of legal) {
+        if (!m.path || m.path[0][0] !== x || m.path[0][1] !== y) continue;
+        const end = m.path[m.path.length - 1];
+        const key = end[0] + ',' + end[1];
+        if (!seen.has(key)) { seen.add(key); out.push({ x: end[0], y: end[1] }); }
+      }
+      return out;
+    }
+    return legal
       .filter((m) => m.from && m.from[0] === x && m.from[1] === y)
       .map((m) => ({ x: m.to[0], y: m.to[1] }));
   } catch (e) { return []; }
@@ -880,12 +1059,15 @@ function maybeAiMove() {
     syncBoard();
     renderTurnBanner();
     checkLocalGameOver(result);
+    // 飞行棋电脑可能连走（掷骰→移子、掷 6 额外回合）：仍是电脑回合就继续
+    if (!session.over) maybeAiMove();
   }, 350);
 }
 
 function playMoveSound(events) {
-  if (events && Array.isArray(events.captured) && events.captured.length > 0) sound.play('capture');
+  if (events && ((Array.isArray(events.captured) && events.captured.length > 0) || events.capture)) sound.play('capture');
   else if (events && events.check) sound.playClip('check'); // 象棋将军：播用户提供的将军音（失败回退合成提示音）
+  else if (events && typeof events.dice === 'number' && events.roll) sound.play('dice');
   else sound.play('place');
 }
 
@@ -1044,11 +1226,15 @@ function coordNote() {
   if (session.game === 'xiangqi') {
     return '坐标格式 x,y-x,y：x 从左到右 0-8，y 从上（黑方底线）到下（红方底线）0-9。';
   }
+  if (session.game === 'chess') return '着法为 UCI 格式如 e2e4（列 a-h 从左到右，行 1-8 从下到上，白方在下）。';
+  if (session.game === 'checkers') return '中国跳棋轴向坐标 (q,r)，黑营地在下（r=5..8）、白营地在上（r=-8..-5）；着法是路径如 0,5>0,4>0,2（单步或连跳的每一落点）。';
+  if (session.game === 'ludo') return '着法记录为掷骰点数与移动的飞机编号。';
+  if (session.game === 'tictactoe') return '坐标如 B2：列 A-C 从左到右，行 1-3 从上到下。';
   return '坐标如 H8：字母是列（从左到右），数字是行（从上到下）。';
 }
 
 function buildAnalysisPrompt(winner, reason, me) {
-  const sizeTxt = session.game === 'xiangqi' ? '标准棋盘' : `${session.size}路`;
+  const sizeTxt = (session.game === 'go' || session.game === 'gomoku') ? `${session.size}路` : '标准棋盘';
   const modeTxt = session.mode === 'ai'
     ? `人机对战，电脑难度「${AI_LEVEL_NAMES[session.ai.level] || session.ai.level}」。`
     : '真人对战。';
@@ -1089,6 +1275,26 @@ function localAnalysis(winner, reason, me) {
     if (iWon) return `第 ${n} 手绝杀收官。将军抽将、弃子攻杀这套打得很顺，继续保持。`;
     if (iLost) return `死因：第 ${n} 手被将死。守将先看士象是否齐全，车炮压境时提前给将帅留个气口。`;
     return `第 ${n} 手分出胜负，${COLOR_LABEL[winner]}获胜。`;
+  }
+  if (session.game === 'chess') {
+    if (iWon) return `第 ${n} 手将死收官。子力协调、王翼打开，这局赢在攻势连贯。`;
+    if (iLost) return `死因：第 ${n} 手被将死。王的安全是第一位的，易位早做、别让后排空虚。`;
+    return `第 ${n} 手分出胜负，${COLOR_LABEL[winner]}获胜。`;
+  }
+  if (session.game === 'checkers') {
+    if (iWon) return `十子全部进驻对方营地！连跳搭桥搭得漂亮，尾巴也没落下。`;
+    if (iLost) return `死因：对方十子先全部到达。跳棋别留尾巴子在营地，借对方的棋子连跳比单步快得多。`;
+    return `第 ${n} 手分出胜负，${COLOR_LABEL[winner]}获胜。`;
+  }
+  if (session.game === 'tictactoe') {
+    if (iWon) return `第 ${n} 手三连获胜。井字棋的叉子（双威胁）用得漂亮。`;
+    if (iLost) return `死因：第 ${n} 手被三连。记住：占中心、堵双威胁，别让对方做叉子。`;
+    return `第 ${n} 手分出胜负，${COLOR_LABEL[winner]}获胜。`;
+  }
+  if (session.game === 'ludo') {
+    if (iWon) return `四架飞机全部到家！起飞时机和吃子都恰到好处，骰子也站在你这边。`;
+    if (iLost) return `死因：对方四架先到家。飞行棋别把飞机停在对方身后一格到六格的追击区，安全格多停留。`;
+    return `${COLOR_LABEL[winner]}四架飞机先到家获胜。`;
   }
   // 围棋
   let scoreTxt = '';
@@ -1185,9 +1391,18 @@ async function askGuide() {
 }
 
 function suggestPoints(move) {
-  if (session.game === 'xiangqi' && move.from && move.to) {
+  if (move.from && move.to) {
     return [{ x: move.from[0], y: move.from[1] }, { x: move.to[0], y: move.to[1] }];
   }
+  if (move.path && move.path.length) {
+    const end = move.path[move.path.length - 1];
+    return [{ x: move.path[0][0], y: move.path[0][1] }, { x: end[0], y: end[1] }];
+  }
+  if (typeof move.plane === 'number') {
+    const planes = session.state.planes[session.myColor] || [];
+    return [ludoPlaneXY(session.myColor, planes[move.plane], move.plane)];
+  }
+  if (move.roll) return null;
   return [{ x: move.x, y: move.y }];
 }
 
@@ -1223,14 +1438,67 @@ function xiangqiPiecesText() {
   return `红方：${byColor.red.join(' ')}\n黑方：${byColor.black.join(' ')}`;
 }
 
+function chessGridText() {
+  const lines = ['  a b c d e f g h'];
+  for (let y = 0; y < 8; y++) {
+    let row = `${8 - y} `;
+    for (let x = 0; x < 8; x++) {
+      const p = session.state.board[y * 8 + x];
+      row += (p ? (p.c === 'white' ? p.t.toUpperCase() : p.t) : '.') + ' ';
+    }
+    lines.push(row.trimEnd());
+  }
+  return lines.join('\n');
+}
+
+function checkersPiecesText() {
+  const fmt = (arr) => (arr || []).map(([q, r]) => `(${q},${r})`).join(' ');
+  return `黑子（在下，目标上方白营地 r=-8..-5）：${fmt(session.state.pieces.black)}\n` +
+    `白子（在上，目标下方黑营地 r=5..8）：${fmt(session.state.pieces.white)}`;
+}
+
+function tictactoeGridText() {
+  const lines = ['  A B C'];
+  for (let y = 0; y < 3; y++) {
+    let row = `${y + 1} `;
+    for (let x = 0; x < 3; x++) {
+      const v = session.state.board[y * 3 + x];
+      row += (v === 1 ? '×' : v === 2 ? '○' : '·') + ' ';
+    }
+    lines.push(row.trimEnd());
+  }
+  return lines.join('\n');
+}
+
 function buildGuidePrompt() {
   const me = session.ai.humanColor;
-  const head = `【${GAME_NAMES[session.game]}${session.game === 'xiangqi' ? '' : ' ' + session.size + '路'}】` +
+  const head = `【${GAME_NAMES[session.game]}${(session.game === 'go' || session.game === 'gomoku') ? ' ' + session.size + '路' : ''}】` +
     `我是${COLOR_LABEL[me]}，轮到我走。已下 ${session.history.length} 手` +
     `${session.history.length ? `，最近几手：${session.history.slice(-6).map((m) => moveLabel(m)).join(' ')}` : ''}。`;
   if (session.game === 'xiangqi') {
     return `${head}\n坐标：x 从左到右 0-8，y 从上（黑方底线）到下（红方底线）0-9，括号里是棋子位置 (x,y)。\n` +
       `${xiangqiPiecesText()}\n请推荐一步，move 格式如 "4,9-4,8"（起点-终点）。`;
+  }
+  if (session.game === 'chess') {
+    return `${head}\n棋盘（大写=白方，小写=黑方，K王Q后R车B象N马P兵，.空；行 8 在上、1 在下，列 a-h 从左到右）：\n` +
+      `${chessGridText()}\n请推荐一步，move 用 UCI 格式如 "e2e4"（升变如 "e7e8q"）。`;
+  }
+  if (session.game === 'checkers') {
+    return `${head}\n中国跳棋六角星，轴向坐标 (q,r)，六个方向 (1,0)(1,-1)(0,-1)(-1,0)(-1,1)(0,1)；` +
+      `可单步到相邻空位，或隔子连跳；十子全进对方营地获胜。\n${checkersPiecesText()}\n` +
+      `请推荐一步，move 格式为路径如 "0,5>0,4"（单步）或 "0,5>0,3>2,1"（连跳，写出每一落点）。`;
+  }
+  if (session.game === 'tictactoe') {
+    return `${head}\n棋盘（×黑 ○白 ·空，列 A-C、行 1-3）：\n${tictactoeGridText()}\n请推荐一步，move 格式如 "B2"。`;
+  }
+  if (session.game === 'ludo') {
+    const st = session.state;
+    const desc = (c) => st.planes[c].map((p, i) =>
+      `${i + 1}号${p < 0 ? '在基地' : p >= 56 ? '已到家' : '进度' + p}`).join('，');
+    return `${head}\n当前骰子：${st.dice == null ? '还没掷' : st.dice + ' 点'}。` +
+      `我的飞机：${desc(me)}。对方飞机：${desc(otherColor('ludo', me))}。` +
+      `（进度 0=刚起飞，51-55=终点跑道，56=到家；掷6起飞并再掷一次）\n` +
+      `请推荐一步，move 格式：还没掷骰用 "roll"，选飞机用 "plane:0" 到 "plane:3"（0=1号飞机），无子可走用 "pass"。`;
   }
   let extra = '';
   if (session.game === 'go') {
@@ -1847,8 +2115,11 @@ function handleServerMessage(msg) {
       session.pendingMove = null;
       if (ackTimerId) { clearTimeout(ackTimerId); ackTimerId = null; }
       const phase = room.status && room.status.phase;
+      // 注意：不能把 session.pkShown 放进 freshGame 条件——开局时全量 state 会
+      // 连发多次，pkShown=true 会误判每条都是新局、反复重置 pkShown，
+      // PK 画面和音效就闪现多次（2026-12-12 用户报的 bug）。
       const freshGame = phase === 'playing' && session.history.length === 0
-        && (wasOver || wasRematchAccepted || session.pkShown);
+        && (wasOver || wasRematchAccepted);
       if (phase === 'playing') {
         // 新的一局开始：清掉上一局的离开/作废/重开标记
         session.opponentLeft = null;
@@ -2034,10 +2305,15 @@ function handleServerMessage(msg) {
 // ---------- 人机对战设置弹窗 ----------
 function openAiSettingsModal(game) {
   const sizeOpts = BOARD_SIZE_OPTIONS[game];
-  const defaultSide = game === 'xiangqi' ? 'red' : 'black';
-  const sideLabels = game === 'xiangqi'
-    ? [['red', '执红'], ['black', '执黑'], ['random', '随机']]
-    : [['black', '执黑'], ['white', '执白'], ['random', '随机']];
+  const defaultSide = firstColor(game);
+  const SIDE_LABELS = {
+    xiangqi: [['red', '执红'], ['black', '执黑'], ['random', '随机']],
+    chess: [['white', '执白（先行）'], ['black', '执黑'], ['random', '随机']],
+    ludo: [['red', '红方（先行）'], ['yellow', '黄方'], ['random', '随机']],
+    tictactoe: [['black', '执×（先行）'], ['white', '执○'], ['random', '随机']],
+  };
+  const sideLabels = SIDE_LABELS[game]
+    || [['black', '执黑'], ['white', '执白'], ['random', '随机']];
   const defaultSize = DEFAULT_AI_SIZE[game];
   const modal = showModal(`
     <h3>人机对战 · ${GAME_NAMES[game]}</h3>
@@ -2048,7 +2324,7 @@ function openAiSettingsModal(game) {
         ${sizeOpts.map(([label, size], i) => `
           <label class="radio-pill"><input type="radio" name="ai-size" value="${size}" ${size === defaultSize ? 'checked' : ''}><span>${label}（${size} 路）</span></label>`).join('')}
       </div>
-    </div>` : `<p class="form-note">象棋为标准棋盘，不用选大小。</p>`}
+    </div>` : `<p class="form-note">${GAME_NAMES[game]}为标准棋盘，不用选大小。</p>`}
     <div class="form-group">
       <span class="form-label">难度（从易到难）</span>
       <div class="radio-row">
@@ -2068,14 +2344,19 @@ function openAiSettingsModal(game) {
       <button class="btn primary" id="btn-ai-start">开始对弈</button>
     </div>`);
   modal.querySelector('#btn-ai-cancel').addEventListener('click', closeModal);
+  let starting = false;
   modal.querySelector('#btn-ai-start').addEventListener('click', () => {
+    if (starting) return;
+    starting = true;
     const sizeInput = modal.querySelector('input[name="ai-size"]:checked');
     const level = parseInt((modal.querySelector('input[name="ai-level"]:checked') || {}).value || '2', 10);
     const side = (modal.querySelector('input[name="ai-side"]:checked') || {}).value || defaultSide;
     const size = sizeInput ? parseInt(sizeInput.value, 10) : DEFAULT_AI_SIZE[game];
     closeModal();
-    sound.play('select');
-    void startAiGame(game, level, side, size);
+    // 开局仪式：停留一会，响起植物大战僵尸「开始游戏」式音效，
+    // 屏幕明暗交替，声音结束进入对局。
+    sound.play('start');
+    startFlash(() => { void startAiGame(game, level, side, size); });
   });
 }
 
@@ -2083,7 +2364,7 @@ function openAiSettingsModal(game) {
 function openCreateRoomModal(game) {
   const sizeOpts = BOARD_SIZE_OPTIONS[game];
   const defaultName = (getNickname() || '棋友') + '的房间';
-  const defaultSize = game === 'go' ? 13 : game === 'gomoku' ? 15 : 9;
+  const defaultSize = DEFAULT_AI_SIZE[game] || 9;
   const modal = showModal(`
     <h3>创建房间 · ${GAME_NAMES[game]}</h3>
     ${sizeOpts ? `
@@ -2093,7 +2374,7 @@ function openCreateRoomModal(game) {
         ${sizeOpts.map(([label, size]) => `
           <label class="radio-pill"><input type="radio" name="room-size" value="${size}" ${size === defaultSize ? 'checked' : ''}><span>${label}（${size} 路）</span></label>`).join('')}
       </div>
-    </div>` : `<p class="form-note">象棋为标准棋盘，不用选大小。</p>`}
+    </div>` : `<p class="form-note">${GAME_NAMES[game]}为标准棋盘，不用选大小。</p>`}
     <div class="form-group">
       <label class="form-label" for="input-room-name">房间名</label>
       <input id="input-room-name" maxlength="30" value="${escapeHtml(defaultName)}">
@@ -2467,7 +2748,7 @@ function leaveRoom() {
   session.moveSeq = 0;
   session.pkShown = false;
   const pkSplash = document.getElementById('pk-splash');
-  if (pkSplash) pkSplash.hidden = true;
+  if (pkSplash) { pkSplash.hidden = true; delete pkSplash.dataset.showing; }
   session.lastWinner = null;
   session.chatUnread = 0;
   renderChatBadge();
@@ -2523,7 +2804,7 @@ let tutMode = 'lesson'; // 'lesson' 新手教程 | 'scenario' 情景训练
 function renderTutorial() {
   showView('tutorial');
   const tabs = $('#tut-game-tabs');
-  tabs.innerHTML = ['gomoku', 'xiangqi', 'go'].map((g) =>
+  tabs.innerHTML = ['gomoku', 'xiangqi', 'go', 'tictactoe', 'chess', 'checkers', 'ludo'].map((g) =>
     `<button class="btn tut-tab ${g === tutGame ? 'active' : ''}" data-game="${g}">${GAME_NAMES[g]}</button>`).join('');
   $$('.tut-tab', tabs).forEach((b) => b.addEventListener('click', () => {
     tutGame = b.dataset.game;
@@ -2680,6 +2961,13 @@ function wireRoom() {
   $('#btn-resign').addEventListener('click', resign);
   $('#btn-undo').addEventListener('click', undoAiMove);
   $('#btn-guide').addEventListener('click', () => { void askGuide(); });
+  $('#btn-dice').addEventListener('click', () => {
+    if (session.game !== 'ludo' || session.over || !isMyTurn()) return;
+    if (session.state && session.state.dice == null) {
+      sound.play('dice');
+      submitMove({ roll: true });
+    }
+  });
   $('#btn-rematch').addEventListener('click', rematch);
   $('#btn-rematch-midgame').addEventListener('click', rematch);
   $('#btn-copy-code').addEventListener('click', copyRoomCode);
@@ -2729,6 +3017,8 @@ function wireHeader() {
 function init() {
   sound.bindFirstGesture();
   initAiChat(); // AI 悬浮窗：主界面与对局中右下角都有按钮
+  initMusic(); // 音乐窗口（聊天按钮左边）+ 灵动岛，与聊天窗互斥
+  initDailyQuote(); // 右上角每日一言（棋类）
   if (!getNickname()) {
     setNickname(randomName());
     askNickname();

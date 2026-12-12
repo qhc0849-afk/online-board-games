@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="井字棋技巧：叉子（双威胁）怎么做、防叉子为什么走边中点，附对角陷阱的完整攻防。">
+<title>井字棋技巧：叉子与防叉子 · 棋友汇博客</title>
+<link rel="stylesheet" href="blog.css">
+</head>
+<body>
+<header class="blog-topbar">
+  <div class="blog-brand"><span class="mark">♞</span> 棋友汇 <small>博客</small></div>
+  <nav class="blog-nav">
+    <a href="/">回首页对弈</a>
+    <a href="./">博客首页</a>
+  </nav>
+</header>
+
+<main class="blog-main">
+  <article class="blog-section">
+    <h1>井字棋技巧：叉子与防叉子</h1>
+    <p class="blog-meta"><span>井字棋</span><span>技巧</span></p>
+    <p>井字棋双方下对必然和棋，所以真正的胜负手只有一个：<b>叉子</b>——一步棋同时做出两个三连威胁，对方一手只能堵一头。这一篇讲清叉子怎么做、怎么防。</p>
+
+    <h2>什么是叉子</h2>
+    <p>当你的两条线都变成“两子一线、只差一格”，而对方只有一个回合时，他堵住一头，另一头下一手就三连获胜。这种双威胁就叫叉子（fork）。</p>
+    <p>最经典的叉子局面：你占了<b>两个对角</b>，对方占中心和另一个角。你再占第三个角，新角同时和两个旧角各成一条两子线——叉子成立。</p>
+
+    <figure class="fig">
+      <svg viewBox="0 0 300 160" role="img" aria-label="叉子示意图：黑棋占三个角形成双威胁">
+        <rect x="70" y="10" width="160" height="140" rx="8" fill="#8a5a28"/>
+        <g stroke="#5d3a17" stroke-width="3">
+          <line x1="123" y1="10" x2="123" y2="150"/><line x1="177" y1="10" x2="177" y2="150"/>
+          <line x1="70" y1="57" x2="230" y2="57"/><line x1="70" y1="103" x2="230" y2="103"/>
+        </g>
+        <g stroke="#111" stroke-width="6" stroke-linecap="round">
+          <line x1="86" y1="23" x2="107" y2="44"/><line x1="107" y1="23" x2="86" y2="44"/>
+          <line x1="193" y1="115" x2="214" y2="136"/><line x1="214" y1="115" x2="193" y2="136"/>
+          <line x1="86" y1="115" x2="107" y2="136"/><line x1="107" y1="115" x2="86" y2="136"/>
+        </g>
+        <g fill="none" stroke="#f2e8d5" stroke-width="5">
+          <circle cx="150" cy="80" r="12"/><circle cx="203" cy="33" r="12"/>
+        </g>
+        <g fill="#f0c268"><circle cx="96" cy="80" r="6"/><circle cx="150" cy="126" r="6"/></g>
+      </svg>
+      <figcaption>黑棋占三个角：左列和底行同时只差一格（金点），白棋堵不住两头。</figcaption>
+    </figure>
+
+    <h2>防叉子：对角陷阱与边中点</h2>
+    <p>对方占了两个对角、你占中心时，危险已经埋下：他下一步占第三个角就成叉子。这时千万别跟着占角——正确防法是走<b>边中点</b>。</p>
+    <p>原理很巧妙：边中点和你的中心连成两子一线，反过来威胁三连。对方必须先来堵你，就没空占角做叉子了。用自己的威胁逼对方防守，是很多棋类通用的思路。</p>
+
+    <div class="callout">
+      <p class="callout-title">记住这组攻防</p>
+      <p>占对角 + 占第三角 = 叉子进攻；被占对角 + 自己占中心 = 走边中点反威胁。这一攻一防，就是井字棋的全部精华。</p>
+    </div>
+
+    <h2>实战清单</h2>
+    <ul>
+      <li>能三连就三连，对方能三连就堵——永远排在最前面。</li>
+      <li>先手占中心或角；对方占中心你占角，对方占角你占中心。</li>
+      <li>看到自己能占两个对角，就为叉子做准备。</li>
+      <li>对方占了两个对角而你占中心，立刻走边中点。</li>
+      <li>每手都扫一遍斜线，漏看斜线是最常见的输法。</li>
+    </ul>
+
+    <h2>在本站练习</h2>
+    <p>回<a href="/">首页</a>点井字棋的“新手教程”第 4、5 课练做叉子和防叉子；“情景训练”的“残局取胜：做叉子”可以对着电脑完整走一遍收官。</p>
+  </article>
+
+  <nav class="post-nav">
+    <a href="tictactoe-basics.html">← 井字棋入门：规则与格子价值</a>
+    <a href="./">博客首页 →</a>
+  </nav>
+</main>
+
+<footer class="blog-foot">棋友汇博客 · 规则以本站实际对局为准 · 在线对战由 Cloudflare Workers + Durable Objects 驱动</footer>
+</body>
+</html>

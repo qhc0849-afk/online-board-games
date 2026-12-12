@@ -2,6 +2,9 @@
 // 主界面和对局中右下角都有悬浮按钮，点开聊天面板（可收起）。
 // 只调自家 POST /api/ai/chat，请求体 { messages: [{ role, content }] }，
 // 带上最近若干轮上下文；系统人设由后端注入，前端不写人设、不发越权指令。
+// 与音乐窗口互斥、弹出动画统一走 dock.js。
+
+import { registerDockPanel, openDockPanel, closeDockPanel } from './dock.js';
 
 const CHAT_URL = '/api/ai/chat';
 const MAX_CONTEXT_MESSAGES = 12; // 最近 6 轮（user+assistant 成对）
@@ -197,7 +200,8 @@ async function sendMessage() {
 
 function togglePanel(force) {
   const show = force !== undefined ? force : els.panel.hidden;
-  els.panel.hidden = !show;
+  if (show) openDockPanel('ai-chat'); // 会自动关掉音乐窗
+  else closeDockPanel('ai-chat');
   els.fab.textContent = show ? '✕ 关闭' : '♞ 聊天';
   if (show) els.input.focus();
 }
@@ -206,6 +210,8 @@ export function initAiChat() {
   if (initialized) return;
   initialized = true;
   els = buildDom();
+  els.panel.classList.add('dock-panel');
+  registerDockPanel('ai-chat', els.panel, () => { els.fab.textContent = '♞ 聊天'; });
   els.fab.addEventListener('click', () => togglePanel());
   els.collapseBtn.addEventListener('click', () => togglePanel(false));
   els.clearBtn.addEventListener('click', () => { clearHistory(); });

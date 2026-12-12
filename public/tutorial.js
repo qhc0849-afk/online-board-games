@@ -5,10 +5,13 @@
 // 谜题的解法已在 Node 下对 shared/* 逐手验证过（见仓库外验证脚本思路：
 // setup 每一步合法、解法合法且达成预期事件——将军/吃子/成五/提子/叫吃/做眼）。
 
-import { createBoard, normalizeBoard } from './boards.js';
+import { createBoard, normalizeBoard, ludoPlaneXY } from './boards.js';
 import { sound } from './sound.js';
 
-export const GAME_NAMES = { gomoku: '五子棋', xiangqi: '象棋', go: '围棋' };
+export const GAME_NAMES = {
+  gomoku: '五子棋', xiangqi: '象棋', go: '围棋',
+  tictactoe: '井字棋', chess: '国际象棋', checkers: '跳棋', ludo: '飞行棋',
+};
 
 const PROGRESS_KEY = 'obg_tutorial_done';
 
@@ -17,10 +20,9 @@ const sharedCache = {};
 export async function loadShared(game) {
   if (sharedCache[game]) return sharedCache[game];
   let mod;
-  if (game === 'gomoku') mod = await import('./shared/gomoku.js');
-  else if (game === 'xiangqi') mod = await import('./shared/xiangqi.js');
-  else if (game === 'go') mod = await import('./shared/go.js');
-  else throw new Error('未知棋种：' + game);
+  const KNOWN = ['gomoku', 'xiangqi', 'go', 'tictactoe', 'chess', 'checkers', 'ludo'];
+  if (!KNOWN.includes(game)) throw new Error('未知棋种：' + game);
+  mod = await import(`./shared/${game}.js`);
   sharedCache[game] = mod;
   return mod;
 }
@@ -181,6 +183,52 @@ function goRegionTouchesOnly(state, x, y, color) {
     }
   }
   return seen.size > 0 && !touchesOther;
+}
+
+// 井字棋：某一方下一步能三连的空点数（双威胁/叉子判定用）
+function tttThreatCount(state, code) {
+  const b = state.board;
+  const lines = [
+    [[0, 0], [1, 0], [2, 0]], [[0, 1], [1, 1], [2, 1]], [[0, 2], [1, 2], [2, 2]],
+    [[0, 0], [0, 1], [0, 2]], [[1, 0], [1, 1], [1, 2]], [[2, 0], [2, 1], [2, 2]],
+    [[0, 0], [1, 1], [2, 2]], [[2, 0], [1, 1], [0, 2]],
+  ];
+  const pts = new Set();
+  for (const line of lines) {
+    let mine = 0, empty = null;
+    for (const [x, y] of line) {
+      const v = b[y * 3 + x];
+      if (v === code) mine++;
+      else if (v === 0) empty = x + ',' + y;
+    }
+    if (mine === 2 && empty) pts.add(empty);
+  }
+  return pts.size;
+}
+
+// 国际象棋：按 [x, y, t, c] 列表摆残局（默认无易位权，options 可覆盖）
+function chessSetup(mod, pieces, options = {}) {
+  const board = new Array(64).fill(null);
+  for (const [x, y, t, c] of pieces) board[y * 8 + x] = { t, c };
+  return mod.createGame({
+    board,
+    turn: 'white',
+    castling: { whiteK: false, whiteQ: false, blackK: false, blackQ: false },
+    ...options,
+  });
+}
+
+// 飞行棋：直接构造 state 摆局（dice 已掷好，轮到红方选飞机）
+function ludoSetup(red, yellow, dice) {
+  return {
+    turn: 'red',
+    dice,
+    planes: { red: red.slice(), yellow: yellow.slice() },
+    moveCount: 0,
+    winner: null,
+    lastMove: null,
+    rngState: 12345,
+  };
 }
 
 // ---------- 课程数据 ----------
@@ -715,6 +763,398 @@ export const TUTORIALS = [
         : { ok: false, msg: '这步没做出第二只眼——要点 (6,5)，把 (6,4) 四面围住。' };
     },
   },
+  // ================= 井字棋 =================
+  {
+    id: 'tictactoe-1', game: 'tictactoe', kind: 'move', title: '三连获胜',
+    intro: `<p>井字棋在 3×3 格子里下：你执黑（×）先行，对方执白（○），轮流往空格里放一枚自己的记号。<b>先把三个记号连成一线者胜</b>——横、竖、斜都算；九格下满没人连成三，就是和棋。</p>
+      <p><b>规则要点：</b>一共八条获胜线（三横、三竖、两斜）。下棋时先看自己能不能连成三，再看对方。</p>
+      <p>下面黑棋已经在第一行占了两格，轮到黑走——补上第三格，三连获胜！</p>`,
+    hint: '提示：第一行还差最右边一格。',
+    setup: (mod) => setupMoves(mod, [
+      { x: 0, y: 0 }, { x: 0, y: 1 }, { x: 1, y: 0 }, { x: 1, y: 1 },
+    ]),
+    hintPoints: () => [{ x: 2, y: 0 }],
+    validate: (ctx) => ctx.result.events && ctx.result.events.winner === 'black'
+      ? { ok: true, msg: '三连！黑棋第一行连成一线，获胜。' }
+      : { ok: false, msg: '这步没能连成三——第一行还差最右边一格。' },
+  },
+  {
+    id: 'tictactoe-2', game: 'tictactoe', kind: 'move', title: '堵住对手',
+    intro: `<p>防守和进攻一样重要：对方已经两子一线、只差一格时，<b>必须立刻堵住</b>那个空格，否则下一手他就三连获胜了。</p>
+      <p><b>基本技巧：</b>每手棋先扫一遍八条线——自己能赢就赢，对方能赢就堵，两样都没有再想进攻。</p>
+      <p>下面白棋第一行已经占了两格，轮到黑走——快堵上！</p>`,
+    hint: '提示：白棋第一行的第三格在最右边，堵住它。',
+    setup: (mod) => setupMoves(mod, [
+      { x: 2, y: 2 }, { x: 0, y: 0 }, { x: 0, y: 2 }, { x: 1, y: 0 },
+    ]),
+    hintPoints: () => [{ x: 2, y: 0 }],
+    validate: (ctx) => (ctx.move.x === 2 && ctx.move.y === 0)
+      ? { ok: true, msg: '堵住了！白棋的三连被拦了下来。' }
+      : { ok: false, msg: '这步没堵住——白棋第一行只差最右边一格，不堵就输了。' },
+  },
+  {
+    id: 'tictactoe-3', game: 'tictactoe', kind: 'move', title: '占中心',
+    intro: `<p>九个格子价值不一样：<b>中心最值钱</b>——它同时在四条获胜线上（横、竖、两条斜线）；四角各在三条线上；四边中点只在两条线上。</p>
+      <p><b>基本技巧：</b>先手占中心或占角都很难输；对方占了中心，你就占角；对方占了角，你就占中心。先占边中点是最吃亏的开局。</p>
+      <p>试一试：空棋盘，点正中心。</p>`,
+    hint: '提示：正中心是第二行第二格。',
+    setup: (mod) => mod.createGame({}),
+    hintPoints: () => [{ x: 1, y: 1 }],
+    validate: (ctx) => (ctx.move.x === 1 && ctx.move.y === 1)
+      ? { ok: true, msg: '就是中心！四条线都经过它，后面做双威胁全靠它。' }
+      : { ok: false, msg: '这步不在中心——点一下九宫格正中间。' },
+  },
+  {
+    id: 'tictactoe-4', game: 'tictactoe', kind: 'move', title: '做叉子（双威胁）',
+    intro: `<p>一步棋同时做出<b>两个</b>“只差一格就三连”的威胁，叫<b>叉子</b>（双威胁）：对方一手只能堵一头，另一头下一手就赢——这是井字棋最主要的赢法。</p>
+      <p><b>局面：</b>黑棋占了左上、右下两个对角，白棋占了中心和右上角。轮到黑走，左下角一落：左边一列只差中间一格，底下一行也只差中间一格——两个威胁同时成立。</p>
+      <p>点左下角，做个叉子！</p>`,
+    hint: '提示：点左下角，左列和底行会同时变成两子一线。',
+    setup: (mod) => setupMoves(mod, [
+      { x: 0, y: 0 }, { x: 1, y: 1 }, { x: 2, y: 2 }, { x: 2, y: 0 },
+    ]),
+    hintPoints: () => [{ x: 0, y: 2 }],
+    validate: (ctx) => tttThreatCount(ctx.result.state, 1) >= 2
+      ? { ok: true, msg: '叉子做成了！两个三连威胁同时成立，白棋一手堵不住两头。' }
+      : { ok: false, msg: '这步没做出双威胁——左下角能让左列、底行同时两子一线。' },
+  },
+  {
+    id: 'tictactoe-5', game: 'tictactoe', kind: 'move', title: '防叉子',
+    intro: `<p>对方占了两个<b>对角</b>、你占中心时要小心：对方下一步占第三个角，就能做出叉子（上一课的局面）。</p>
+      <p><b>防法：</b>别跟着占角，要走<b>边中点</b>——边中点和中心连成两子一线，反过来威胁对方，他必须先来堵你的三连，就没空做叉子了。</p>
+      <p><b>局面：</b>黑棋占中心和右上角，白棋占左上、右下两个对角。轮到黑走，走一个边中点防叉子！</p>`,
+    hint: '提示：四个边中点（上、下、左、右的中间格）都可以，别占角。',
+    setup: (mod) => setupMoves(mod, [
+      { x: 1, y: 1 }, { x: 0, y: 0 }, { x: 2, y: 0 }, { x: 2, y: 2 },
+    ]),
+    hintPoints: () => [{ x: 1, y: 0 }, { x: 0, y: 1 }, { x: 2, y: 1 }, { x: 1, y: 2 }],
+    validate: (ctx) => {
+      const isEdge = (ctx.move.x === 1) !== (ctx.move.y === 1);
+      return isEdge && tttThreatCount(ctx.result.state, 1) >= 1
+        ? { ok: true, msg: '防住了！边中点和中心连成威胁，白棋必须先堵你，叉子做不成了。' }
+        : { ok: false, msg: '这步防不住叉子——要走边中点，用自己的三连威胁逼白棋来堵。' };
+    },
+  },
+  {
+    id: 'tictactoe-6', game: 'tictactoe', kind: 'move', title: '谜题 · 一步胜',
+    intro: `<p><b>局面谜题：</b>轮到黑走。黑棋左上角和中心已经连成斜线，只差右下角一格。</p>
+      <p><b>提醒：</b>斜线也是获胜线，别只盯着横竖看——很多人输就输在漏看斜线。点右下角，一步获胜！</p>`,
+    hint: '提示：斜线从左上经中心到右下，只差右下角。',
+    setup: (mod) => setupMoves(mod, [
+      { x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 2, y: 0 },
+    ]),
+    hintPoints: () => [{ x: 2, y: 2 }],
+    validate: (ctx) => ctx.result.events && ctx.result.events.winner === 'black'
+      ? { ok: true, msg: '斜线三连！八条线都要扫一遍，斜线最容易被漏掉。' }
+      : { ok: false, msg: '这步没赢——斜线只差右下角一格。' },
+  },
+
+  // ================= 国际象棋 =================
+  {
+    id: 'chess-1', game: 'chess', kind: 'move', title: '兵的走法与升变',
+    intro: `<p>国际象棋白先行，你执白。先认识<b>兵</b>：只能向前直走一格（白兵往上、黑兵往下），<b>不能后退</b>；第一步可以直走两格；吃子时斜前方走一格，正前方有子就走不动。</p>
+      <p><b>升变：</b>兵走到对方底线时，必须升变成后、车、象、马之一（不能变王，也不能不变）。绝大多数时候升<b>后</b>最强，本站教程自动升后。</p>
+      <p>下面白兵已经冲到黑方底线前一格，点白兵，再点它正前方一格，升变成后！</p>`,
+    hint: '提示：先点 e 线的白兵，再点它正前方一格（黑方底线）。',
+    setup: (mod) => chessSetup(mod, [
+      [4, 7, 'k', 'white'], [0, 0, 'k', 'black'], [4, 1, 'p', 'white'],
+    ]),
+    hintPoints: () => [{ x: 4, y: 0 }],
+    validate: (ctx) => {
+      const p = ctx.result.state.board[ctx.move.to[1] * 8 + ctx.move.to[0]];
+      return ctx.move.promotion === 'q' && p && p.t === 'q' && p.c === 'white'
+        ? { ok: true, msg: '升变成功！小兵走到头变成了后——残局里护送兵升变是头等大事。' }
+        : { ok: false, msg: '这步没升变——点白兵，再点它正前方一格到黑方底线。' };
+    },
+  },
+  {
+    id: 'chess-2', game: 'chess', kind: 'move', title: '马走日字',
+    intro: `<p><b>马</b>走“日”字：横走一格再斜走一格（或反过来），一共八个落点。马是唯一能<b>跳过</b>其他棋子的子，中间挡多少子都不影响。</p>
+      <p><b>基本技巧：</b>马在中心最强（八个落点全在盘上），在角落最弱（只剩两个）。开局尽早把马跳出来，别让它在角落睡觉。</p>
+      <p>下面白马在中心，周围被自己的兵围着也照样能跳——点白马，再点它右上方那个黑兵，吃掉它！</p>`,
+    hint: '提示：先点中心白马，再点它右上方日字落点上的黑兵。',
+    setup: (mod) => chessSetup(mod, [
+      [4, 7, 'k', 'white'], [4, 0, 'k', 'black'], [4, 4, 'n', 'white'],
+      [3, 4, 'p', 'white'], [5, 4, 'p', 'white'], [4, 3, 'p', 'white'], [4, 5, 'p', 'white'],
+      [5, 2, 'p', 'black'],
+    ]),
+    hintPoints: () => [{ x: 5, y: 2 }],
+    validate: (ctx) => {
+      const captured = ctx.result.events && ctx.result.events.captured;
+      return ctx.move.from[0] === 4 && ctx.move.from[1] === 4
+        && Array.isArray(captured) && captured.length > 0
+        ? { ok: true, msg: '跳吃成功！马能越过身边的兵直接吃子，这是它独一无二的本事。' }
+        : { ok: false, msg: '这步没吃到——点中心白马，再点它右上方日字落点的黑兵。' };
+    },
+  },
+  {
+    id: 'chess-3', game: 'chess', kind: 'move', title: '车、象、后的走法',
+    intro: `<p>三种“长程子”：<b>车</b>横竖直走任意格，<b>象</b>斜走任意格（永远待在同色格上），<b>后</b>是车和象的合体——横、竖、斜都能走任意格，是全盘最强的子。它们都不能跳过棋子，路上被挡就只能停在挡子前或吃掉它。</p>
+      <p><b>基本技巧：</b>后虽强也别开局就冲出去，容易被对方小子追着打、白白丢先手；车要占开放线（没有兵挡的纵线），象要对准长斜线。</p>
+      <p>下面白后在中心偏左，右上方斜线尽头有个黑兵——点白后，沿斜线吃掉它！</p>`,
+    hint: '提示：先点白后，再点它右上方斜线上的黑兵。',
+    setup: (mod) => chessSetup(mod, [
+      [4, 7, 'k', 'white'], [0, 0, 'k', 'black'], [3, 4, 'q', 'white'],
+      [6, 1, 'p', 'black'],
+    ]),
+    hintPoints: () => [{ x: 6, y: 1 }],
+    validate: (ctx) => {
+      const captured = ctx.result.events && ctx.result.events.captured;
+      return ctx.move.from[0] === 3 && ctx.move.from[1] === 4
+        && Array.isArray(captured) && captured.length > 0
+        ? { ok: true, msg: '吃掉了！后斜走像象、直走像车——记住这三种走法，长程子就全会了。' }
+        : { ok: false, msg: '这步没吃到——点白后，沿右上方斜线吃掉黑兵。' };
+    },
+  },
+  {
+    id: 'chess-4', game: 'chess', kind: 'move', title: '将军与将死（一步杀）',
+    intro: `<p>攻击对方的王叫<b>将军</b>，对方必须立刻解围：走开王、挡住攻击线、或吃掉将军的子。三种办法都没有，就是<b>将死</b>，对局结束。</p>
+      <p><b>局面：</b>黑王躲在底线角落，前面一排自己的兵把它堵得严严实实——这叫“底线弱点”。白车沿最边上一线冲到底线将军，黑王无路可逃。</p>
+      <p>点白车，再点黑方底线最左边一格，一步将死！</p>`,
+    hint: '提示：先点左边线上的白车，再点它正上方黑方底线那一格。',
+    setup: (mod) => chessSetup(mod, [
+      [4, 7, 'k', 'white'], [6, 0, 'k', 'black'], [0, 1, 'r', 'white'],
+      [5, 1, 'p', 'black'], [6, 1, 'p', 'black'], [7, 1, 'p', 'black'],
+    ]),
+    hintPoints: () => [{ x: 0, y: 0 }],
+    validate: (ctx) => ctx.result.events && ctx.result.events.winner === 'white'
+      ? { ok: true, msg: '将死！黑王被自己的兵堵住退路，底线将军无路可逃——记得给王留个“气口”。' }
+      : { ok: false, msg: '这步没有将死——白车冲到黑方底线最左边一格将军。' },
+  },
+  {
+    id: 'chess-5', game: 'chess', kind: 'move', title: '王车易位',
+    intro: `<p><b>王车易位</b>是唯一一次能同时动两个子的走法：王向车的方向横走两格，车跳到王的另一边。目的是把王藏进角落、把车调到中间，一举两得。</p>
+      <p><b>条件（缺一不可）：</b>王和那只车都没动过；两者之间没有棋子；王没有被将军；王经过和到达的格子都不受对方攻击。</p>
+      <p>下面白王和右边的车都没动过，中间也空着——点白王，再点它右边第二格，完成短易位！</p>`,
+    hint: '提示：先点白王，再点它右边第二格（车会自动跳到王左边）。',
+    setup: (mod) => chessSetup(mod, [
+      [4, 7, 'k', 'white'], [7, 7, 'r', 'white'], [4, 0, 'k', 'black'],
+    ], { castling: { whiteK: true, whiteQ: false, blackK: false, blackQ: false } }),
+    hintPoints: () => [{ x: 6, y: 7 }],
+    validate: (ctx) => {
+      const b = ctx.result.state.board;
+      const king = b[7 * 8 + 6];
+      const rook = b[7 * 8 + 5];
+      return king && king.t === 'k' && king.c === 'white'
+        && rook && rook.t === 'r' && rook.c === 'white'
+        ? { ok: true, msg: '易位成功！王藏进了角落，车也调到了中间——开局尽早易位是好习惯。' }
+        : { ok: false, msg: '这步不是易位——点白王，再点它右边第二格。' };
+    },
+  },
+  {
+    id: 'chess-6', game: 'chess', kind: 'move', title: '吃过路兵',
+    intro: `<p>兵第一步可以直走两格，但有个代价：<b>吃过路兵</b>。如果黑兵从起始格直走两格、正好落在白兵旁边，白兵可以像它只走了一格那样，斜吃到它身后那一格，把它吃掉。</p>
+      <p><b>规则要点：</b>吃过路兵只能在对方双步的<b>紧接着下一手</b>吃，过期作废；吃法很特别——落点是空格，被吃的兵在落点正下方（白兵视角）。</p>
+      <p><b>局面：</b>黑兵刚从 d 线起始格双步冲到白兵左边。点白兵，再点黑兵身后那个空格，吃过路兵！</p>`,
+    hint: '提示：先点中间的白兵，再点它左上方那个空格（黑兵身后）。',
+    setup: (mod) => chessSetup(mod, [
+      [4, 7, 'k', 'white'], [0, 0, 'k', 'black'],
+      [4, 3, 'p', 'white'], [3, 3, 'p', 'black'],
+    ], { enPassant: [3, 2] }),
+    hintPoints: () => [{ x: 3, y: 2 }],
+    validate: (ctx) => {
+      const captured = ctx.result.events && ctx.result.events.captured;
+      const gone = !ctx.result.state.board[3 * 8 + 3];
+      return ctx.move.to[0] === 3 && ctx.move.to[1] === 2
+        && Array.isArray(captured) && captured.length > 0 && gone
+        ? { ok: true, msg: '吃过路兵成功！黑兵双步冲过头，被你在半路截了下来。' }
+        : { ok: false, msg: '这步没吃到——点白兵，再点它左上方黑兵身后的空格。' };
+    },
+  },
+
+  // ================= 飞行棋 =================
+  {
+    id: 'ludo-1', game: 'ludo', kind: 'move', title: '掷 6 起飞',
+    intro: `<p>飞行棋本站是双人版：你执红，对方执黄，每方四架飞机。轮流掷骰子，点飞机按点数沿轨道前进，<b>四架飞机全部到达终点者胜</b>。</p>
+      <p><b>规则要点：</b>飞机在基地里时，只有掷出 <b>6</b> 才能起飞到轨道起点；掷出 6 还能额外再掷一次。没掷到 6、又没有在轨道上的飞机，就只能跳过这一回合。</p>
+      <p>这一局你掷出了 6！点任意一架红飞机，让它起飞。</p>`,
+    hint: '提示：点基地里任意一架红飞机。',
+    setup: (mod) => ludoSetup([-1, -1, -1, -1], [-1, -1, -1, -1], 6),
+    hintPoints: (state) => [ludoPlaneXY('red', state.planes.red[0], 0)],
+    validate: (ctx) => ctx.result.events && ctx.result.events.takeoff
+      ? { ok: true, msg: '起飞了！掷 6 才能出基地，而且掷 6 还能再掷一次。' }
+      : { ok: false, msg: '这步没起飞——点基地里的红飞机。' },
+  },
+  {
+    id: 'ludo-2', game: 'ludo', kind: 'move', title: '吃子回基地',
+    intro: `<p>飞机落在对方飞机所在的格子上，就把对方<b>吃回基地</b>——它得重新掷 6 才能再起飞，前功尽弃。吃子是飞行棋翻盘的核心手段。</p>
+      <p><b>基本技巧：</b>追飞机时先数格子：对方在你前方 1～6 格内，你就有可能掷到正好的点数吃它；反过来，你的飞机停在对方前方 1～6 格，就是危险位置，能跑就跑、能躲进安全格就躲。</p>
+      <p><b>局面：</b>你掷出了 3，前方第三格正好停着一架黄飞机。点你的红飞机，吃掉它！</p>`,
+    hint: '提示：点轨道上那架红飞机，前进 3 格正好吃掉黄飞机。',
+    setup: (mod) => ludoSetup([11, -1, -1, -1], [40, -1, -1, -1], 3),
+    hintPoints: (state) => [ludoPlaneXY('red', state.planes.red[0], 0)],
+    validate: (ctx) => {
+      const captured = ctx.result.events && ctx.result.events.captured;
+      return Array.isArray(captured) && captured.length > 0
+        ? { ok: true, msg: '吃掉了！黄飞机被打回基地，得重新掷 6 才能起飞。' }
+        : { ok: false, msg: '这步没吃到——点轨道上的红飞机，前进 3 格落点正是黄飞机。' };
+    },
+  },
+  {
+    id: 'ludo-3', game: 'ludo', kind: 'move', title: '安全格',
+    intro: `<p>轨道上有几个<b>安全格</b>（星格和双方的起飞点）：飞机停在安全格上<b>不会被吃</b>，对方落到同一格也只能和你并排站着。</p>
+      <p><b>基本技巧：</b>后面有追兵时，优先把飞机开进安全格；暂时没危险时，别在安全格里赖着不动——竞速才是正事。</p>
+      <p><b>局面：</b>你掷出了 3，前方第三格是安全格，上面还停着一架黄飞机。点红飞机开进去——吃不掉它，但你也安全了。</p>`,
+    hint: '提示：点轨道上的红飞机，前进 3 格落进安全格。',
+    setup: (mod) => ludoSetup([10, -1, -1, -1], [39, -1, -1, -1], 3),
+    hintPoints: (state) => [ludoPlaneXY('red', state.planes.red[0], 0)],
+    validate: (ctx) => {
+      const ev = ctx.result.events || {};
+      const yellowAlive = ctx.result.state.planes.yellow[0] === 39;
+      return ev.to === 13 && yellowAlive && !(ev.captured && ev.captured.length)
+        ? { ok: true, msg: '开进安全格了！黄飞机没被吃，你也不会被吃——安全格里大家和平共处。' }
+        : { ok: false, msg: '这步没进安全格——点轨道上的红飞机，前进 3 格。' };
+    },
+  },
+  {
+    id: 'ludo-4', game: 'ludo', kind: 'move', title: '同色格跳跃',
+    intro: `<p>轨道上的格子有颜色：飞机落在<b>自己颜色的格子</b>上，会沿轨道再向前<b>跳 4 格</b>。这是白送的进度，别浪费。</p>
+      <p><b>规则要点（本站）：</b>相对进度是 4 的倍数（4、8、12……48）时触发跳跃，只跳一次、不连锁；跳跃后的落点照样可以吃子。起飞落到起点不触发。</p>
+      <p><b>局面：</b>你掷出了 3，红飞机前进 3 格正好落在同色格上——点它，看它再跳 4 格！</p>`,
+    hint: '提示：点轨道上的红飞机，前进 3 格落同色格、再跳 4 格。',
+    setup: (mod) => ludoSetup([5, -1, -1, -1], [-1, -1, -1, -1], 3),
+    hintPoints: (state) => [ludoPlaneXY('red', state.planes.red[0], 0)],
+    validate: (ctx) => {
+      const ev = ctx.result.events || {};
+      return ev.jumped && ev.to === 12
+        ? { ok: true, msg: '跳跃成功！落同色格再跳 4 格，一次走了 7 格的路。' }
+        : { ok: false, msg: '这步没跳跃——点轨道上的红飞机，前进 3 格正好落同色格。' };
+    },
+  },
+  {
+    id: 'ludo-5', game: 'ludo', kind: 'move', title: '飞线',
+    intro: `<p>轨道上还有一条<b>飞线</b>：飞机恰好落在飞线入口时，会直接飞越棋盘中心，落到对面的飞线出口，一次跨过一大段路。</p>
+      <p><b>规则要点（本站）：</b>相对进度恰好走到 18 时触发飞线，直接飞到进度 30；只飞一次，落点照样可以吃子。飞线是全场最赚的一步，路过附近时值得为它调整选飞机。</p>
+      <p><b>局面：</b>你掷出了 3，红飞机前进 3 格正好落在飞线入口。点它，飞起来！</p>`,
+    hint: '提示：点轨道上的红飞机，前进 3 格进飞线入口。',
+    setup: (mod) => ludoSetup([15, -1, -1, -1], [-1, -1, -1, -1], 3),
+    hintPoints: (state) => [ludoPlaneXY('red', state.planes.red[0], 0)],
+    validate: (ctx) => {
+      const ev = ctx.result.events || {};
+      return ev.flew && ev.to === 30
+        ? { ok: true, msg: '飞线成功！一次跨过棋盘中心，白赚一大段进度。' }
+        : { ok: false, msg: '这步没飞起来——点轨道上的红飞机，前进 3 格正好是飞线入口。' };
+    },
+  },
+  {
+    id: 'ludo-6', game: 'ludo', kind: 'move', title: '进终点跑道',
+    intro: `<p>飞机绕轨道跑完一圈后，会拐进自己颜色的<b>终点跑道</b>：跑道里只有自己的飞机，对方追不进来，彻底安全。跑道尽头就是终点。</p>
+      <p><b>规则要点：</b>到达终点必须<b>点数刚好</b>——点数太大、超过终点的飞机不能选，只能等小点数或先动别的飞机。四架飞机全部到达终点才算获胜。</p>
+      <p><b>局面：</b>你掷出了 2，红飞机前进 2 格正好拐进终点跑道。点它，回家！</p>`,
+    hint: '提示：点跑道口那架红飞机，前进 2 格进终点跑道。',
+    setup: (mod) => ludoSetup([49, -1, -1, -1], [-1, -1, -1, -1], 2),
+    hintPoints: (state) => [ludoPlaneXY('red', state.planes.red[0], 0)],
+    validate: (ctx) => {
+      const ev = ctx.result.events || {};
+      return ev.to >= 51 && ev.to < 56
+        ? { ok: true, msg: '进跑道了！这里对方追不进来，再走几步到终点，这架飞机就完成了。' }
+        : { ok: false, msg: '这步没进跑道——点跑道口的红飞机，前进 2 格。' };
+    },
+  },
+
+  // ================= 中国跳棋 =================
+  {
+    id: 'checkers-1', game: 'checkers', kind: 'move', title: '单步移动',
+    intro: `<p>中国跳棋在六角星棋盘上玩：你执黑，营地在下方三角，白方营地在上方三角，每方 10 子。<b>先把 10 子全部送进对方营地者胜</b>——不吃子，纯竞速。</p>
+      <p><b>规则要点：</b>轮流走一子。最基本的走法是<b>单步</b>：沿六个方向任意一个，移到相邻的空格。方向不限，往前、往斜、甚至往后都可以，但竞速棋当然要尽量往对方营地方向走。</p>
+      <p><b>局面：</b>你的子还在自家营地门口。点营地前排那枚黑子，再点它前方（上方）的空格，走出营地第一步。</p>`,
+    hint: '提示：点营地前排的黑子，再点它上方的空格。',
+    setup: (mod) => mod.createGame({ pieces: { black: [[-1, 5], [-2, 5]], white: [[1, -5]] } }),
+    hintPoints: () => [{ x: -1, y: 5 }],
+    validate: (ctx) => {
+      const path = ctx.move.path || [];
+      const end = path[path.length - 1] || [];
+      return end[1] === 4
+        ? { ok: true, msg: '走出营地了！单步就是沿六个方向移到相邻空格——但光靠单步太慢，下一课学跳跃。' }
+        : { ok: false, msg: '这步没往前走——点营地前排的黑子，移到它上方的空格。' };
+    },
+  },
+  {
+    id: 'checkers-2', game: 'checkers', kind: 'move', title: '隔子跳跃',
+    intro: `<p>跳棋的“跳”在这里：相邻格有子（<b>不分敌我</b>）、它正后方的格子是空的，就可以<b>隔着它跳过去</b>，一次走两格。被跳过的子不会被吃掉，位置不变。</p>
+      <p><b>基本技巧：</b>跳跃比单步快一倍，所以棋盘上每一枚子都是潜在的跳板——包括对方的子。借对方的子往前跳，是跳棋的日常。</p>
+      <p><b>局面：</b>你的黑子正前方隔着一枚白子，白子后面是棋盘中心。点黑子，再点中心空格，借白子跳过去！</p>`,
+    hint: '提示：点中间的黑子，再点它正上方隔着白子的中心空格。',
+    setup: (mod) => mod.createGame({ pieces: { black: [[0, 2], [2, 2]], white: [[0, 1], [-3, -3]] } }),
+    hintPoints: () => [{ x: 0, y: 2 }],
+    validate: (ctx) => {
+      const path = ctx.move.path || [];
+      const end = path[path.length - 1] || [];
+      return ctx.result.events.jumps >= 1 && end[0] === 0 && end[1] === 0
+        ? { ok: true, msg: '跳过去了！隔子跳跃一次走两格，被跳的白子毫发无损——借子赶路是跳棋的基本功。' }
+        : { ok: false, msg: '这步没跳成——点黑子，再点它正上方隔着白子的中心空格。' };
+    },
+  },
+  {
+    id: 'checkers-3', game: 'checkers', kind: 'move', title: '连跳',
+    intro: `<p>跳完一格之后，如果落点旁边又有子、后面有空格，可以<b>接着再跳</b>——一回合内连跳任意多次，方向可以中途改变，中途也可以随时停下。</p>
+      <p><b>基本技巧：</b>连跳是跳棋最快的赶路方式，一步能跨过大半个棋盘。走子前先扫一遍：我的子旁边有没有“梯子”？梯子的每一级都是隔一格站着的子。</p>
+      <p><b>局面：</b>前方摆着一条梯子（黑白子交错）。点最下面那枚黑子，再点梯子尽头的空格，一口气连跳四次冲到对方营地门口！</p>`,
+    hint: '提示：点最下面的黑子，再点最上方梯子尽头的空格，中间不用逐格点。',
+    setup: (mod) => mod.createGame({ pieces: { black: [[0, 4], [0, 3], [1, -1]], white: [[0, 1], [2, -3]] } }),
+    hintPoints: () => [{ x: 0, y: 4 }],
+    validate: (ctx) => {
+      const path = ctx.move.path || [];
+      const end = path[path.length - 1] || [];
+      if (ctx.result.events.jumps >= 4 && end[0] === 2 && end[1] === -4) {
+        return { ok: true, msg: '连跳四次，一步跨过大半个棋盘！梯子在手，赶路不愁——实战里谁搭好梯子谁占先。' };
+      }
+      return { ok: false, msg: '还没跳到头——点最下面的黑子，直接点梯子尽头的空格，系统会自动连跳。' };
+    },
+  },
+  {
+    id: 'checkers-4', game: 'checkers', kind: 'move', title: '搭桥',
+    intro: `<p>梯子不会自己长出来，要靠<b>搭桥</b>：把一枚子走到队友正前方隔一格的位置，下一回合队友就能踩着它跳过去。搭桥的子自己没前进多少，却让队友一步走两格甚至连跳。</p>
+      <p><b>基本技巧：</b>开局时别把子一股脑往前冲，留子互相垫脚，队伍才能源源不断跳出去；借对方的子搭的桥更赚——他还得小心别给你垫得太顺。</p>
+      <p><b>局面：</b>左边的黑子想往中心走，缺一级台阶。点右边的黑子，把它移到左边队友正前方的空格上，给它搭桥。</p>`,
+    hint: '提示：点右边的黑子，移到左边队友正上方那格。',
+    setup: (mod) => mod.createGame({ pieces: { black: [[0, 2], [1, 1]], white: [[-2, -2]] } }),
+    hintPoints: () => [{ x: 1, y: 1 }],
+    validate: (ctx) => {
+      const path = ctx.move.path || [];
+      const start = path[0] || [];
+      const end = path[path.length - 1] || [];
+      if (start[0] === 1 && start[1] === 1 && end[0] === 0 && end[1] === 1) {
+        return { ok: true, msg: '桥搭好了！下一回合左边的子就能踩着它跳进中心——搭桥一步，队友快两步。' };
+      }
+      return { ok: false, msg: '这课练搭桥——点右边的黑子，移到左边队友正上方的空格，给它垫脚。' };
+    },
+  },
+  {
+    id: 'checkers-5', game: 'checkers', kind: 'move', title: '进营地',
+    intro: `<p>终点是对方营地的 10 个格子：<b>10 子全部进营才算赢</b>，差一子都不行。子一旦进入对方营地，就<b>不能再移出来</b>（可以在营地内部挪位置），所以进营前先想好落点，别把入口堵死。</p>
+      <p><b>基本技巧：</b>进营顺序有讲究：先填营地深处和边角，把入口附近的格子留给后面来的子；最后一子往往是最难进的，别让它在门口干等。</p>
+      <p><b>局面：</b>你的 9 子已经进营，只剩营地门口一格空着、最后一子在门外。把它送进去，赢下这一局！</p>`,
+    hint: '提示：点营地门外那枚黑子，再点营地里空着的那格。',
+    setup: (mod) => mod.createGame({
+      pieces: {
+        black: [...mod.HOME_WHITE.filter(([q, r]) => !(q === 1 && r === -5)), [0, -4]],
+        white: [[-4, 5], [-4, 6]],
+      },
+    }),
+    hintPoints: () => [{ x: 0, y: -4 }],
+    validate: (ctx) => ctx.result.events.winner === 'black'
+      ? { ok: true, msg: '十子全部进营，获胜！记住：进营的子不能再出来，填营地先深后浅、别堵入口。' }
+      : { ok: false, msg: '还没赢——把门外最后一子送进营地空着的那格，十子全进才算获胜。' },
+  },
+  {
+    id: 'checkers-6', game: 'checkers', kind: 'move', title: '别留尾巴',
+    intro: `<p>跳棋最常见的输法不是冲得慢，而是<b>留尾巴</b>：前面的子都快进营了，最后一名还孤零零留在自家营地深处，一步一步往外爬，眼睁睁看着对方先完成。</p>
+      <p><b>基本技巧：</b>时刻盯住自己最靠后的子，优先把它带出来；队伍保持紧凑、互相搭桥，比一两枚子单骑突进重要得多。判断局势也别只看最快的子——看最慢的那个。</p>
+      <p><b>局面：</b>你的子大多已经出发，唯独营地最深处（底部尖角）还留着一枚尾巴。点它，借前面的队友跳出来！</p>`,
+    hint: '提示：点营地最深处尖角那枚黑子，再点它上方隔着队友的空格。',
+    setup: (mod) => mod.createGame({ pieces: { black: [[-4, 8], [-4, 7], [0, -2], [1, -3]], white: [[0, 2]] } }),
+    hintPoints: () => [{ x: -4, y: 8 }],
+    validate: (ctx) => {
+      const path = ctx.move.path || [];
+      const start = path[0] || [];
+      const end = path[path.length - 1] || [];
+      if (start[0] === -4 && start[1] === 8 && end[1] < 8) {
+        return { ok: true, msg: '尾巴带出来了！先顾最慢的子，队伍才不会被最后一子拖输——这是跳棋的第一纪律。' };
+      }
+      return { ok: false, msg: '先别动前面的子——点营地尖角里那枚尾巴，把它带出来。' };
+    },
+  },
 ];
 
 export function lessonsFor(game) {
@@ -802,13 +1242,38 @@ export function createTutorialRunner(container) {
     if (typeof runner.onProgress === 'function') runner.onProgress();
   }
 
-  // 象棋：点选棋子 → 再点目标点，合成一个着法
-  function xiangqiMoveFromClick(x, y) {
-    const p = state.board[y * 9 + x];
-    const myColor = 'red'; // 教程里始终执红
+  // 选子走子：点选棋子 → 再点目标点，合成一个着法
+  const TUT_COLOR = { xiangqi: 'red', chess: 'white', checkers: 'black' };
+  function selectMoveFromClick(x, y) {
+    let p = null;
+    if (lesson.game === 'checkers') {
+      // 中国跳棋轴向坐标：x=q, y=r
+      for (const c of ['black', 'white']) {
+        if ((state.pieces[c] || []).some(([q, r]) => q === x && r === y)) p = { c };
+      }
+    } else {
+      const width = lesson.game === 'xiangqi' ? 9 : 8;
+      p = state.board[y * width + x];
+    }
+    const myColor = TUT_COLOR[lesson.game];
     if (selected) {
       if (selected.x === x && selected.y === y) return { action: 'deselect' };
       if (p && p.c === myColor) return { action: 'select', point: { x, y } };
+      if (lesson.game === 'checkers') {
+        const paths = mod.legalMoves(state).filter((m) =>
+          m.path && m.path[0][0] === selected.x && m.path[0][1] === selected.y
+          && m.path[m.path.length - 1][0] === x && m.path[m.path.length - 1][1] === y);
+        if (!paths.length) return { action: 'none' };
+        paths.sort((a, b) => b.path.length - a.path.length);
+        return { action: 'move', move: paths[0] };
+      }
+      if (lesson.game === 'chess') {
+        const variants = mod.legalMoves(state).filter((m) =>
+          m.from[0] === selected.x && m.from[1] === selected.y && m.to[0] === x && m.to[1] === y);
+        if (!variants.length) return { action: 'none' };
+        // 教程升变默认升后
+        return { action: 'move', move: variants.find((m) => m.promotion === 'q') || variants[0] };
+      }
       return { action: 'move', move: { from: [selected.x, selected.y], to: [x, y] } };
     }
     if (p && p.c === myColor) return { action: 'select', point: { x, y } };
@@ -840,14 +1305,28 @@ export function createTutorialRunner(container) {
 
     // kind === 'move'
     let move;
-    if (lesson.game === 'xiangqi') {
-      const act = xiangqiMoveFromClick(x, y);
+    if (lesson.game === 'ludo') {
+      // 飞行棋教程：局面已掷好骰子，点红方飞机移动
+      const planes = state.planes.red || [];
+      move = null;
+      for (const m of mod.legalMoves(state)) {
+        if (typeof m.plane !== 'number') continue;
+        const pos = ludoPlaneXY('red', planes[m.plane], m.plane);
+        if (Math.round(pos.x) === x && Math.round(pos.y) === y) { move = m; break; }
+      }
+      if (!move) { feedback('点一架可以移动的红飞机。', false); return; }
+    } else if (lesson.game === 'xiangqi' || lesson.game === 'chess' || lesson.game === 'checkers') {
+      const act = selectMoveFromClick(x, y);
       if (act.action === 'select') {
         selected = act.point;
         sound.play('select');
-        const legal = mod.legalMoves(state).filter(
-          (m) => m.from[0] === selected.x && m.from[1] === selected.y);
-        board.setMeta({ selected, hints: legal.map((m) => ({ x: m.to[0], y: m.to[1] })) });
+        const legal = mod.legalMoves(state);
+        const hints = lesson.game === 'checkers'
+          ? legal.filter((m) => m.path && m.path[0][0] === selected.x && m.path[0][1] === selected.y)
+              .map((m) => { const e = m.path[m.path.length - 1]; return { x: e[0], y: e[1] }; })
+          : legal.filter((m) => m.from && m.from[0] === selected.x && m.from[1] === selected.y)
+              .map((m) => ({ x: m.to[0], y: m.to[1] }));
+        board.setMeta({ selected, hints });
         return;
       }
       if (act.action === 'deselect') {
@@ -856,7 +1335,7 @@ export function createTutorialRunner(container) {
         return;
       }
       if (act.action === 'none') {
-        feedback('先点一枚自己的红子。', false);
+        feedback('先点一枚自己的棋子。', false);
         return;
       }
       move = act.move;

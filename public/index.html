@@ -3,16 +3,17 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<meta name="description" content="棋友汇——在线象棋、围棋、五子棋真人对战：快速匹配、房间对战、人机对战、新手教程。">
-<title>棋友汇 · 在线象棋 围棋 五子棋</title>
+<meta name="description" content="棋友汇——在线五子棋、象棋、围棋、井字棋、国际象棋、跳棋、飞行棋真人对战：快速匹配、房间对战、人机对战、新手教程。">
+<title>棋友汇 · 在线棋类对战</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23111'/%3E%3Ccircle cx='12' cy='11' r='5' fill='%23444'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=20261212b">
-<link rel="stylesheet" href="seal-font.css?v=20261212b">
+<link rel="stylesheet" href="style.css?v=20261212c">
+<link rel="stylesheet" href="seal-font.css?v=20261212c">
 </head>
 <body>
 <header class="topbar">
-  <div class="brand"><span class="brand-mark">♞</span> 棋友汇 <span class="brand-sub">象棋 · 围棋 · 五子棋</span></div>
+  <div class="brand"><span class="brand-mark">♞</span> 棋友汇 <span class="brand-sub">七种棋 · 真人对战</span></div>
   <div class="top-right">
+    <span id="daily-quote" class="daily-quote"></span>
     <span class="conn" title="连接状态"><span id="conn-dot" class="conn-dot offline"></span><span id="conn-text">未连接</span></span>
     <button id="btn-tutorial-home" class="btn small ghost">新手教程</button>
     <a class="btn small ghost" href="/blog/">棋谱博客</a>
@@ -89,6 +90,74 @@
           <button class="btn ghost" data-action="tutorial">新手教程</button>
         </div>
       </article>
+      <article class="game-card" data-game="tictactoe">
+        <div class="game-icon" aria-hidden="true"><span class="ttt-x">✕</span><span class="ttt-o">○</span></div>
+        <h2>井字棋</h2>
+        <p class="game-desc">3×3 小棋盘，× 先行。横竖斜连成三子获胜，一分钟一局。</p>
+        <div class="game-actions">
+          <div class="match-row">
+            <button class="btn primary" data-action="match">快速匹配</button>
+          </div>
+          <button class="btn" data-action="create">创建房间</button>
+          <div class="join-row">
+            <input class="join-code" inputmode="numeric" maxlength="6" placeholder="输入 6 位房间码">
+            <button class="btn" data-action="join">加入</button>
+          </div>
+          <button class="btn" data-action="ai">人机对战</button>
+          <button class="btn ghost" data-action="tutorial">新手教程</button>
+        </div>
+      </article>
+      <article class="game-card" data-game="chess">
+        <div class="game-icon" aria-hidden="true"><span class="chess-icon white">♞</span><span class="chess-icon black">♟</span></div>
+        <h2>国际象棋</h2>
+        <p class="game-desc">白先黑后，王车易位、吃过路兵、兵升变全规则。将死对方获胜。</p>
+        <div class="game-actions">
+          <div class="match-row">
+            <button class="btn primary" data-action="match">快速匹配</button>
+          </div>
+          <button class="btn" data-action="create">创建房间</button>
+          <div class="join-row">
+            <input class="join-code" inputmode="numeric" maxlength="6" placeholder="输入 6 位房间码">
+            <button class="btn" data-action="join">加入</button>
+          </div>
+          <button class="btn" data-action="ai">人机对战</button>
+          <button class="btn ghost" data-action="tutorial">新手教程</button>
+        </div>
+      </article>
+      <article class="game-card" data-game="checkers">
+        <div class="game-icon" aria-hidden="true"><span class="stone black"></span><span class="stone white"></span></div>
+        <h2>跳棋</h2>
+        <p class="game-desc">中国跳棋六角星：十子竞速，借子连跳，先全部进驻对方营地获胜。</p>
+        <div class="game-actions">
+          <div class="match-row">
+            <button class="btn primary" data-action="match">快速匹配</button>
+          </div>
+          <button class="btn" data-action="create">创建房间</button>
+          <div class="join-row">
+            <input class="join-code" inputmode="numeric" maxlength="6" placeholder="输入 6 位房间码">
+            <button class="btn" data-action="join">加入</button>
+          </div>
+          <button class="btn" data-action="ai">人机对战</button>
+          <button class="btn ghost" data-action="tutorial">新手教程</button>
+        </div>
+      </article>
+      <article class="game-card" data-game="ludo">
+        <div class="game-icon" aria-hidden="true"><span class="ludo-icon red">✈</span><span class="ludo-icon yellow">✈</span></div>
+        <h2>飞行棋</h2>
+        <p class="game-desc">掷骰起飞，四架飞机竞速回家。掷 6 再来一次，撞上对方打回基地。</p>
+        <div class="game-actions">
+          <div class="match-row">
+            <button class="btn primary" data-action="match">快速匹配</button>
+          </div>
+          <button class="btn" data-action="create">创建房间</button>
+          <div class="join-row">
+            <input class="join-code" inputmode="numeric" maxlength="6" placeholder="输入 6 位房间码">
+            <button class="btn" data-action="join">加入</button>
+          </div>
+          <button class="btn" data-action="ai">人机对战</button>
+          <button class="btn ghost" data-action="tutorial">新手教程</button>
+        </div>
+      </article>
     </div>
 
     <section id="server-zone" class="server-zone">
@@ -110,7 +179,7 @@
         <li><b>在线服务器区</b>：看看有哪些公开房间，直接点“加入”就能和真人对战。</li>
         <li><b>人机对战</b>：点开后先选棋盘大小（小/中/大）、难度（拉完了 → 夯，共五档）和执子；可悔棋，适合练手；卡住时点「棋天大圣指点」，AI 会分析局面推荐一步（真人对战没有此功能）。</li>
         <li><b>对战中</b>：棋盘旁有聊天栏和着法记录；轮到你时棋盘边缘会发光并有提示音；中途离开会先问你确认。</li>
-        <li><b>棋谱博客</b>：想先学规则、看看技巧？点顶栏“棋谱博客”，有象棋、围棋、五子棋的入门科普与实战文章。</li>
+        <li><b>棋谱博客</b>：想先学规则、看看技巧？点顶栏“棋谱博客”，有各种棋的入门科普与实战文章。</li>
       </ol>
     </div>
     <footer class="foot">棋友汇 · 房间列表由 Cloudflare Workers 驱动，实时对局走 MQTT 国内节点</footer>
@@ -135,6 +204,7 @@
         </div>
         <div class="room-actions">
           <button id="btn-pass" class="btn" style="display:none">停一手</button>
+          <button id="btn-dice" class="btn primary" style="display:none">🎲 掷骰</button>
           <button id="btn-undo" class="btn" style="display:none">悔棋</button>
           <button id="btn-guide" class="btn" style="display:none">棋天大圣指点</button>
           <button id="btn-rematch-midgame" class="btn" style="display:none">重开一局</button>
@@ -187,6 +257,6 @@
 <div id="modal-root" hidden></div>
 <div id="toast-root" aria-live="polite"></div>
 <script src="mqtt.min.js"></script>
-<script type="module" src="app.js?v=20261212b"></script>
+<script type="module" src="app.js?v=20261212c"></script>
 </body>
 </html>

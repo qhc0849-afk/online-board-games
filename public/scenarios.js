@@ -5,7 +5,7 @@
 // （见总协调人的接入代码片段），本模块只暴露数据与执行器，不改 app.js。
 // 局面与解法均已在 Node 下对 shared/* 逐手验证（见 /tmp/verify-scenarios.mjs）。
 
-import { createBoard } from './boards.js';
+import { createBoard, ludoPlaneXY } from './boards.js';
 import { sound } from './sound.js';
 import { loadShared } from './tutorial.js';
 
@@ -343,6 +343,252 @@ export const SCENARIOS = [
       return {};
     },
   },
+  // ================= 井字棋 =================
+  {
+    id: 'tictactoe-sc1', game: 'tictactoe', level: 3, title: '残局取胜：做叉子',
+    intro: `<p>黑棋占了左上、右下两个对角，白棋占了中心和右上角。轮到黑走。</p>
+      <p>一步做出两个三连威胁叫<b>叉子</b>：对方一手只能堵一头，另一头下一手就赢。找到那个角，做出叉子后稳稳收官。对手是 3 档“人上人”电脑，它会堵三连，但防不住双威胁。</p>`,
+    goal: '目标：做出叉子（双威胁），随后三连获胜。',
+    hint: '提示：点左下角——左列和底行会同时变成两子一线。',
+    setup: (mod) => setupMoves(mod, [
+      { x: 0, y: 0 }, { x: 1, y: 1 }, { x: 2, y: 2 }, { x: 2, y: 0 },
+    ]),
+    check: (ctx) => {
+      const st = ctx.mod.status(ctx.result.state);
+      if (st.phase === 'finished' && st.winner === 'black') {
+        return { done: true, msg: '三连获胜！叉子一出，白棋堵住一头、另一头还是输了。' };
+      }
+      // 双威胁判定：黑棋下一步能三连的空点 >= 2
+      const b = ctx.result.state.board;
+      const lines = [
+        [[0, 0], [1, 0], [2, 0]], [[0, 1], [1, 1], [2, 1]], [[0, 2], [1, 2], [2, 2]],
+        [[0, 0], [0, 1], [0, 2]], [[1, 0], [1, 1], [1, 2]], [[2, 0], [2, 1], [2, 2]],
+        [[0, 0], [1, 1], [2, 2]], [[2, 0], [1, 1], [0, 2]],
+      ];
+      const pts = new Set();
+      for (const line of lines) {
+        let mine = 0, empty = null;
+        for (const [x, y] of line) {
+          const v = b[y * 3 + x];
+          if (v === 1) mine++;
+          else if (v === 0) empty = x + ',' + y;
+        }
+        if (mine === 2 && empty) pts.add(empty);
+      }
+      if (pts.size >= 2) {
+        return { msg: '叉子做成了！两个三连威胁同时成立，白棋只能堵一个——下一手补另一个就赢。' };
+      }
+      return {};
+    },
+    checkAi: (ctx) => {
+      const st = ctx.mod.status(ctx.state);
+      if (st.phase === 'finished' && st.winner === 'white') {
+        return { fail: true, msg: '白棋三连获胜了——先做出叉子再进攻，别给对手先连成的机会。点“重新开始”再试一次。' };
+      }
+      if (st.phase === 'finished' && st.winner === 'draw') {
+        return { fail: true, msg: '和棋了——这局本来能靠叉子取胜。点“重新开始”，第一手点左下角。' };
+      }
+      return {};
+    },
+  },
+  {
+    id: 'tictactoe-sc2', game: 'tictactoe', level: 3, title: '守和：堵住三连',
+    intro: `<p>白棋第一行已经占了两格，只差一格就三连。轮到黑走。</p>
+      <p><b>冲三必须马上堵</b>，晚一手就输。堵住之后局面就稳了：之后每手先扫八条线，自己能赢就赢、对方能赢就堵，把这局守成和棋（赢下来也算完成）。</p>`,
+    goal: '目标：堵住白棋的三连，守和（或取胜）。',
+    hint: '提示：第一步堵第一行最右边一格；之后对方两子一线就堵哪头。',
+    setup: (mod) => setupMoves(mod, [
+      { x: 0, y: 1 }, { x: 0, y: 0 }, { x: 1, y: 1 }, { x: 1, y: 0 },
+      { x: 1, y: 2 }, { x: 2, y: 1 },
+    ]),
+    check: (ctx) => {
+      const st = ctx.mod.status(ctx.result.state);
+      if (st.phase === 'finished' && st.winner === 'draw') {
+        return { done: true, msg: '守和成功！堵住三连、步步不漏，井字棋防守就这么打。' };
+      }
+      if (st.phase === 'finished' && st.winner === 'black') {
+        return { done: true, msg: '还赢了！守住三连后反客为主，漂亮。' };
+      }
+      return {};
+    },
+    checkAi: (ctx) => {
+      const st = ctx.mod.status(ctx.state);
+      if (st.phase === 'finished' && st.winner === 'white') {
+        return { fail: true, msg: '白棋三连获胜了——对方两子一线必须马上堵。点“重新开始”再试一次。' };
+      }
+      if (st.phase === 'finished' && st.winner === 'draw') {
+        return { done: true, msg: '守和成功！堵住三连、步步不漏，井字棋防守就这么打。' };
+      }
+      return {};
+    },
+  },
+
+  // ================= 国际象棋 =================
+  {
+    id: 'chess-sc1', game: 'chess', level: 3, title: '一步杀：后吃 f7 将死',
+    intro: `<p>开局走了：兵 e4、兵 e5，象 c4、马 c6，后 h5、马 f6。白后和白象两条线同时瞄着黑方 f7 兵——那是黑王身边最脆弱的一格，只有黑王自己守着。</p>
+      <p><b>杀法：</b>白后吃掉 f7 兵将军，后有象保护，黑王吃不掉后，也无路可逃，一步将死。这是初学者最常见的将死套路（常叫“学者将死”），认识它，也要学会防它。</p>`,
+    goal: '目标：一步将死黑王（后吃 f7 兵）。',
+    hint: '提示：先点右边线上的白后，再点黑王左下方那个兵（f7）。',
+    setup: (mod) => setupMoves(mod, [
+      { from: [4, 6], to: [4, 4] }, { from: [4, 1], to: [4, 3] },
+      { from: [5, 7], to: [2, 4] }, { from: [1, 0], to: [2, 2] },
+      { from: [3, 7], to: [7, 3] }, { from: [6, 0], to: [5, 2] },
+    ]),
+    check: (ctx) => {
+      const st = ctx.mod.status(ctx.result.state);
+      if (st.phase === 'finished' && st.winner === 'white') {
+        return { done: true, msg: '将死！后吃 f7、象在后面保护，黑王吃不掉也逃不掉——学者将死就是这一招。' };
+      }
+      return { msg: '这步没能将死——杀招是白后吃掉黑王左下方的 f7 兵，再想想。' };
+    },
+  },
+  {
+    id: 'chess-sc2', game: 'chess', level: 1, title: '残局：车杀王',
+    intro: `<p>残局，轮到白走。白方只剩王和一车，黑方只剩一个王——这是国际象棋最基础的胜势残局：<b>单车杀单王</b>。对手是 1 档“拉完了”电脑。</p>
+      <p><b>赢法思路：</b>用车把黑王往边线和角落赶，自己的王跟上来帮忙封路；黑王被逼到角落附近时，车沿边线将军就是将死。小心别把黑王逼到无路可走又没被将军——那叫<b>逼和</b>，到手的胜利就飞了。</p>
+      <p>这个局面其实一步就能杀：白王已经封住了黑王的两条退路，车只要移到黑王正下方那条纵线将军，黑王就无路可逃。找不到也没关系，慢慢赶王也能赢——走错了可以点“重新开始”。</p>`,
+    goal: '目标：将死黑王，赢下残局（小心逼和）。',
+    hint: '提示：车从右下角横移到最左边一线（黑王正下方）将军，黑王退路已被白王封死。',
+    setup: (mod) => {
+      const board = new Array(64).fill(null);
+      const put = (x, y, t, c) => { board[y * 8 + x] = { t, c }; };
+      put(0, 0, 'k', 'black');
+      put(2, 1, 'k', 'white');
+      put(7, 7, 'r', 'white');
+      return mod.createGame({
+        board, turn: 'white',
+        castling: { whiteK: false, whiteQ: false, blackK: false, blackQ: false },
+      });
+    },
+    check: (ctx) => {
+      const st = ctx.mod.status(ctx.result.state);
+      if (st.phase === 'finished' && st.winner === 'white') {
+        return { done: true, msg: '将死！车赶王、王封路——单车杀单王就是这么赢的。' };
+      }
+      if (st.phase === 'finished' && st.winner === 'draw') {
+        return { fail: true, msg: '逼和了！黑王无路可走又没被将军，到手的胜利飞了——将军收官前先确认黑王还有没有逃格。点“重新开始”再试一次。' };
+      }
+      return {};
+    },
+    checkAi: (ctx) => {
+      const st = ctx.mod.status(ctx.state);
+      if (st.phase === 'finished' && st.winner === 'draw') {
+        return { fail: true, msg: '和棋了——单车杀单王要步步紧逼，别让黑王溜回中心。点“重新开始”再试一次。' };
+      }
+      return {};
+    },
+  },
+
+  // ================= 飞行棋 =================
+  {
+    id: 'ludo-sc1', game: 'ludo', level: 3, title: '竞速到家',
+    intro: `<p>终局竞速：你的四架红飞机已经有三架到达终点，最后一架停在终点跑道尽头，只差 <b>1 格</b>；黄方还有一架飞机在轨道上追赶。</p>
+      <p><b>规则要点：</b>到达终点必须点数刚好——掷出 1 才能进终点，点数太大这架飞机动不了（掷 6 还能再掷）。系统会自动帮你掷骰子，掷出能走的点数后点飞机移动。抢在黄方追上之前，把最后一架送到终点！</p>`,
+    goal: '目标：把最后一架红飞机送到终点（需掷出 1），四架全到获胜。',
+    hint: '提示：掷出 1 时点跑道尽头那架红飞机；点数太大动不了就等下一回合。',
+    setup: (mod) => ({
+      turn: 'red', dice: null,
+      planes: { red: [55, 56, 56, 56], yellow: [45, -1, -1, -1] },
+      moveCount: 0, winner: null, lastMove: null, rngState: 987654,
+    }),
+    check: (ctx) => {
+      const st = ctx.mod.status(ctx.result.state);
+      if (st.phase === 'finished' && st.winner === 'red') {
+        return { done: true, msg: '到家了！四架飞机全部到达终点，红方获胜——终点必须点数刚好，这次运气站在你这边。' };
+      }
+      return {};
+    },
+    checkAi: (ctx) => {
+      const st = ctx.mod.status(ctx.state);
+      if (st.phase === 'finished' && st.winner === 'yellow') {
+        return { fail: true, msg: '黄方先完成了——竞速局里点数刚好最关键。点“重新开始”再试一次。' };
+      }
+      return {};
+    },
+  },
+  {
+    id: 'ludo-sc2', game: 'ludo', level: 3, title: '吃子翻盘',
+    intro: `<p>黄方一架飞机已经跑了大半圈，遥遥领先；你的红飞机正好在它身后 3 格。这一回合你掷出了 <b>3</b>！</p>
+      <p><b>翻盘点：</b>吃掉这架领先的黄飞机，它就得回基地重新掷 6 起飞，领先优势一夜回到解放前。点对飞机，别把点数浪费在别的飞机上。</p>`,
+    goal: '目标：吃掉领先的那架黄飞机，把它打回基地。',
+    hint: '提示：点黄飞机身后那架红飞机，前进 3 格正好吃掉它。',
+    setup: (mod) => ({
+      turn: 'red', dice: 3,
+      planes: { red: [11, 30, -1, -1], yellow: [40, 20, -1, -1] },
+      moveCount: 0, winner: null, lastMove: null, rngState: 24680,
+    }),
+    check: (ctx) => {
+      const captured = ctx.result.events && ctx.result.events.captured;
+      if (Array.isArray(captured) && captured.some((c) => c.color === 'yellow' && c.plane === 0)) {
+        return { done: true, msg: '吃掉了！领先的黄飞机被打回基地——飞行棋翻盘就靠这一口。' };
+      }
+      if (Array.isArray(captured) && captured.length > 0) {
+        return { msg: '吃到了一架，但不是领先的那架——目标是跑在最前面那架黄飞机。' };
+      }
+      return { msg: '这步没吃到领先的黄飞机——它可能要跑了，追上去再找机会，或点“重新开始”。' };
+    },
+  },
+
+  // ================= 中国跳棋 =================
+  {
+    id: 'checkers-sc1', game: 'checkers', level: 2, title: '连跳冲刺',
+    intro: `<p>你的子已经在中场搭好了一条梯子：从最下面那枚黑子出发，隔子连跳一路通到对方营地里面。白方只剩几子在你的营地里磨蹭，暂时构不成威胁。</p>
+      <p><b>关键点：</b>连跳一回合可以跳任意多次——点梯子最下面那枚子，再直接点营地里的落点，一步冲进去。千万别手滑去动梯子上的子，梯子一拆就没了。</p>`,
+    goal: '目标：借梯子连跳，一步把最下面的黑子送进白方营地。',
+    hint: '提示：点最下面的黑子，再点白方营地里梯子尽头的空格。',
+    setup: (mod) => mod.createGame({
+      pieces: {
+        black: [[0, 4], [0, 3], [0, 1], [1, -1], [2, -3], [2, -5]],
+        white: [[-4, 8], [-4, 7], [-3, 7]],
+      },
+    }),
+    check: (ctx) => {
+      const path = ctx.move.path || [];
+      const start = path[0] || [];
+      const end = path[path.length - 1] || [];
+      const inCamp = ctx.mod.HOME_WHITE.some(([q, r]) => q === end[0] && r === end[1]);
+      if (inCamp && ctx.result.events.jumps >= 3) {
+        return { done: true, msg: `连跳 ${ctx.result.events.jumps} 次，一步冲进营地！梯子搭好之后，赶路就是一瞬间的事。` };
+      }
+      const mover = ctx.bag.moverPos || [0, 4];
+      if (!(start[0] === mover[0] && start[1] === mover[1])) {
+        return { fail: true, msg: '梯子被拆了！搭梯子的子不能动——点“重新开始”，只动最下面那枚冲刺的子。' };
+      }
+      ctx.bag.moverPos = end;
+      return { msg: '还没进营地——梯子还在，下一回合继续借它连跳，点营地里的落点。' };
+    },
+  },
+  {
+    id: 'checkers-sc2', game: 'checkers', level: 2, title: '残局竞速',
+    intro: `<p>残局竞速：双方各有 6 子已经进营，剩下 4 子还在中场往对方营地赶。你执黑先行，对手是电脑·NPC 档。</p>
+      <p><b>竞速要点：</b>先把 10 子全部进营者胜。别只顾冲最快的子——盯住自己最靠后的那枚（尾巴），用队友搭桥带它；进营时先填深处、别堵入口。抢在白方之前把 4 子全部送进营地！</p>`,
+    goal: '目标：先于白方把 10 子全部送进对方营地。',
+    hint: '提示：优先推进最靠后的子，借队友和对方的子连跳赶路。',
+    setup: (mod) => {
+      const minus = (camp, empty) => camp.filter(([q, r]) => !empty.some(([a, b]) => a === q && b === r));
+      return mod.createGame({
+        pieces: {
+          black: [...minus(mod.HOME_WHITE, [[1, -5], [2, -5], [3, -5], [4, -5]]), [0, -3], [1, -3], [2, -2], [-1, -2]],
+          white: [...minus(mod.HOME_BLACK, [[-4, 5], [-3, 5], [-2, 5], [-1, 5]]), [0, 3], [-1, 3], [-2, 2], [1, 2]],
+        },
+      });
+    },
+    check: (ctx) => {
+      const st = ctx.mod.status(ctx.result.state);
+      if (st.phase === 'finished' && st.winner === 'black') {
+        return { done: true, msg: '十子全部进营，竞速获胜！残局拼的就是尾巴处理和进营顺序，你都做对了。' };
+      }
+      return {};
+    },
+    checkAi: (ctx) => {
+      const st = ctx.mod.status(ctx.state);
+      if (st.phase === 'finished' && st.winner === 'white') {
+        return { fail: true, msg: '白方先全部进营了——多半是尾巴拖了后腿。点“重新开始”，优先带最靠后的子。' };
+      }
+      return {};
+    },
+  },
 ];
 
 export function scenariosFor(game) {
@@ -374,10 +620,14 @@ export function createScenarioRunner(container) {
   }
 
   function playerColor(scn) {
-    return scn.game === 'xiangqi' ? 'red' : 'black';
+    if (scn.game === 'xiangqi' || scn.game === 'ludo') return 'red';
+    if (scn.game === 'chess') return 'white';
+    return 'black'; // 五子棋/围棋/井字棋/跳棋执黑
   }
   function aiColor(scn) {
-    return scn.game === 'xiangqi' ? 'black' : 'white';
+    if (scn.game === 'xiangqi' || scn.game === 'chess') return 'black';
+    if (scn.game === 'ludo') return 'yellow';
+    return 'white';
   }
 
   function syncBoard(meta = {}) {
@@ -400,6 +650,37 @@ export function createScenarioRunner(container) {
     feedback('', null);
     const next = container.querySelector('.scn-next');
     if (next) next.hidden = true;
+    maybeAutoRollPlayer();
+  }
+
+  // 飞行棋：执行器没有掷骰按钮，玩家回合自动掷骰；
+  // 无飞机可走时自动跳过（掷 6 跳过后仍额外再掷）。
+  function maybeAutoRollPlayer() {
+    if (!scenario || !mod || over || scenario.game !== 'ludo') return;
+    if (state.turn !== playerColor(scenario)) return;
+    if (state.dice !== null) {
+      feedback(`你掷出了 ${state.dice}，点一架可以移动的红飞机。`, null);
+      return;
+    }
+    const result = mod.applyMove(state, { roll: true });
+    state = result.state;
+    syncBoard({ lastMove: { roll: true, dice: state.dice }, hints: [] });
+    const legal = mod.legalMoves(state);
+    if (legal.length === 1 && legal[0].pass) {
+      const dice = state.dice;
+      state = mod.applyMove(state, { pass: true }).state;
+      syncBoard({ hints: [] });
+      if (checkFinishedAfterMove(true)) return;
+      if (state.turn === playerColor(scenario)) {
+        feedback(`你掷出了 ${dice}，没有飞机能走，跳过——掷 6 再掷一次。`, null);
+        maybeAutoRollPlayer();
+      } else {
+        feedback(`你掷出了 ${dice}，没有飞机能走，跳过这一回合。`, null);
+        maybeAiMove();
+      }
+      return;
+    }
+    feedback(`你掷出了 ${state.dice}，点一架可以移动的红飞机。`, null);
   }
 
   function completeScenario(msg) {
@@ -481,16 +762,43 @@ export function createScenarioRunner(container) {
       // 先跑情景判定（失败/完成时给专属提示），再跑通用终局判定
       if (runCheck(scenario.checkAi, { move, stateBefore, result, state, mod, bag })) return;
       if (checkFinishedAfterMove(false)) return;
+      // 飞行棋：电脑掷骰后还要选飞机、掷 6 还要再掷，链式继续；
+      // 回合回到玩家时自动帮玩家掷骰。
+      if (state.turn === aiColor(scenario)) maybeAiMove();
+      else maybeAutoRollPlayer();
     }, 350);
   }
 
-  // 象棋：点选棋子 → 再点目标点，合成一个着法
-  function xiangqiMoveFromClick(x, y) {
-    const p = state.board[y * 9 + x];
-    const myColor = 'red'; // 情景里始终执红
+  // 选子走子（象棋/国际象棋/跳棋）：点选棋子 → 再点目标点，合成一个着法
+  function selectMoveFromClick(x, y) {
+    let p = null;
+    if (scenario.game === 'checkers') {
+      for (const c of ['black', 'white']) {
+        if ((state.pieces[c] || []).some(([q, r]) => q === x && r === y)) p = { c };
+      }
+    } else {
+      const width = scenario.game === 'xiangqi' ? 9 : 8;
+      p = state.board[y * width + x];
+    }
+    const myColor = playerColor(scenario);
     if (selected) {
       if (selected.x === x && selected.y === y) return { action: 'deselect' };
       if (p && p.c === myColor) return { action: 'select', point: { x, y } };
+      if (scenario.game === 'checkers') {
+        const paths = mod.legalMoves(state).filter((m) =>
+          m.path && m.path[0][0] === selected.x && m.path[0][1] === selected.y
+          && m.path[m.path.length - 1][0] === x && m.path[m.path.length - 1][1] === y);
+        if (!paths.length) return { action: 'none' };
+        paths.sort((a, b) => b.path.length - a.path.length);
+        return { action: 'move', move: paths[0] };
+      }
+      if (scenario.game === 'chess') {
+        const variants = mod.legalMoves(state).filter((m) =>
+          m.from[0] === selected.x && m.from[1] === selected.y && m.to[0] === x && m.to[1] === y);
+        if (!variants.length) return { action: 'none' };
+        // 情景升变默认升后
+        return { action: 'move', move: variants.find((m) => m.promotion === 'q') || variants[0] };
+      }
       return { action: 'move', move: { from: [selected.x, selected.y], to: [x, y] } };
     }
     if (p && p.c === myColor) return { action: 'select', point: { x, y } };
@@ -504,14 +812,35 @@ export function createScenarioRunner(container) {
       return;
     }
     let move;
-    if (scenario.game === 'xiangqi') {
-      const act = xiangqiMoveFromClick(x, y);
+    if (scenario.game === 'ludo') {
+      // 飞行棋：骰子已由执行器自动掷好，点红飞机移动
+      if (state.dice === null) {
+        feedback('正在掷骰子，稍等。', 'bad');
+        return;
+      }
+      const planes = state.planes.red || [];
+      move = null;
+      for (const m of mod.legalMoves(state)) {
+        if (typeof m.plane !== 'number') continue;
+        const pos = ludoPlaneXY('red', planes[m.plane], m.plane);
+        if (Math.round(pos.x) === x && Math.round(pos.y) === y) { move = m; break; }
+      }
+      if (!move) {
+        feedback('点一架可以移动的红飞机。', 'bad');
+        return;
+      }
+    } else if (scenario.game === 'xiangqi' || scenario.game === 'chess' || scenario.game === 'checkers') {
+      const act = selectMoveFromClick(x, y);
       if (act.action === 'select') {
         selected = act.point;
         sound.play('select');
-        const legal = mod.legalMoves(state).filter(
-          (m) => m.from[0] === selected.x && m.from[1] === selected.y);
-        board.setMeta({ selected, hints: legal.map((m) => ({ x: m.to[0], y: m.to[1] })) });
+        const legal = mod.legalMoves(state);
+        const hints = scenario.game === 'checkers'
+          ? legal.filter((m) => m.path && m.path[0][0] === selected.x && m.path[0][1] === selected.y)
+              .map((m) => { const e = m.path[m.path.length - 1]; return { x: e[0], y: e[1] }; })
+          : legal.filter((m) => m.from && m.from[0] === selected.x && m.from[1] === selected.y)
+              .map((m) => ({ x: m.to[0], y: m.to[1] }));
+        board.setMeta({ selected, hints });
         return;
       }
       if (act.action === 'deselect') {
@@ -520,7 +849,7 @@ export function createScenarioRunner(container) {
         return;
       }
       if (act.action === 'none') {
-        feedback('先点一枚自己的红子。', 'bad');
+        feedback('先点一枚自己的棋子。', 'bad');
         return;
       }
       move = act.move;
@@ -544,7 +873,9 @@ export function createScenarioRunner(container) {
     // 先跑情景判定（完成/失败时给专属提示），再跑通用终局判定
     if (runCheck(scenario.check, { move, stateBefore, result, state, mod, bag })) return;
     if (checkFinishedAfterMove(true)) return;
-    maybeAiMove();
+    // 飞行棋掷 6 额外再掷：回合还在玩家时自动掷骰
+    if (state.turn === playerColor(scenario)) maybeAutoRollPlayer();
+    else maybeAiMove();
   }
 
   async function startScenario(game, scenarioId) {
@@ -589,6 +920,7 @@ export function createScenarioRunner(container) {
     });
     state = scenario.setup(mod);
     syncBoard({ lastMove: null });
+    maybeAutoRollPlayer();
 
     wrap.querySelector('.scn-restart').addEventListener('click', () => {
       resetScenario();

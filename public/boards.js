@@ -1,5 +1,86 @@
-// boards.js —— 三棋 Canvas 渲染器（DPR 适配、鼠标+触摸、落子/走子/提子动画）
-// 本模块只负责“画”和“点到了哪个交叉点”，规则判定一律由 shared/* 或调用方负责。
+// boards.js —— Canvas 渲染器（DPR 适配、鼠标+触摸、落子/走子/提子动画）
+// 本模块只负责“画”和“点到了哪个格子/交叉点”，规则判定一律由 shared/* 或调用方负责。
+// 交叉点棋：五子棋/围棋/象棋；格子棋：国际象棋（8×8）、井字棋（3×3）；
+// 飞行棋：15×15 轨道棋盘（红/黄双人）；跳棋：中国跳棋六角星（轴向坐标 q,r）。
+
+export const CELL_GAMES = { chess: 8, tictactoe: 3, ludo: 15 };
+
+// ---------- 中国跳棋六角星几何（轴向坐标，121 格） ----------
+// 白营地在上（r<=-5 的三角），黑营地在下（r>=5），其余四角为彩色三角。
+export const CHECKERS_TRIANGLES = (() => {
+  const top = [];
+  for (let r = -8; r <= -5; r++) {
+    for (let q = -8; q <= 8; q++) {
+      if (q <= 4 && q + r >= -4) top.push([q, r]);
+    }
+  }
+  const rot = ([q, r]) => [-r, q + r];
+  const tris = [];
+  let cur = top;
+  for (let i = 0; i < 6; i++) {
+    tris.push(cur);
+    cur = cur.map(rot);
+  }
+  return tris; // [0]=白营地(上) [3]=黑营地(下)，顺序绕中心
+})();
+export const CHECKERS_CELLS = (() => {
+  const cells = [];
+  for (let q = -8; q <= 8; q++) {
+    for (let r = -8; r <= 8; r++) {
+      if (Math.max(Math.abs(q), Math.abs(r), Math.abs(q + r)) <= 4) cells.push([q, r]);
+    }
+  }
+  for (const tri of CHECKERS_TRIANGLES) cells.push(...tri);
+  return cells; // 61 + 60 = 121
+})();
+
+// ---------- 飞行棋棋盘几何（15×15，红基地左上、黄基地右下） ----------
+// 公共轨道 52 格，绝对位置 0 = 红方入口 (1,6)，26 = 黄方入口 (13,8)。
+export const LUDO_TRACK_XY = (() => {
+  const path = [];
+  const seg = (x0, y0, x1, y1) => {
+    const dx = Math.sign(x1 - x0), dy = Math.sign(y1 - y0);
+    let x = x0, y = y0;
+    path.push([x, y]);
+    while (x !== x1 || y !== y1) { x += dx; y += dy; path.push([x, y]); }
+  };
+  seg(1, 6, 5, 6); seg(6, 5, 6, 0); seg(7, 0, 8, 0); seg(8, 1, 8, 5);
+  seg(9, 6, 14, 6); seg(14, 7, 14, 8); seg(13, 8, 9, 8); seg(8, 9, 8, 14);
+  seg(7, 14, 6, 14); seg(6, 13, 6, 9); seg(5, 8, 0, 8); seg(0, 7, 0, 6);
+  return path; // 52 格
+})();
+const LUDO_BASE_XY = {
+  red: [[1.5, 1.5], [3.5, 1.5], [1.5, 3.5], [3.5, 3.5]],
+  yellow: [[10.5, 10.5], [12.5, 10.5], [10.5, 12.5], [12.5, 12.5]],
+};
+const LUDO_HOME_XY = {
+  red: [[1, 7], [2, 7], [3, 7], [4, 7], [5, 7]],
+  yellow: [[13, 7], [12, 7], [11, 7], [10, 7], [9, 7]],
+};
+const LUDO_FINISH_XY = {
+  red: [[6.15, 6.15], [6.85, 6.15], [6.15, 6.85], [6.85, 6.85]],
+  yellow: [[7.15, 7.15], [7.85, 7.15], [7.15, 7.85], [7.85, 7.85]],
+};
+const LUDO_START_OFFSET = { red: 0, yellow: 26 };
+
+/** 飞行棋飞机进度 -> 棋盘格坐标 {x,y}（基地/终点为小数坐标）。 */
+export function ludoPlaneXY(color, progress, planeIdx = 0) {
+  if (progress < 0) {
+    const [x, y] = LUDO_BASE_XY[color][planeIdx % 4];
+    return { x, y };
+  }
+  if (progress >= 56) {
+    const [x, y] = LUDO_FINISH_XY[color][planeIdx % 4];
+    return { x, y };
+  }
+  if (progress >= 51) {
+    const [x, y] = LUDO_HOME_XY[color][progress - 51];
+    return { x, y };
+  }
+  const abs = (LUDO_START_OFFSET[color] + progress) % 52;
+  const [x, y] = LUDO_TRACK_XY[abs];
+  return { x, y };
+}
 
 // ---------- 棋盘状态归一化 ----------
 // 返回 { pieces: [{x, y, color: 'black'|'white'|'red', piece?: {t,c}}], turn }
@@ -11,7 +92,44 @@
 export function normalizeBoard(game, state) {
   const pieces = [];
   if (!state) return { pieces, turn: null };
-  if (game === 'xiangqi') {
+  if (game === 'chess') {
+    const b = state.board || [];
+    for (let i = 0; i < 64; i++) {
+      const p = b[i];
+      if (p) pieces.push({ x: i % 8, y: Math.floor(i / 8), color: p.c, piece: p });
+    }
+  } else if (game === 'checkers') {
+    // 中国跳棋：state.pieces = { black: [[q,r]×10], white: [[q,r]×10] }
+    for (const color of ['black', 'white']) {
+      const arr = (state.pieces && state.pieces[color]) || [];
+      for (const [q, r] of arr) pieces.push({ x: q, y: r, color, piece: { c: color } });
+    }
+  } else if (game === 'tictactoe') {
+    const b = state.board || [];
+    for (let i = 0; i < 9; i++) {
+      if (b[i] === 1) pieces.push({ x: i % 3, y: Math.floor(i / 3), color: 'black' });
+      else if (b[i] === 2) pieces.push({ x: i % 3, y: Math.floor(i / 3), color: 'white' });
+    }
+  } else if (game === 'ludo') {
+    for (const color of ['red', 'yellow']) {
+      const planes = (state.planes && state.planes[color]) || [];
+      planes.forEach((progress, i) => {
+        const { x, y } = ludoPlaneXY(color, progress, i);
+        pieces.push({ x, y, color, plane: i, progress, id: `${color}-${i}` });
+      });
+    }
+    // 同格多架飞机错开一点，免得完全重叠看不见
+    const seen = new Map();
+    for (const p of pieces) {
+      const key = p.x + ',' + p.y;
+      const n = seen.get(key) || 0;
+      seen.set(key, n + 1);
+      if (n > 0 && Number.isInteger(p.x)) {
+        p.x += (n % 2 === 0 ? -0.18 : 0.18);
+        p.y += (n < 2 ? -0.18 : 0.18);
+      }
+    }
+  } else if (game === 'xiangqi') {
     const b = state.board || [];
     for (let i = 0; i < 90; i++) {
       const p = b[i];
@@ -79,27 +197,67 @@ export function createBoard(canvas, opts = {}) {
   const onHover = typeof opts.onHover === 'function' ? opts.onHover : () => {};
 
   // ---------- 布局 ----------
+  function isCellGame() { return currentGame in CELL_GAMES; }
+
   function computeLayout() {
     const rect = canvas.getBoundingClientRect();
     const cssW = Math.max(240, rect.width || 320);
-    const cols = currentGame === 'xiangqi' ? 9 : size;
-    const rows = currentGame === 'xiangqi' ? 10 : size;
-    const pad = Math.max(18, Math.round(cssW * 0.055));
-    const cell = (cssW - pad * 2) / (cols - 1);
-    const cssH = pad * 2 + cell * (rows - 1);
-    layout = { pad, cell, w: cssW, h: cssH, cols, rows, ox: pad, oy: pad };
+    if (currentGame === 'checkers') {
+      // 六角星：横向跨度约 20.8u，纵向 24u（u 为轴向单位）
+      const u = cssW / 23;
+      const h = u * 25.8;
+      layout = { pad: 0, cell: u * 1.9, u, w: cssW, h, cols: 17, rows: 17, ox: 0, oy: 0, cx: cssW / 2, cy: h / 2 };
+    } else if (isCellGame()) {
+      const n = CELL_GAMES[currentGame];
+      const cell = cssW / n;
+      layout = { pad: 0, cell, w: cssW, h: cssW, cols: n, rows: n, ox: 0, oy: 0 };
+    } else {
+      const cols = currentGame === 'xiangqi' ? 9 : size;
+      const rows = currentGame === 'xiangqi' ? 10 : size;
+      const pad = Math.max(18, Math.round(cssW * 0.055));
+      const cell = (cssW - pad * 2) / (cols - 1);
+      const cssH = pad * 2 + cell * (rows - 1);
+      layout = { pad, cell, w: cssW, h: cssH, cols, rows, ox: pad, oy: pad };
+    }
     dpr = Math.min(window.devicePixelRatio || 1, 3);
-    canvas.width = Math.round(cssW * dpr);
-    canvas.height = Math.round(cssH * dpr);
-    canvas.style.height = cssH + 'px';
+    canvas.width = Math.round(layout.w * dpr);
+    canvas.height = Math.round(layout.h * dpr);
+    canvas.style.height = layout.h + 'px';
   }
 
   function pointToPixel(x, y) {
+    if (currentGame === 'checkers') {
+      return {
+        px: layout.cx + Math.sqrt(3) * layout.u * (x + y / 2),
+        py: layout.cy + 1.5 * layout.u * y,
+      };
+    }
+    if (isCellGame()) {
+      return { px: (x + 0.5) * layout.cell, py: (y + 0.5) * layout.cell };
+    }
     return { px: layout.ox + x * layout.cell, py: layout.oy + y * layout.cell };
   }
 
   function pixelToPoint(clientX, clientY) {
     const rect = canvas.getBoundingClientRect();
+    if (currentGame === 'checkers') {
+      const px = clientX - rect.left;
+      const py = clientY - rect.top;
+      let best = null;
+      let bestD = layout.u * 0.95;
+      for (const [q, r] of CHECKERS_CELLS) {
+        const c = pointToPixel(q, r);
+        const d = Math.hypot(c.px - px, c.py - py);
+        if (d < bestD) { bestD = d; best = { x: q, y: r }; }
+      }
+      return best;
+    }
+    if (isCellGame()) {
+      const ix = Math.floor((clientX - rect.left) / layout.cell);
+      const iy = Math.floor((clientY - rect.top) / layout.cell);
+      if (ix < 0 || iy < 0 || ix >= layout.cols || iy >= layout.rows) return null;
+      return { x: ix, y: iy };
+    }
     const x = (clientX - rect.left - layout.ox) / layout.cell;
     const y = (clientY - rect.top - layout.oy) / layout.cell;
     const ix = Math.round(x);
@@ -111,7 +269,9 @@ export function createBoard(canvas, opts = {}) {
 
   // ---------- 动画循环 ----------
   function needsLoop() {
-    return anims.length > 0 || meta.myTurn || (meta.suggest && meta.suggest.length > 0);
+    return anims.length > 0 || meta.myTurn
+      || (meta.suggest && meta.suggest.length > 0)
+      || (meta.movable && meta.movable.length > 0);
   }
 
   function startLoop() {
@@ -138,6 +298,24 @@ export function createBoard(canvas, opts = {}) {
   function setState(state, newMeta = {}) {
     Object.assign(meta, newMeta);
     const { pieces: next } = normalizeBoard(currentGame, state);
+    // 飞行棋按飞机 id 差分（同格多架、同色多架都不能按位置比）
+    if (currentGame === 'ludo') {
+      const prevById = new Map(pieces.map((p) => [p.id, p]));
+      const now2 = performance.now();
+      for (const a of next) {
+        const prev = prevById.get(a.id);
+        if (prev && (prev.x !== a.x || prev.y !== a.y)) {
+          anims.push({
+            kind: 'slide', piece: a, from: { x: prev.x, y: prev.y },
+            to: { x: a.x, y: a.y }, t0: now2, dur: 380,
+          });
+        }
+      }
+      anims = anims.filter((a) => now2 - a.t0 < a.dur + 50);
+      pieces = next;
+      requestRender();
+      return;
+    }
     const key = (p) => p.x + ',' + p.y;
     const prevMap = new Map(pieces.map((p) => [key(p), p]));
     const nextMap = new Map(next.map((p) => [key(p), p]));
@@ -148,8 +326,8 @@ export function createBoard(canvas, opts = {}) {
     const added = next.filter((p) => !prevMap.has(key(p)));
     const usedRemoved = new Set();
     for (const a of added) {
-      // 象棋走子：同色同类棋子从别处消失 → 滑动
-      if (currentGame === 'xiangqi' && a.piece) {
+      // 象棋/国际象棋/跳棋走子：同色同类棋子从别处消失 → 滑动
+      if ((currentGame === 'xiangqi' || currentGame === 'chess' || currentGame === 'checkers') && a.piece) {
         const mover = removed.find(
           (r) => !usedRemoved.has(r) && r.piece && r.piece.t === a.piece.t && r.piece.c === a.piece.c
         );
@@ -365,9 +543,286 @@ export function createBoard(canvas, opts = {}) {
     void light;
   }
 
+  // ---------- 格子棋盘面 ----------
+  function drawCellBoard() {
+    const { cell } = layout;
+    if (currentGame === 'chess') {
+      for (let y = 0; y < 8; y++) {
+        for (let x = 0; x < 8; x++) {
+          ctx.fillStyle = (x + y) % 2 === 0 ? '#eed9a8' : '#9a6b35';
+          ctx.fillRect(x * cell, y * cell, cell + 1, cell + 1);
+        }
+      }
+      if (currentGame === 'chess') {
+        ctx.font = `${Math.max(9, cell * 0.24)}px sans-serif`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        for (let i = 0; i < 8; i++) {
+          ctx.fillStyle = i % 2 === 0 ? '#9a6b35' : '#eed9a8';
+          ctx.fillText(String(8 - i), 3, i * cell + 2);
+          ctx.fillStyle = (7 + i) % 2 === 0 ? '#9a6b35' : '#eed9a8';
+          ctx.fillText('abcdefgh'[i], i * cell + cell - cell * 0.24, 8 * cell - cell * 0.3);
+        }
+      }
+    } else if (currentGame === 'tictactoe') {
+      drawWoodBackground();
+      ctx.strokeStyle = '#3a2410';
+      ctx.lineWidth = Math.max(4, cell * 0.045);
+      ctx.lineCap = 'round';
+      for (let i = 1; i < 3; i++) {
+        ctx.beginPath();
+        ctx.moveTo(i * cell, cell * 0.12);
+        ctx.lineTo(i * cell, layout.h - cell * 0.12);
+        ctx.moveTo(cell * 0.12, i * cell);
+        ctx.lineTo(layout.w - cell * 0.12, i * cell);
+        ctx.stroke();
+      }
+    } else if (currentGame === 'ludo') {
+      drawLudoBoard();
+    }
+    ctx.strokeStyle = 'rgba(40,22,8,0.85)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(1, 1, layout.w - 2, layout.h - 2);
+  }
+
+  function drawLudoBoard() {
+    const { cell } = layout;
+    ctx.fillStyle = '#f3e9d2';
+    ctx.fillRect(0, 0, layout.w, layout.h);
+    // 基地
+    const base = (x0, y0, color) => {
+      ctx.fillStyle = color;
+      ctx.globalAlpha = 0.24;
+      ctx.fillRect(x0 * cell, y0 * cell, 6 * cell, 6 * cell);
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = 'rgba(58,36,16,0.6)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(x0 * cell + 3, y0 * cell + 3, 6 * cell - 6, 6 * cell - 6);
+      for (const [bx, by] of [[1.5, 1.5], [3.5, 1.5], [1.5, 3.5], [3.5, 3.5]]) {
+        const { px, py } = pointToPixel(x0 + bx, y0 + by);
+        ctx.fillStyle = '#fffaf0';
+        ctx.beginPath();
+        ctx.arc(px, py, cell * 0.52, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = color;
+        ctx.stroke();
+      }
+    };
+    base(0, 0, '#c0392b');
+    base(9, 9, '#d4a017');
+    // 轨道格
+    const SAFE = new Set([0, 8, 13, 21, 26, 34, 39, 47]);
+    LUDO_TRACK_XY.forEach(([x, y], abs) => {
+      let fill = '#fffaf0';
+      if (abs % 4 === 0) fill = '#e8a49c'; // 红方同色跳格
+      else if (abs % 4 === 2) fill = '#f2d98c'; // 黄方同色跳格
+      ctx.fillStyle = fill;
+      ctx.fillRect(x * cell, y * cell, cell, cell);
+      ctx.strokeStyle = 'rgba(58,36,16,0.45)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x * cell + 0.5, y * cell + 0.5, cell - 1, cell - 1);
+      const { px, py } = pointToPixel(x, y);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      if (abs === 18 || abs === 44) {
+        ctx.font = `${cell * 0.52}px sans-serif`;
+        ctx.fillText('✈', px, py);
+      } else if (SAFE.has(abs)) {
+        ctx.fillStyle = 'rgba(58,36,16,0.55)';
+        ctx.font = `${cell * 0.5}px sans-serif`;
+        ctx.fillText('★', px, py);
+      }
+    });
+    // 终点跑道
+    for (const [color, cells, fill] of [
+      ['red', LUDO_HOME_XY.red, '#c0392b'],
+      ['yellow', LUDO_HOME_XY.yellow, '#d4a017'],
+    ]) {
+      for (const [x, y] of cells) {
+        ctx.fillStyle = fill;
+        ctx.globalAlpha = 0.75;
+        ctx.fillRect(x * cell, y * cell, cell, cell);
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = 'rgba(58,36,16,0.45)';
+        ctx.strokeRect(x * cell + 0.5, y * cell + 0.5, cell - 1, cell - 1);
+      }
+      void color;
+    }
+    // 中心终点（红/黄对角三角）
+    const cx = 7.5 * cell, cy = 7.5 * cell;
+    ctx.fillStyle = '#c0392b';
+    ctx.beginPath();
+    ctx.moveTo(6 * cell, 6 * cell); ctx.lineTo(9 * cell, 6 * cell); ctx.lineTo(cx, cy);
+    ctx.closePath(); ctx.globalAlpha = 0.8; ctx.fill(); ctx.globalAlpha = 1;
+    ctx.fillStyle = '#d4a017';
+    ctx.beginPath();
+    ctx.moveTo(6 * cell, 9 * cell); ctx.lineTo(9 * cell, 9 * cell); ctx.lineTo(cx, cy);
+    ctx.closePath(); ctx.globalAlpha = 0.8; ctx.fill(); ctx.globalAlpha = 1;
+    ctx.fillStyle = '#fffaf0';
+    ctx.font = `bold ${cell * 0.62}px serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('终', cx, cy);
+  }
+
+  function drawCheckersBoard() {
+    drawWoodBackground();
+    const u = layout.u;
+    // 六角星底板：连通六个尖角的星形轮廓
+    const tips = [[4, -8], [8, -4], [4, 4], [-4, 8], [-8, 4], [-4, -4]]
+      .map(([q, r]) => pointToPixel(q, r));
+    const inner = [[4, -4], [4, 0], [0, 4], [-4, 4], [-4, 0], [0, -4]]
+      .map(([q, r]) => pointToPixel(q, r));
+    ctx.save();
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const t = tips[i];
+      const n = inner[i];
+      if (i === 0) ctx.moveTo(t.px, t.py); else ctx.lineTo(t.px, t.py);
+      ctx.lineTo(n.px, n.py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(243, 233, 210, 0.92)';
+    ctx.shadowColor = 'rgba(0,0,0,0.5)';
+    ctx.shadowBlur = 14;
+    ctx.shadowOffsetY = 4;
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.strokeStyle = 'rgba(58,36,16,0.7)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
+    // 各三角底色：白营地浅、黑营地深、四角彩色
+    const triFill = [
+      'rgba(250,246,234,0.95)', 'rgba(192,57,43,0.30)', 'rgba(212,160,23,0.32)',
+      'rgba(35,35,35,0.55)', 'rgba(39,116,174,0.30)', 'rgba(39,174,96,0.30)',
+    ];
+    CHECKERS_TRIANGLES.forEach((tri, i) => {
+      ctx.fillStyle = triFill[i];
+      for (const [q, r] of tri) {
+        const { px, py } = pointToPixel(q, r);
+        ctx.beginPath();
+        ctx.arc(px, py, u * 0.86, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    });
+    // 孔位
+    for (const [q, r] of CHECKERS_CELLS) {
+      const { px, py } = pointToPixel(q, r);
+      ctx.fillStyle = 'rgba(58,36,16,0.28)';
+      ctx.beginPath();
+      ctx.arc(px, py, u * 0.34, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(58,36,16,0.45)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(px, py, u * 0.78, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  const CHESS_GLYPH = { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
+  function drawChessPiece(x, y, piece, scale = 1, alpha = 1) {
+    const { px, py } = pointToPixel(x, y);
+    const cell = layout.cell;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = `${cell * 0.78 * scale}px "Segoe UI Symbol", "Noto Sans Symbols 2", serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = 'rgba(0,0,0,0.45)';
+    ctx.shadowBlur = cell * 0.08;
+    ctx.shadowOffsetY = cell * 0.04;
+    if (piece.c === 'white') {
+      ctx.fillStyle = '#faf6ea';
+      ctx.strokeStyle = '#2a1c08';
+    } else {
+      ctx.fillStyle = '#1d1d1f';
+      ctx.strokeStyle = 'rgba(240,230,210,0.85)';
+    }
+    ctx.lineWidth = Math.max(1, cell * 0.02);
+    const glyph = CHESS_GLYPH[piece.t] || '♟';
+    ctx.fillText(glyph, px, py + cell * 0.03);
+    ctx.strokeText(glyph, px, py + cell * 0.03);
+    ctx.restore();
+  }
+
+  function drawCheckerPiece(x, y, piece, scale = 1, alpha = 1) {
+    const { px, py } = pointToPixel(x, y);
+    const r = layout.cell * 0.4 * scale;
+    if (r <= 0) return;
+    const isBlack = piece.c === 'black';
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.shadowColor = 'rgba(0,0,0,0.45)';
+    ctx.shadowBlur = r * 0.3;
+    ctx.shadowOffsetY = r * 0.1;
+    const g = ctx.createRadialGradient(px - r * 0.35, py - r * 0.4, r * 0.15, px, py, r);
+    if (isBlack) { g.addColorStop(0, '#5a5a5a'); g.addColorStop(0.6, '#232323'); g.addColorStop(1, '#000'); }
+    else { g.addColorStop(0, '#ffffff'); g.addColorStop(0.7, '#f0ead8'); g.addColorStop(1, '#cfc4a8'); }
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2); ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.strokeStyle = isBlack ? 'rgba(240,230,210,0.5)' : 'rgba(58,36,16,0.55)';
+    ctx.lineWidth = Math.max(1.2, r * 0.08);
+    ctx.beginPath(); ctx.arc(px, py, r * 0.72, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawTictactoeMark(x, y, color, scale = 1, alpha = 1) {
+    const { px, py } = pointToPixel(x, y);
+    const r = layout.cell * 0.3 * scale;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.lineWidth = Math.max(5, layout.cell * 0.09);
+    ctx.lineCap = 'round';
+    if (color === 'black') {
+      ctx.strokeStyle = '#1d1d1f';
+      ctx.beginPath();
+      ctx.moveTo(px - r, py - r); ctx.lineTo(px + r, py + r);
+      ctx.moveTo(px + r, py - r); ctx.lineTo(px - r, py + r);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#b3271e';
+      ctx.beginPath();
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawPlane(p, scale = 1, alpha = 1, at = null) {
+    const pos = at || p;
+    const { px, py } = pointToPixel(pos.x, pos.y);
+    const r = layout.cell * 0.42 * scale;
+    if (r <= 0) return;
+    const main = p.color === 'red' ? '#c0392b' : '#d4a017';
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.shadowColor = 'rgba(0,0,0,0.45)';
+    ctx.shadowBlur = r * 0.3;
+    ctx.shadowOffsetY = r * 0.1;
+    ctx.fillStyle = main;
+    ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2); ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.strokeStyle = '#fffaf0';
+    ctx.lineWidth = Math.max(1.2, r * 0.14);
+    ctx.stroke();
+    ctx.fillStyle = '#fffaf0';
+    ctx.font = `${r * 1.15}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('✈', px, py + r * 0.06);
+    ctx.restore();
+  }
+
   function drawPiece(p, scale = 1, alpha = 1, at = null) {
     const pos = at || { x: p.x, y: p.y };
     if (currentGame === 'xiangqi') drawXiangqiPiece(pos.x, pos.y, p.piece, scale, alpha);
+    else if (currentGame === 'chess') drawChessPiece(pos.x, pos.y, p.piece, scale, alpha);
+    else if (currentGame === 'checkers') drawCheckerPiece(pos.x, pos.y, p.piece, scale, alpha);
+    else if (currentGame === 'tictactoe') drawTictactoeMark(pos.x, pos.y, p.color, scale, alpha);
+    else if (currentGame === 'ludo') drawPlane(p, scale, alpha, pos);
     else drawStone(pos.x, pos.y, p.color, scale, alpha);
   }
 
@@ -376,8 +831,43 @@ export function createBoard(canvas, opts = {}) {
     const now = performance.now();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, layout.w, layout.h);
-    drawWoodBackground();
-    drawGrid();
+    if (currentGame === 'checkers') drawCheckersBoard();
+    else if (isCellGame()) drawCellBoard();
+    else { drawWoodBackground(); drawGrid(); }
+
+    // 井字棋获胜连线
+    if (currentGame === 'tictactoe' && meta.winLine && meta.winLine.length === 3) {
+      const a = pointToPixel(meta.winLine[0][0], meta.winLine[0][1]);
+      const b = pointToPixel(meta.winLine[2][0], meta.winLine[2][1]);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 190, 60, 0.9)';
+      ctx.lineWidth = Math.max(5, layout.cell * 0.07);
+      ctx.lineCap = 'round';
+      ctx.shadowColor = 'rgba(255,190,80,0.9)';
+      ctx.shadowBlur = 12;
+      ctx.beginPath();
+      ctx.moveTo(a.px, a.py);
+      ctx.lineTo(b.px, b.py);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 飞行棋可移动飞机：金色呼吸圈
+    if (currentGame === 'ludo' && meta.movable && meta.movable.length) {
+      const sp = 0.5 + 0.5 * Math.sin(now / 260);
+      for (const m of meta.movable) {
+        const { px, py } = pointToPixel(m.x, m.y);
+        ctx.save();
+        ctx.strokeStyle = `rgba(255, 190, 60, ${0.7 + 0.3 * sp})`;
+        ctx.lineWidth = 3;
+        ctx.shadowColor = 'rgba(255,190,80,0.95)';
+        ctx.shadowBlur = 12;
+        ctx.beginPath();
+        ctx.arc(px, py, layout.cell * (0.5 + 0.07 * sp), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
 
     // 轮到你时棋盘边缘微光（呼吸）
     if (meta.myTurn && meta.interactive) {
@@ -434,6 +924,7 @@ export function createBoard(canvas, opts = {}) {
 
     // 棋子（含落子缩放淡入、走子滑动）
     const slidingTo = new Set();
+    const slidingIds = new Set();
     for (const a of anims) {
       if (a.kind === 'slide') {
         const t = easeInOut(clamp((now - a.t0) / a.dur, 0, 1));
@@ -441,10 +932,11 @@ export function createBoard(canvas, opts = {}) {
         const y = a.from.y + (a.to.y - a.from.y) * t;
         drawPiece(a.piece, 1, 1, { x, y });
         slidingTo.add(a.to.x + ',' + a.to.y);
+        if (a.piece.id) slidingIds.add(a.piece.id);
       }
     }
     for (const p of pieces) {
-      if (slidingTo.has(p.x + ',' + p.y)) continue;
+      if (p.id ? slidingIds.has(p.id) : slidingTo.has(p.x + ',' + p.y)) continue;
       const spawn = anims.find((a) => a.kind === 'spawn' && a.piece.x === p.x && a.piece.y === p.y);
       if (spawn) {
         const t = easeOutCubic(clamp((now - spawn.t0) / spawn.dur, 0, 1));
@@ -525,12 +1017,14 @@ export function createBoard(canvas, opts = {}) {
       }
     }
 
-    // 悬停预览（可落子且轮到你时）
+    // 悬停预览（可落子且轮到你时；选子走子的棋种不画）
     if (hoverPoint && meta.interactive && meta.myTurn) {
       const occupied = pieces.some((p) => p.x === hoverPoint.x && p.y === hoverPoint.y);
-      if (!occupied && currentGame !== 'xiangqi') {
+      if (!occupied && (currentGame === 'gomoku' || currentGame === 'go')) {
         const turnColor = (meta.turnColor || 'black');
         drawStone(hoverPoint.x, hoverPoint.y, turnColor, 0.9, 0.35);
+      } else if (!occupied && currentGame === 'tictactoe') {
+        drawTictactoeMark(hoverPoint.x, hoverPoint.y, meta.turnColor || 'black', 0.9, 0.35);
       }
     }
 
@@ -593,6 +1087,8 @@ export function createBoard(canvas, opts = {}) {
       meta.hints = [];
       meta.suggest = null;
       meta.pending = null;
+      meta.movable = null;
+      meta.winLine = null;
       computeLayout();
       requestRender();
     },

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(root, 'public', 'shared');
 await mkdir(out, { recursive: true });
-for (const f of ['gomoku.js', 'xiangqi.js', 'go.js']) {
+for (const f of ['gomoku.js', 'xiangqi.js', 'go.js', 'tictactoe.js', 'chess.js', 'checkers.js', 'ludo.js']) {
   await copyFile(join(root, 'shared', f), join(out, f));
   console.log(`synced shared/${f} -> public/shared/${f}`);
 }

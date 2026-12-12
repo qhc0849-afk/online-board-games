@@ -29,6 +29,10 @@ export const FIRST_COLORS = {
   gomoku: ['black', 'white'],
   xiangqi: ['red', 'black'],
   go: ['black', 'white'],
+  tictactoe: ['black', 'white'],
+  chess: ['white', 'black'],
+  checkers: ['black', 'white'],
+  ludo: ['red', 'yellow'],
 };
 
 /** 房主：第一个入座（名字非空）的玩家；没人入座时为 undefined */

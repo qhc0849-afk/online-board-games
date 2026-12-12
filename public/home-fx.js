@@ -220,30 +220,17 @@ function onClick(e) {
   kickFx();
 }
 
-// 点「人机对战」：先在点击处落一颗子停留一会 + 开始对局音效，再打开对局设置。
-// 捕获阶段拦截原点击，延迟后以 bypass 标记重新派发，app.js 的接线照常走。
-let aiStartPending = false;
+// 点「人机对战」：在点击处落一颗黑/白子（交替）+ 落子声，不停留、
+// 不拦截，直接打开对局设置（停留+开始音效+明暗交替在点「开始对弈」时，
+// 见 app.js 的开局流程）。
 function onAiButtonClickCapture(e) {
-  if (!active || aiStartPending) return;
+  if (!active) return;
   const btn = e.target.closest && e.target.closest('button[data-action="ai"]');
-  if (!btn || btn.dataset.fxBypass) return;
-  e.preventDefault();
-  e.stopPropagation();
-  aiStartPending = true;
-  ripples.push({ x: e.clientX, y: e.clientY, t0: performance.now() });
+  if (!btn) return;
   stones.push({ x: e.clientX, y: e.clientY, black: stoneBlackNext, t0: performance.now() });
   stoneBlackNext = !stoneBlackNext;
-  try {
-    sound.play('place');
-    setTimeout(() => { try { sound.play('start'); } catch (err) {} }, 90);
-  } catch (err) {}
+  try { sound.play('place'); } catch (err) {}
   kickFx();
-  setTimeout(() => {
-    aiStartPending = false;
-    btn.dataset.fxBypass = '1';
-    btn.click();
-    delete btn.dataset.fxBypass;
-  }, 720);
 }
 
 // ---------- 游戏卡片 3D 倾斜（rAF 插值平滑跟随，不用 CSS transition 硬跟） ----------

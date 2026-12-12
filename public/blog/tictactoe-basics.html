@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="井字棋入门：3×3棋盘黑先白后，先连成三子者胜；讲清中心、角、边的价值和基本攻防顺序。">
+<title>井字棋入门：规则与格子价值 · 棋友汇博客</title>
+<link rel="stylesheet" href="blog.css">
+</head>
+<body>
+<header class="blog-topbar">
+  <div class="blog-brand"><span class="mark">♞</span> 棋友汇 <small>博客</small></div>
+  <nav class="blog-nav">
+    <a href="/">回首页对弈</a>
+    <a href="./">博客首页</a>
+  </nav>
+</header>
+
+<main class="blog-main">
+  <article class="blog-section">
+    <h1>井字棋入门：规则与格子价值</h1>
+    <p class="blog-meta"><span>井字棋</span><span>入门</span></p>
+    <p>井字棋大概是全世界最多人玩过的棋：一个“井”字格，两个记号，一分钟一局。关于它的起源有多种说法，类似的对弈游戏在不同文化里都出现过，规则大同小异。</p>
+
+    <h2>基本规则（本站规则）</h2>
+    <ul>
+      <li><b>棋盘</b>：3×3 共九格。</li>
+      <li><b>先后</b>：黑方（×）先行，白方（○）后行，轮流往空格放一枚自己的记号。</li>
+      <li><b>胜负</b>：先把三个记号连成一线者胜，横、竖、斜都可以，一共八条获胜线；九格下满没人连成三，就是和棋。</li>
+    </ul>
+
+    <figure class="fig">
+      <svg viewBox="0 0 300 160" role="img" aria-label="井字棋示意图：黑棋斜线三连获胜">
+        <rect x="70" y="10" width="160" height="140" rx="8" fill="#8a5a28"/>
+        <g stroke="#5d3a17" stroke-width="3">
+          <line x1="123" y1="10" x2="123" y2="150"/><line x1="177" y1="10" x2="177" y2="150"/>
+          <line x1="70" y1="57" x2="230" y2="57"/><line x1="70" y1="103" x2="230" y2="103"/>
+        </g>
+        <g stroke="#111" stroke-width="6" stroke-linecap="round">
+          <line x1="86" y1="23" x2="107" y2="44"/><line x1="107" y1="23" x2="86" y2="44"/>
+          <line x1="140" y1="69" x2="160" y2="90"/><line x1="160" y1="69" x2="140" y2="90"/>
+          <line x1="193" y1="115" x2="214" y2="136"/><line x1="214" y1="115" x2="193" y2="136"/>
+        </g>
+        <g fill="none" stroke="#f2e8d5" stroke-width="5">
+          <circle cx="150" cy="33" r="12"/><circle cx="203" cy="33" r="12"/>
+        </g>
+        <line x1="82" y1="22" x2="218" y2="138" stroke="#f0c268" stroke-width="3" stroke-dasharray="6 5"/>
+      </svg>
+      <figcaption>斜线三连：八条获胜线里，斜线最容易被漏看。</figcaption>
+    </figure>
+
+    <h2>九个格子价值不一样</h2>
+    <h3>中心最值钱</h3>
+    <p>中心同时在四条获胜线上（横、竖、两条斜线），是全盘枢纽。先手占中心或占角都很难输；对方占了中心，你就占角；对方占了角，你就占中心。</p>
+    <h3>四角其次</h3>
+    <p>每个角在三条线上。占角的好处是容易和中心、对角配合做出双威胁（叉子，下一篇细讲）。</p>
+    <h3>边中点最弱</h3>
+    <p>四个边中点只在两条线上，先手第一步占边是最吃亏的开局。不过边中点有个特殊用途：防叉子时它反而是救命棋。</p>
+
+    <div class="callout">
+      <p class="callout-title">每手棋的检查顺序</p>
+      <p>先扫八条线：自己能三连就赢 → 对方能三连就堵 → 两样都没有，再想占中心、占角和做双威胁。输棋大多是漏了第二步，尤其是斜线。</p>
+    </div>
+
+    <h2>井字棋能赢吗？</h2>
+    <p>双方都下对时，井字棋必然和棋——它是一个“已解决”的游戏。所以赢棋靠的是对方失误：你的任务是步步下对、同时给对方制造容易出错的局面（比如双威胁），等他漏堵一头。</p>
+
+    <h2>在本站练习</h2>
+    <p>回<a href="/">首页</a>点井字棋的“新手教程”：前三课练三连、堵棋和占中心；“情景训练”里有“守和：堵住三连”，先把防守练稳。</p>
+  </article>
+
+  <nav class="post-nav">
+    <a href="./">← 博客首页</a>
+    <a href="tictactoe-fork.html">井字棋技巧：叉子与防叉子 →</a>
+  </nav>
+</main>
+
+<footer class="blog-foot">棋友汇博客 · 规则以本站实际对局为准 · 在线对战由 Cloudflare Workers + Durable Objects 驱动</footer>
+</body>
+</html>
