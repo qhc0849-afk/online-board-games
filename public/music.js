@@ -17,7 +17,7 @@ function hotToday() {
   const day = Math.floor(Date.now() / 86400000);
   const picked = [];
   for (let i = 0; picked.length < 6 && i < HOT_POOL.length; i++) {
-    const kw = HOT_POOL[(day * 6 + i * 7) % HOT_POOL.length];
+    const kw = HOT_POOL[(day * 6 + i * 5) % HOT_POOL.length];
     if (!picked.includes(kw)) picked.push(kw);
   }
   return picked;
