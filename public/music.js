@@ -1,12 +1,13 @@
 // music.js —— 音乐窗口（右下角「音乐」按钮，在 AI「聊天」左边）。
-// 数据来自站长自己的音乐站 API（https://music.imqhc.top/api，Meting 风格，
-// CORS 开放）：search / url / pic。播放时顶部出现灵动岛（封面+歌名+律动条+控制）。
+// 数据走本站 Worker 多源代理 /api/music/*（网易云多上游自动切换 + 酷我直连，
+// 见 src/music-proxy.ts）：搜索 / 播放直链 / 封面 / 歌词。
+// 播放时顶部灵动岛（封面+歌名+当前歌词行+律动条+控制），面板内歌词滚动高亮。
 // 与 AI 聊天窗互斥（dock.js）。
 
 import { registerDockPanel, toggleDockPanel, openDockPanel } from './dock.js';
 
-const API = 'https://music.imqhc.top/api';
-const SOURCES = [['netease', '网易云'], ['tencent', 'QQ音乐'], ['kuwo', '酷我']];
+const SOURCES = [['all', '聚合'], ['netease', '网易云'], ['kuwo', '酷我']];
+const SOURCE_LABEL = { netease: '网易云', kuwo: '酷我' };
 const HOT = ['周杰伦', '林俊杰', '邓紫棋', '古风', '纯音乐', '钢琴'];
 
 let els = null;
@@ -15,6 +16,9 @@ let index = -1;
 let audio = null;
 let playing = false;
 let loading = false;
+let lyricLines = [];
+let lyricIdx = -1;
+let failSkips = 0;
 
 function el(tag, cls, text) {
   const node = document.createElement(tag);
@@ -34,10 +38,13 @@ function setStatus(text) {
   if (els) els.status.textContent = text || '';
 }
 
-async function apiJson(params) {
-  const resp = await fetch(`${API}?${new URLSearchParams(params)}`);
-  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-  return resp.json();
+async function apiJson(path) {
+  const resp = await fetch(path);
+  const data = await resp.json().catch(() => null);
+  if (!resp.ok || !data || data.error) {
+    throw new Error((data && data.error) || `HTTP ${resp.status}`);
+  }
+  return data;
 }
 
 async function search(keyword) {
@@ -46,20 +53,16 @@ async function search(keyword) {
   setStatus('搜索中…');
   els.list.innerHTML = '';
   try {
-    const data = await apiJson({
-      types: 'search', source: els.source.value, name: kw, count: '30',
-    });
-    queue = Array.isArray(data) ? data : [];
+    const data = await apiJson(
+      `/api/music/search?source=${els.source.value}&q=${encodeURIComponent(kw)}`,
+    );
+    queue = Array.isArray(data.songs) ? data.songs : [];
     index = -1;
     renderList();
     setStatus(queue.length ? `找到 ${queue.length} 首，点一首播放` : '没找到，换个关键词试试');
   } catch (err) {
-    setStatus('搜索失败（音乐站忙或网络问题），稍后再试');
+    setStatus('搜索失败（音源忙或网络问题），稍后再试');
   }
-}
-
-function artistText(song) {
-  return Array.isArray(song.artist) ? song.artist.join(' / ') : (song.artist || '');
 }
 
 function renderList() {
@@ -67,13 +70,60 @@ function renderList() {
   queue.forEach((song, i) => {
     const item = el('button', 'music-item' + (i === index ? ' active' : ''));
     const name = el('span', 'music-item-name', song.name || '未知歌曲');
-    const artist = el('span', 'music-item-artist', artistText(song));
+    const artist = el('span', 'music-item-artist',
+      `${song.artist || ''}${song.source ? ' · ' + (SOURCE_LABEL[song.source] || song.source) : ''}`);
     item.append(name, artist);
-    item.addEventListener('click', () => playAt(i));
+    item.addEventListener('click', () => { failSkips = 0; playAt(i); });
     els.list.appendChild(item);
   });
   const active = els.list.querySelector('.music-item.active');
   if (active) active.scrollIntoView({ block: 'nearest' });
+}
+
+function parseLrc(text) {
+  const lines = [];
+  for (const raw of String(text || '').split('\n')) {
+    const stamps = [...raw.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)];
+    if (!stamps.length) continue;
+    const txt = raw.replace(/\[[^\]]*\]/g, '').trim();
+    for (const m of stamps) {
+      lines.push({ t: Number(m[1]) * 60 + Number(m[2]), text: txt });
+    }
+  }
+  lines.sort((a, b) => a.t - b.t);
+  return lines.filter((l) => l.text);
+}
+
+function renderLyrics() {
+  els.lyricBox.innerHTML = '';
+  lyricIdx = -1;
+  if (!lyricLines.length) {
+    els.lyricBox.appendChild(el('div', 'music-lyric-empty', '暂无歌词'));
+    return;
+  }
+  lyricLines.forEach((l) => {
+    els.lyricBox.appendChild(el('div', 'music-lyric-line', l.text));
+  });
+}
+
+function syncLyric() {
+  if (!lyricLines.length || !audio) return;
+  const t = audio.currentTime;
+  let idx = -1;
+  for (let i = 0; i < lyricLines.length; i++) {
+    if (lyricLines[i].t <= t) idx = i;
+    else break;
+  }
+  if (idx === lyricIdx) return;
+  lyricIdx = idx;
+  const nodes = els.lyricBox.children;
+  for (let i = 0; i < nodes.length; i++) {
+    nodes[i].classList.toggle('active', i === idx);
+  }
+  if (idx >= 0 && nodes[idx]) {
+    nodes[idx].scrollIntoView({ block: 'center', behavior: 'smooth' });
+    els.islandArtist.textContent = lyricLines[idx].text;
+  }
 }
 
 async function playAt(i) {
@@ -84,34 +134,46 @@ async function playAt(i) {
   setStatus(`加载《${song.name}》…`);
   renderList();
   updateNowPlaying(song);
+  lyricLines = [];
+  renderLyrics();
+  if (song.picId) {
+    apiJson(`/api/music/pic?source=${song.source}&id=${encodeURIComponent(song.picId)}`)
+      .then((d) => {
+        if (index !== i || !d.url) return;
+        els.cover.src = d.url;
+        els.islandCover.src = d.url;
+        els.coverWrap.classList.add('has-cover');
+        els.island.classList.add('has-cover');
+      })
+      .catch(() => {});
+  }
+  apiJson(`/api/music/lyric?source=${song.source}&id=${encodeURIComponent(song.id)}`)
+    .then((d) => {
+      if (index !== i) return;
+      lyricLines = parseLrc(d.lyric);
+      renderLyrics();
+    })
+    .catch(() => {});
   try {
-    const [urlData, picData] = await Promise.all([
-      apiJson({ types: 'url', source: song.source, id: song.id, br: '320' }),
-      apiJson({ types: 'pic', source: song.source, id: song.pic_id, size: '300' }).catch(() => null),
-    ]);
-    if (!urlData || !urlData.url) throw new Error('no url');
-    if (picData && picData.url) {
-      els.cover.src = picData.url;
-      els.islandCover.src = picData.url;
-      els.coverWrap.classList.add('has-cover');
-      els.island.classList.add('has-cover');
-    }
-    audio.src = urlData.url;
+    const data = await apiJson(
+      `/api/music/url?source=${song.source}&id=${encodeURIComponent(song.id)}`,
+    );
+    if (!data.url) throw new Error('no url');
+    audio.src = data.url;
     await audio.play();
+    failSkips = 0;
     setStatus('');
   } catch (err) {
-    // 直链失败时走音乐站的音频代理再试一次
-    try {
-      const urlData = await apiJson({ types: 'url', source: song.source, id: song.id, br: '192' });
-      if (!urlData || !urlData.url) throw new Error('no url');
-      audio.src = `https://music.imqhc.top/audio-proxy?url=${encodeURIComponent(urlData.url)}`;
-      await audio.play();
-      setStatus('');
-    } catch (err2) {
-      setStatus('这首放不了，换一首试试');
-      playing = false;
-      syncPlayUI();
+    playing = false;
+    syncPlayUI();
+    if (failSkips < 3 && queue.length > 1) {
+      failSkips += 1;
+      setStatus(`《${song.name}》放不了，自动换下一首…`);
+      loading = false;
+      playAt((i + 1) % queue.length);
+      return;
     }
+    setStatus('这首放不了，换一首或换个音源试试');
   } finally {
     loading = false;
   }
@@ -119,9 +181,13 @@ async function playAt(i) {
 
 function updateNowPlaying(song) {
   els.nowName.textContent = song.name || '';
-  els.nowArtist.textContent = artistText(song);
+  els.nowArtist.textContent = song.artist || '';
   els.islandName.textContent = song.name || '';
-  els.islandArtist.textContent = artistText(song);
+  els.islandArtist.textContent = song.artist || '';
+  els.cover.removeAttribute('src');
+  els.islandCover.removeAttribute('src');
+  els.coverWrap.classList.remove('has-cover');
+  els.island.classList.remove('has-cover');
   els.island.hidden = false;
   els.island.classList.remove('island-in');
   void els.island.offsetWidth;
@@ -144,8 +210,8 @@ function togglePlay() {
 
 function step(delta) {
   if (!queue.length) return;
-  const next = (index + delta + queue.length) % queue.length;
-  playAt(next);
+  failSkips = 0;
+  playAt((index + delta + queue.length) % queue.length);
 }
 
 export function initMusic() {
@@ -190,6 +256,10 @@ export function initMusic() {
   const status = el('div', 'music-status', '搜一首歌，边下棋边听');
   panel.appendChild(status);
 
+  const lyricBox = el('div', 'music-lyrics');
+  lyricBox.appendChild(el('div', 'music-lyric-empty', '歌词会显示在这里'));
+  panel.appendChild(lyricBox);
+
   const now = el('div', 'music-now');
   const coverWrap = el('div', 'music-cover-wrap');
   const cover = el('img', 'music-cover');
@@ -218,7 +288,6 @@ export function initMusic() {
   progressRow.append(curTime, progress, totalTime);
   panel.appendChild(progressRow);
 
-  // 灵动岛
   const island = el('div', 'music-island');
   island.hidden = true;
   const islandCover = el('img', 'island-cover');
@@ -235,7 +304,7 @@ export function initMusic() {
 
   document.body.append(fab, panel, island);
   els = {
-    fab, panel, source, input, list, status, cover, coverWrap,
+    fab, panel, source, input, list, status, lyricBox, cover, coverWrap,
     nowName, nowArtist, playBtn, progress, curTime, totalTime,
     island, islandCover, islandName, islandArtist, islandPlay,
   };
@@ -257,12 +326,16 @@ export function initMusic() {
   audio.addEventListener('play', () => { playing = true; syncPlayUI(); });
   audio.addEventListener('pause', () => { playing = false; syncPlayUI(); });
   audio.addEventListener('ended', () => step(1));
+  audio.addEventListener('error', () => {
+    if (!loading && audio.src) setStatus('播放中断，点下一首试试');
+  });
   audio.addEventListener('timeupdate', () => {
     if (audio.duration) {
       progress.value = String(Math.round((audio.currentTime / audio.duration) * 1000));
     }
     curTime.textContent = fmtTime(audio.currentTime);
     totalTime.textContent = fmtTime(audio.duration);
+    syncLyric();
   });
   progress.addEventListener('input', () => {
     if (audio.duration) audio.currentTime = (Number(progress.value) / 1000) * audio.duration;

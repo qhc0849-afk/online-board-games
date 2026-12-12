@@ -286,3 +286,5 @@ parseMove(str) -> Move | null
 - **每日一言**（`public/quotes.js`，40 条棋类名言按日轮换，顶栏右上，窄屏隐藏）；**滑动栏**改深色木纹+金色滑块贴合站内。
 - **人机流程再改**：点「人机对战」落子后**立即**打开设置（不停留、不拦截）；点「开始对弈」停留约 0.95 秒响开始音效（`sound.play('start')` 合成仿 PvZ，**原版音频是版权素材未放入**，用户把 mp3 放仓库可换）+ 屏幕明暗交替（transition.js startFlash），声音结束进对局。
 - 验证：tests 144/144、typecheck、本地冒烟（新棋人机走子/音乐互斥/每日一言/开局闪烁/跳棋六角星选子走子/教程列表）全过。资源版本 `?v=20261212c`。
+
+- **音乐多源修复（2026-12-12 晚，用户报放不了/无封面歌词）**：根因 music.imqhc.top 源站 521 宕机。改 Worker 多源代理 `src/music-proxy.ts`（GET /api/music/search|url|pic|lyric）：网易云上游 163.hyc.moe → api.i-meto.com → music.imqhc.top → GD 音乐台自动切换；酷我直连（search.kuwo.cn 伪 JSON 正则解析、antiserver 取直链、m.kuwo.cn 歌词转 LRC）。前端音源 聚合/网易云/酷我，封面+歌词并行取，面板歌词滚动高亮、灵动岛显示当前歌词行，放不了自动跳下一首（最多连跳 3 首）。本地 miniflare fetch 过出口代理 TLS 失败测不了上游，靠线上验证。资源 `?v=20261212d`。

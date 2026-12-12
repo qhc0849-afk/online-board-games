@@ -16,6 +16,7 @@
 import type { GameType } from './protocol';
 import { GAME_TYPES, resolveSize } from './util';
 import { handleAiChat } from './ai-proxy';
+import { handleMusic } from './music-proxy';
 
 export { Lobby } from './lobby';
 
@@ -169,6 +170,11 @@ async function handleFetch(request: Request, env: Env): Promise<Response> {
 
   if (url.pathname === '/api/ai/chat' && request.method === 'POST') {
     return handleAiChat(request, env);
+  }
+
+  // 音乐多源代理：GET /api/music/{search,url,pic,lyric}（见 music-proxy.ts）
+  if (url.pathname.startsWith('/api/music/') && request.method === 'GET') {
+    return handleMusic(request);
   }
 
   if (url.pathname === '/ws/match') {

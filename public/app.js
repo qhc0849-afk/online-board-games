@@ -4,10 +4,10 @@
 import { sound } from './sound.js';
 import { createBoard, ludoPlaneXY } from './boards.js';
 import { initAiChat } from './ai-chat.js';
-import { initMusic } from './music.js';
+import { initMusic } from './music.js?v=20261212d';
 import { initDailyQuote } from './quotes.js';
 import { showGameOverSplash, preloadGameOverImg } from './gameover-splash.js';
-import { startHomeFx, stopHomeFx } from './home-fx.js?v=20261212c';
+import { startHomeFx, stopHomeFx } from './home-fx.js?v=20261212d';
 import { coverReveal, coverThen, startFlash } from './transition.js';
 import { RoomChannel, MQTT_BROKER_CN } from './mqtt-room.js';
 import { createHostEngine } from './room-host.js';
