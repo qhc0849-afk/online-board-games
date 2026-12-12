@@ -4,6 +4,11 @@
 name = "online-board-games"
 main = "src/worker.ts"
 compatibility_date = "2025-01-01"
+# keep_vars 必须在顶层（写在任何 [section] 后面会被 TOML 归进那个表，
+# 2026-12-12 就误写进了 exports.Room 导致构建失败）：部署时保留
+# Dashboard 里加的变量，否则 wrangler deploy 会把它们清掉
+#（AI_ENDPOINT 就是这么没的，AI 接口全部 503；Secret 不受影响）。
+keep_vars = true
 
 # Durable Objects：LOBBY 全局单例（匹配队列 + 房间码映射 + 房间登记 + presence）
 [[durable_objects.bindings]]
@@ -25,12 +30,8 @@ storage = "sqlite"
 type = "durable-object"
 state = "deleted"
 
-# keep_vars：部署时保留 Dashboard 里加的变量（否则 wrangler deploy 会把
-# Dashboard 变量清掉——2026-12-12 部署后 AI_ENDPOINT 就是这么没的，AI 接口
-# 全部 503；Secret 不受影响）。AI_ENDPOINT 不是秘密，直接写进配置最稳；
-# AI_API_KEY 是 Secret，只放在 Dashboard，绝不进仓库。
-keep_vars = true
-
+# AI_ENDPOINT 不是秘密，直接写进配置最稳；AI_API_KEY 是 Secret，
+# 只放在 Dashboard，绝不进仓库。
 [vars]
 AI_ENDPOINT = "https://silent-butterfly-6c33.qhc-4a5.workers.dev/"
 
