@@ -25,6 +25,15 @@ storage = "sqlite"
 type = "durable-object"
 state = "deleted"
 
+# keep_vars：部署时保留 Dashboard 里加的变量（否则 wrangler deploy 会把
+# Dashboard 变量清掉——2026-12-12 部署后 AI_ENDPOINT 就是这么没的，AI 接口
+# 全部 503；Secret 不受影响）。AI_ENDPOINT 不是秘密，直接写进配置最稳；
+# AI_API_KEY 是 Secret，只放在 Dashboard，绝不进仓库。
+keep_vars = true
+
+[vars]
+AI_ENDPOINT = "https://silent-butterfly-6c33.qhc-4a5.workers.dev/"
+
 # 静态资源：public/ 直接托管（无前端构建），SPA 单页回退
 [assets]
 directory = "./public"
