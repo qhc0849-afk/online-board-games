@@ -73,6 +73,14 @@ let ink = [];     // {x,y,r,t0,ttl}
 let stones = [];  // {x,y,black,t0} 只在点「人机对战」时落
 let ripples = []; // {x,y,t0} 大厅任意点击的短涟漪
 let stoneBlackNext = true;
+let aiStone = null; // {x,y,black,el} 点人机落的子，一直保留到转场结束
+
+export function getAiStone() { return aiStone; }
+export function clearAiStone() {
+  if (aiStone && aiStone.el) aiStone.el.remove();
+  aiStone = null;
+  stones = [];
+}
 let lastInkAt = null;
 
 function ensureFxCanvas() {
@@ -140,10 +148,10 @@ function fxLoop(now) {
   }
 
   // 落子（点人机对战时）：弹入 + 涟漪 + 停留后淡出
-  stones = stones.filter((s) => now - s.t0 < 2600);
+  stones = stones.filter((s) => now - s.t0 < 800);
   for (const s of stones) {
     const age = Math.max(0, now - s.t0); // rAF 时间戳可能早于点击时刻，防负半径
-    const fade = age > 2000 ? 1 - (age - 2000) / 600 : 1;
+    const fade = age > 500 ? 1 - (age - 500) / 300 : 1;
     // 涟漪
     if (age < 700) {
       const rt = age / 700;
@@ -227,8 +235,18 @@ function onAiButtonClickCapture(e) {
   if (!active) return;
   const btn = e.target.closest && e.target.closest('button[data-action="ai"]');
   if (!btn) return;
-  stones.push({ x: e.clientX, y: e.clientY, black: stoneBlackNext, t0: performance.now() });
+  clearAiStone();
+  const black = stoneBlackNext;
   stoneBlackNext = !stoneBlackNext;
+  stones.push({ x: e.clientX, y: e.clientY, black, t0: performance.now() });
+  // DOM 棋子压在弹窗/转场之上，一直保存到进入对局前的转场消失
+  const el = document.createElement('div');
+  el.id = 'ai-stone';
+  el.className = black ? 'black' : 'white';
+  el.style.left = e.clientX + 'px';
+  el.style.top = e.clientY + 'px';
+  document.body.appendChild(el);
+  aiStone = { x: e.clientX, y: e.clientY, black, el };
   try { sound.play('place'); } catch (err) {}
   kickFx();
 }

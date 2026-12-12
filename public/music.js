@@ -65,6 +65,29 @@ let loading = false;
 let lyricLines = [];
 let lyricIdx = -1;
 let failSkips = 0;
+const urlCache = new Map(); // source:id -> Promise<url>（预取下一首，切歌秒开）
+
+function fetchSongUrl(song) {
+  const key = song.source + ':' + song.id;
+  if (!urlCache.has(key)) {
+    const p = apiJson(
+      `/api/music/url?source=${song.source}&id=${encodeURIComponent(song.id)}` +
+      `&name=${encodeURIComponent(song.name || '')}&artist=${encodeURIComponent(song.artist || '')}`,
+    ).then((d) => {
+      if (!d.url) throw new Error('no url');
+      return d.url;
+    });
+    p.catch(() => urlCache.delete(key));
+    urlCache.set(key, p);
+  }
+  return urlCache.get(key);
+}
+
+function prefetchNext() {
+  if (queue.length < 2) return;
+  const next = queue[(index + 1) % queue.length];
+  if (next) fetchSongUrl(next).catch(() => {});
+}
 
 function el(tag, cls, text) {
   const node = document.createElement(tag);
@@ -204,15 +227,11 @@ async function playAt(i) {
     })
     .catch(() => {});
   try {
-    const data = await apiJson(
-      `/api/music/url?source=${song.source}&id=${encodeURIComponent(song.id)}` +
-      `&name=${encodeURIComponent(song.name || '')}&artist=${encodeURIComponent(song.artist || '')}`,
-    );
-    if (!data.url) throw new Error('no url');
-    audio.src = data.url;
+    audio.src = await fetchSongUrl(song);
     await audio.play();
     failSkips = 0;
     setStatus('');
+    prefetchNext(); // 后台预取下一首直链，切歌不用等
   } catch (err) {
     playing = false;
     syncPlayUI();

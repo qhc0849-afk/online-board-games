@@ -1014,3 +1014,17 @@ body { position: relative; }
 .music-history-label { font-size: 11px; color: var(--muted); }
 .music-chip.history { border-color: rgba(216,178,106,0.45); color: #d8c9a3; }
 .music-chip.clear { opacity: 0.65; }
+
+/* 点人机对战落的子：保留到转场结束，压在弹窗与转场之上 */
+#ai-stone {
+  position: fixed; z-index: 180; width: 34px; height: 34px; border-radius: 50%;
+  transform: translate(-50%, -50%); pointer-events: none;
+  box-shadow: 0 5px 14px rgba(0,0,0,0.6), 0 0 26px rgba(240,214,160,0.45);
+  animation: aiStoneIn 0.32s cubic-bezier(0.2, 1.6, 0.4, 1) both;
+}
+#ai-stone.black { background: radial-gradient(circle at 35% 32%, #6a6a72, #26262c 48%, #0c0c10); }
+#ai-stone.white { background: radial-gradient(circle at 35% 32%, #ffffff, #efe6d4 55%, #c9b995); }
+@keyframes aiStoneIn {
+  from { transform: translate(-50%, -50%) scale(1.7); opacity: 0.4; }
+  to { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+}

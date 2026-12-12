@@ -121,13 +121,36 @@ async function firstOk<T>(fns: Array<() => Promise<T>>): Promise<T> {
   throw lastErr instanceof Error ? lastErr : new Error('all upstreams failed');
 }
 
-async function neteaseSearch(q: string): Promise<Song[]> {
-  return firstOk([
-    () => neteaseSearchHyc(q),
-    () => neteaseSearchImeto(q),
-    () => metingTypesSearch('https://music.imqhc.top/api', 'netease', q),
-    () => metingTypesSearch('https://music-api.gdstudio.xyz/api.php', 'netease', q),
+// 竞速：多个上游同时发，谁先成功用谁（慢源不再拖住快源）
+async function raceOk<T>(fns: Array<() => Promise<T>>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let pending = fns.length;
+    let lastErr: unknown = null;
+    for (const fn of fns) {
+      fn().then(resolve, (e) => {
+        lastErr = e;
+        if (--pending === 0) reject(lastErr instanceof Error ? lastErr : new Error('all failed'));
+      });
+    }
+  });
+}
+
+function withDeadline<T>(p: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    p,
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error('deadline')), ms)),
   ]);
+}
+
+async function neteaseSearch(q: string): Promise<Song[]> {
+  try {
+    return await raceOk([() => neteaseSearchHyc(q), () => neteaseSearchImeto(q)]);
+  } catch {
+    return firstOk([
+      () => metingTypesSearch('https://music.imqhc.top/api', 'netease', q),
+      () => metingTypesSearch('https://music-api.gdstudio.xyz/api.php', 'netease', q),
+    ]);
+  }
 }
 
 // 取重定向后的真实地址（音频/封面 CDN 直链）
@@ -289,6 +312,23 @@ async function kuwoLyric(id: string): Promise<string> {
 
 export async function handleMusic(request: Request): Promise<Response> {
   const url = new URL(request.url);
+  const cache = (globalThis as unknown as { caches?: { default: Cache } }).caches?.default;
+  const cacheKey = new Request(url.toString());
+  if (cache) {
+    const hit = await cache.match(cacheKey);
+    if (hit) return hit;
+  }
+  const resp = await handleMusicInner(request, url);
+  if (cache && resp.ok && (url.pathname.endsWith('/search') || url.pathname.endsWith('/url'))) {
+    const ttl = url.pathname.endsWith('/search') ? 600 : 300;
+    const toCache = new Response(resp.clone().body, resp);
+    toCache.headers.set('Cache-Control', `public, max-age=${ttl}`);
+    await cache.put(cacheKey, toCache);
+  }
+  return resp;
+}
+
+async function handleMusicInner(request: Request, url: URL): Promise<Response> {
   const action = url.pathname.replace('/api/music/', '');
   const source = url.searchParams.get('source') || 'netease';
   const id = (url.searchParams.get('id') || '').replace(/[^\w./-]/g, '');
@@ -298,7 +338,11 @@ export async function handleMusic(request: Request): Promise<Response> {
       if (!q) return json({ error: 'q required' }, 400);
       if (source === 'kuwo') return json({ songs: await kuwoSearch(q) });
       if (source === 'all') {
-        const [n, k] = await Promise.allSettled([neteaseSearch(q), kuwoSearch(q)]);
+        // 酷我慢（实测约 3.8 秒）：最多等 1.4 秒，超时先给网易云结果
+        const [n, k] = await Promise.allSettled([
+          neteaseSearch(q),
+          withDeadline(kuwoSearch(q), 1400),
+        ]);
         const songs: Song[] = [];
         const a = n.status === 'fulfilled' ? n.value : [];
         const b = k.status === 'fulfilled' ? k.value : [];

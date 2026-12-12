@@ -4,10 +4,10 @@
 import { sound } from './sound.js';
 import { createBoard, ludoPlaneXY } from './boards.js';
 import { initAiChat } from './ai-chat.js';
-import { initMusic } from './music.js?v=20261212e';
+import { initMusic } from './music.js?v=20261212f';
 import { initDailyQuote } from './quotes.js';
 import { showGameOverSplash, preloadGameOverImg } from './gameover-splash.js';
-import { startHomeFx, stopHomeFx } from './home-fx.js?v=20261212e';
+import { startHomeFx, stopHomeFx, getAiStone, clearAiStone } from './home-fx.js?v=20261212f';
 import { coverReveal, coverThen, startFlash } from './transition.js';
 import { RoomChannel, MQTT_BROKER_CN } from './mqtt-room.js';
 import { createHostEngine } from './room-host.js';
@@ -2343,7 +2343,7 @@ function openAiSettingsModal(game) {
       <button class="btn" id="btn-ai-cancel">取消</button>
       <button class="btn primary" id="btn-ai-start">开始对弈</button>
     </div>`);
-  modal.querySelector('#btn-ai-cancel').addEventListener('click', closeModal);
+  modal.querySelector('#btn-ai-cancel').addEventListener('click', () => { clearAiStone(); closeModal(); });
   let starting = false;
   modal.querySelector('#btn-ai-start').addEventListener('click', () => {
     if (starting) return;
@@ -2357,7 +2357,11 @@ function openAiSettingsModal(game) {
     // （losemusic 先响，2 秒后 evillaugh 叠进来），屏幕明暗交替，
     // 声音结束进入对局；点屏幕可跳过。
     const dur = sound.playStartOriginal();
-    startFlash(() => { void startAiGame(game, level, side, size); }, dur);
+    const stone = getAiStone();
+    startFlash(() => {
+      clearAiStone(); // 转场消失，棋子随之消失
+      void startAiGame(game, level, side, size);
+    }, dur, stone ? { x: stone.x, y: stone.y } : null);
   });
 }
 
