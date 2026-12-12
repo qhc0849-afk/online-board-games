@@ -939,7 +939,7 @@ body { position: relative; }
 .music-island.playing .island-cover { animation: coverSpin 9s linear infinite; }
 .island-text { min-width: 0; }
 .island-name { font-size: 13px; font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px; }
-.island-artist { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px; }
+.island-artist { font-size: 9.5px; letter-spacing: 0.2px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px; }
 .island-eq { display: flex; align-items: flex-end; gap: 2.5px; height: 16px; flex: 0 0 auto; }
 .island-eq span {
   width: 3px; border-radius: 2px; background: var(--gold2); height: 30%;
@@ -971,7 +971,7 @@ body { position: relative; }
   opacity: 0;
 }
 #start-flash[hidden] { display: none; }
-#start-flash.flashing { animation: startFlash 0.95s ease-in-out both; }
+#start-flash.flashing { animation: startFlash 0.95s ease-in-out both; pointer-events: auto; cursor: pointer; }
 @keyframes startFlash {
   0% { opacity: 0; background: #fff6dd; }
   14% { opacity: 0.55; background: #fff6dd; }
@@ -1007,3 +1007,10 @@ body { position: relative; }
 }
 .music-lyric-line.active { color: #f0c268; font-size: 15px; font-weight: 700; }
 .music-lyric-empty { padding: 42px 0; font-size: 13px; color: var(--muted, #b8a888); }
+
+/* 音乐搜索记录 */
+.music-history { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 12px 8px; }
+.music-history[hidden] { display: none; }
+.music-history-label { font-size: 11px; color: var(--muted); }
+.music-chip.history { border-color: rgba(216,178,106,0.45); color: #d8c9a3; }
+.music-chip.clear { opacity: 0.65; }

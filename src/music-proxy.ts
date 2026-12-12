@@ -314,8 +314,25 @@ export async function handleMusic(request: Request): Promise<Response> {
     }
     if (!id) return json({ error: 'id required' }, 400);
     if (action === 'url') {
-      const u = source === 'kuwo' ? await kuwoUrl(id) : await neteaseUrl(id);
-      return json({ url: u });
+      try {
+        const u = source === 'kuwo' ? await kuwoUrl(id) : await neteaseUrl(id);
+        return json({ url: u });
+      } catch (e) {
+        // 付费/版权歌本源拿不到直链时，跨源找同名同歌手版本
+        // （网易云付费歌酷我常有完整版，反之亦然），比直接报错强。
+        const name = (url.searchParams.get('name') || '').trim();
+        const artist = (url.searchParams.get('artist') || '').trim();
+        if (!name) throw e;
+        const other = source === 'kuwo' ? await neteaseSearch(name) : await kuwoSearch(name);
+        const norm = (t: string) => t.toLowerCase().replace(/[\s·・\-—()（）]/g, '');
+        const match = other.find((s2) =>
+          norm(s2.name) === norm(name) &&
+          (!artist || norm(s2.artist).includes(norm(artist.split('/')[0]))));
+        const pick = match || other.find((s2) => norm(s2.name) === norm(name));
+        if (!pick) throw e;
+        const u = pick.source === 'kuwo' ? await kuwoUrl(pick.id) : await neteaseUrl(pick.id);
+        return json({ url: u, via: pick.source });
+      }
     }
     if (action === 'pic') {
       const u = source === 'kuwo' ? kuwoPic(id) : await neteasePic(id);

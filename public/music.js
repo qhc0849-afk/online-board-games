@@ -8,7 +8,53 @@ import { registerDockPanel, toggleDockPanel, openDockPanel } from './dock.js';
 
 const SOURCES = [['all', '聚合'], ['netease', '网易云'], ['kuwo', '酷我']];
 const SOURCE_LABEL = { netease: '网易云', kuwo: '酷我' };
-const HOT = ['周杰伦', '林俊杰', '邓紫棋', '古风', '纯音乐', '钢琴'];
+// 各平台爆火搜索词池，每天轮换 6 个不重复
+const HOT_POOL = ['周杰伦', '林俊杰', '邓紫棋', '薛之谦', '陈奕迅', '毛不易',
+  '孤勇者', '起风了', '光年之外', '演员', '晴天', '稻香', '夜曲', '告白气球',
+  '古风', '纯音乐', '钢琴曲', '轻音乐', '治愈系', '国风', '抖音热歌', '经典老歌',
+  '粤语金曲', '民谣', '说唱', '电音', '爵士', '小提琴'];
+function hotToday() {
+  const day = Math.floor(Date.now() / 86400000);
+  const picked = [];
+  for (let i = 0; picked.length < 6 && i < HOT_POOL.length; i++) {
+    const kw = HOT_POOL[(day * 6 + i * 7) % HOT_POOL.length];
+    if (!picked.includes(kw)) picked.push(kw);
+  }
+  return picked;
+}
+const LS_SEARCH = 'obg_music_search_history';
+const LS_STATE = 'obg_music_state';
+function lsGet(key, fallback) {
+  try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch (e) { return fallback; }
+}
+function lsSet(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* 忽略 */ }
+}
+function saveState() {
+  lsSet(LS_STATE, { queue, index, source: els ? els.source.value : 'all' });
+}
+function pushSearchHistory(kw) {
+  const hist = lsGet(LS_SEARCH, []).filter((h) => h !== kw);
+  hist.unshift(kw);
+  lsSet(LS_SEARCH, hist.slice(0, 5));
+  renderHistory();
+}
+function renderHistory() {
+  if (!els || !els.historyRow) return;
+  const hist = lsGet(LS_SEARCH, []);
+  els.historyRow.innerHTML = '';
+  els.historyRow.hidden = hist.length === 0;
+  if (!hist.length) return;
+  els.historyRow.appendChild(el('span', 'music-history-label', '最近搜索'));
+  for (const kw of hist) {
+    const chip = el('button', 'music-chip history', kw);
+    chip.addEventListener('click', () => { els.input.value = kw; search(kw); });
+    els.historyRow.appendChild(chip);
+  }
+  const clear = el('button', 'music-chip clear', '清空');
+  clear.addEventListener('click', () => { lsSet(LS_SEARCH, []); renderHistory(); });
+  els.historyRow.appendChild(clear);
+}
 
 let els = null;
 let queue = [];
@@ -51,6 +97,7 @@ async function search(keyword) {
   const kw = (keyword || '').trim();
   if (!kw) return;
   setStatus('搜索中…');
+  pushSearchHistory(kw);
   els.list.innerHTML = '';
   try {
     const data = await apiJson(
@@ -59,6 +106,7 @@ async function search(keyword) {
     queue = Array.isArray(data.songs) ? data.songs : [];
     index = -1;
     renderList();
+    saveState();
     setStatus(queue.length ? `找到 ${queue.length} 首，点一首播放` : '没找到，换个关键词试试');
   } catch (err) {
     setStatus('搜索失败（音源忙或网络问题），稍后再试');
@@ -131,6 +179,7 @@ async function playAt(i) {
   index = i;
   const song = queue[i];
   loading = true;
+  saveState();
   setStatus(`加载《${song.name}》…`);
   renderList();
   updateNowPlaying(song);
@@ -156,7 +205,8 @@ async function playAt(i) {
     .catch(() => {});
   try {
     const data = await apiJson(
-      `/api/music/url?source=${song.source}&id=${encodeURIComponent(song.id)}`,
+      `/api/music/url?source=${song.source}&id=${encodeURIComponent(song.id)}` +
+      `&name=${encodeURIComponent(song.name || '')}&artist=${encodeURIComponent(song.artist || '')}`,
     );
     if (!data.url) throw new Error('no url');
     audio.src = data.url;
@@ -243,8 +293,12 @@ export function initMusic() {
   searchRow.append(source, input, searchBtn);
   panel.appendChild(searchRow);
 
+  const historyRow = el('div', 'music-history');
+  historyRow.hidden = true;
+  panel.appendChild(historyRow);
+
   const hot = el('div', 'music-hot');
-  for (const kw of HOT) {
+  for (const kw of hotToday()) {
     const chip = el('button', 'music-chip', kw);
     chip.addEventListener('click', () => { input.value = kw; search(kw); });
     hot.appendChild(chip);
@@ -304,11 +358,26 @@ export function initMusic() {
 
   document.body.append(fab, panel, island);
   els = {
-    fab, panel, source, input, list, status, lyricBox, cover, coverWrap,
+    fab, panel, source, input, list, status, lyricBox, cover, coverWrap, historyRow,
     nowName, nowArtist, playBtn, progress, curTime, totalTime,
     island, islandCover, islandName, islandArtist, islandPlay,
   };
   registerDockPanel('music', panel);
+  renderHistory();
+  const saved = lsGet(LS_STATE, null);
+  if (saved && Array.isArray(saved.queue) && saved.queue.length) {
+    queue = saved.queue;
+    index = typeof saved.index === 'number' ? saved.index : -1;
+    if (saved.source) source.value = saved.source;
+    renderList();
+    if (index >= 0 && queue[index]) {
+      nowName.textContent = queue[index].name || '';
+      nowArtist.textContent = queue[index].artist || '';
+      status.textContent = `已恢复上次歌单（${queue.length} 首），点一首继续听`;
+    } else {
+      status.textContent = `已恢复上次搜索结果（${queue.length} 首）`;
+    }
+  }
 
   fab.addEventListener('click', () => toggleDockPanel('music'));
   collapse.addEventListener('click', () => toggleDockPanel('music'));

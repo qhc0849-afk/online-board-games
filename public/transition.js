@@ -67,14 +67,21 @@ export function startFlash(cb, durationMs = 950) {
     document.body.appendChild(el);
   }
   el.hidden = false;
+  el.style.animationDuration = durationMs + 'ms';
   el.classList.remove('flashing');
   void el.offsetWidth;
   el.classList.add('flashing');
-  setTimeout(() => {
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
     el.hidden = true;
     el.classList.remove('flashing');
+    el.removeEventListener('click', finish);
     cb();
-  }, durationMs);
+  };
+  el.addEventListener('click', finish); // 点屏幕跳过开局仪式
+  setTimeout(finish, durationMs);
 }
 
 /** 先盖幕布，停稳后执行 cb（跳转等），随后揭开。 */

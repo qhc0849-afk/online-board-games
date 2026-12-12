@@ -14,14 +14,15 @@ const MUTE_KEY = 'obg_muted';
 // 四组随机音效：开局 3 选 1、胜利 5 选 1、失败 8 选 1、将军仅 1 个。
 const CLIP_CATEGORIES = {
   pk: ['among-us-role-reveal', 'capcut-explosion', 'vv-bingbingbing'],
-  win: ['wtf', 'garfield-laugh', 'anime-wow', 'ohhhhhhh', 'yaaaaaaaay'],
+  win: ['wtf', 'garfield-laugh', 'anime-wow', 'ohhhhhhh', 'yaaaaaaaay', 'pvz-win'],
   lose: ['gaia-aiya', 'auuuughhh-snore', 'baby-laughing', 'bruh', 'faaah', 'metal-pipe-clang', 'spongebob-fail', 'vine-boom'],
   check: ['vv-bingbingbing'],
 };
 const CLIP_MODULES = {
   // ?v=2 缓存破坏：换过音效后旧版浏览器/边缘缓存仍会返回旧模块，加版本号强制取新文件。
   pk: './sounds/clips-pk.js?v=2',
-  win: './sounds/clips-win.js?v=2',
+  win: './sounds/clips-win.js?v=3',
+  start: './sounds/clips-start.js?v=1',
   lose: './sounds/clips-lose.js?v=2',
   check: './sounds/clips-check.js?v=2',
 };
@@ -89,6 +90,37 @@ class SoundManager {
     for (const kind of Object.keys(CLIP_CATEGORIES)) {
       void this._loadCategory(kind);
     }
+    void this._loadCategory('start');
+  }
+
+  /**
+   * 开局原版音：losemusic 先响，2 秒后 evillaugh 叠进来（植物大战僵尸
+   * 点「开始游戏」僵尸手破土那一下）。返回总时长毫秒（约 5.64 秒），
+   * 调用方据此同步明暗交替；静音或加载失败时回退合成 start 音并返回 950。
+   */
+  playStartOriginal() {
+    if (this.muted) return 950;
+    void this._playStartOriginal();
+    return 5640;
+  }
+
+  async _playStartOriginal() {
+    const map = await this._loadCategory('start');
+    if (!map || !map.losemusic) {
+      this.play('start');
+      return;
+    }
+    const lose = this._getClipAudio('start', 'losemusic');
+    lose.src = map.losemusic;
+    lose.currentTime = 0;
+    lose.play().catch(() => this.play('start'));
+    setTimeout(() => {
+      if (this.muted || !map.evillaugh) return;
+      const laugh = this._getClipAudio('start', 'evillaugh');
+      laugh.src = map.evillaugh;
+      laugh.currentTime = 0;
+      laugh.play().catch(() => {});
+    }, 2000);
   }
 
   /**
@@ -119,7 +151,13 @@ class SoundManager {
     if (this.muted) return;
     const keys = CLIP_CATEGORIES[kind];
     if (!keys || keys.length === 0) return;
-    const key = keys[Math.floor(Math.random() * keys.length)];
+    // pvz-win（植物大战僵尸胜利音）权重更大：3 倍于其他胜利音
+    const weighted = [];
+    for (const k of keys) {
+      const w = k === 'pvz-win' ? 3 : 1;
+      for (let i = 0; i < w; i++) weighted.push(k);
+    }
+    const key = weighted[Math.floor(Math.random() * weighted.length)];
     const id = kind + ':' + key;
     if (this._clipFailed.has(id)) {
       this._playClipFallback(kind);

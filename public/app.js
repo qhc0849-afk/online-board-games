@@ -4,10 +4,10 @@
 import { sound } from './sound.js';
 import { createBoard, ludoPlaneXY } from './boards.js';
 import { initAiChat } from './ai-chat.js';
-import { initMusic } from './music.js?v=20261212d';
+import { initMusic } from './music.js?v=20261212e';
 import { initDailyQuote } from './quotes.js';
 import { showGameOverSplash, preloadGameOverImg } from './gameover-splash.js';
-import { startHomeFx, stopHomeFx } from './home-fx.js?v=20261212d';
+import { startHomeFx, stopHomeFx } from './home-fx.js?v=20261212e';
 import { coverReveal, coverThen, startFlash } from './transition.js';
 import { RoomChannel, MQTT_BROKER_CN } from './mqtt-room.js';
 import { createHostEngine } from './room-host.js';
@@ -2353,10 +2353,11 @@ function openAiSettingsModal(game) {
     const side = (modal.querySelector('input[name="ai-side"]:checked') || {}).value || defaultSide;
     const size = sizeInput ? parseInt(sizeInput.value, 10) : DEFAULT_AI_SIZE[game];
     closeModal();
-    // 开局仪式：停留一会，响起植物大战僵尸「开始游戏」式音效，
-    // 屏幕明暗交替，声音结束进入对局。
-    sound.play('start');
-    startFlash(() => { void startAiGame(game, level, side, size); });
+    // 开局仪式：停留一会，响起植物大战僵尸「开始游戏」原版音
+    // （losemusic 先响，2 秒后 evillaugh 叠进来），屏幕明暗交替，
+    // 声音结束进入对局；点屏幕可跳过。
+    const dur = sound.playStartOriginal();
+    startFlash(() => { void startAiGame(game, level, side, size); }, dur);
   });
 }
 
