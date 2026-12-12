@@ -76,10 +76,28 @@ let stoneBlackNext = true;
 let aiStone = null; // {x,y,black,el} 点人机落的子，一直保留到转场结束
 
 export function getAiStone() { return aiStone; }
+
+// 点人机落子后锁滚动（滚轮/触摸/键盘都不能动页面），直到对局开始
+// 或取消设置（clearAiStone 时解锁）。棋子坐标是视口坐标，页面一滚就对不上了。
+let scrollLocked = false;
+function lockScroll() {
+  if (scrollLocked) return;
+  scrollLocked = true;
+  document.documentElement.style.overflow = 'hidden';
+  document.body.style.overflow = 'hidden';
+}
+function unlockScroll() {
+  if (!scrollLocked) return;
+  scrollLocked = false;
+  document.documentElement.style.overflow = '';
+  document.body.style.overflow = '';
+}
+
 export function clearAiStone() {
   if (aiStone && aiStone.el) aiStone.el.remove();
   aiStone = null;
   stones = [];
+  unlockScroll();
 }
 let lastInkAt = null;
 
@@ -247,6 +265,7 @@ function onAiButtonClickCapture(e) {
   el.style.top = e.clientY + 'px';
   document.body.appendChild(el);
   aiStone = { x: e.clientX, y: e.clientY, black, el };
+  lockScroll();
   try { sound.play('place'); } catch (err) {}
   kickFx();
 }
