@@ -2,9 +2,10 @@
 // 但收着点：不挡操作、不拖慢页面，只在首页视图运行时工作）。
 // 1) 篆书背景：《孟子·告子上》弈秋段落，战国中山王篆字体（seal-font.css），
 //    四行大字从左往右缓缓滚动，不同速度/大小/透明度做景深；
-// 2) 墨迹拖尾：鼠标移动时金色墨点拖尾、渐隐；
-// 3) 点按落子：点首页空白处落一颗黑/白子（交替），带涟漪和落子声；
-// 4) 游戏卡片 3D 倾斜 + 光标光晕；
+// 2) 墨迹拖尾：鼠标移动时金色墨点短拖尾、快速渐隐；
+// 3) 大厅点击任意处只留一圈短涟漪（不限间隔）；只有点「人机对战」时
+//    才落一颗黑/白子停留一会，配开始对局音效，然后再打开对局设置；
+// 4) 游戏卡片 3D 倾斜 + 光标光晕（rAF 插值平滑跟随鼠标）；
 // 5) 主标题逐字对鼠标接近做出浮起反应。
 // 性能红线与 math-bg.js 一致：DPR 上限 1.5、页面隐藏暂停、
 // prefers-reduced-motion 时停掉拖尾/倾斜/标题反应（篆书只静态展示）。
@@ -68,8 +69,9 @@ function buildSealBg() {
 let fxCanvas = null;
 let fxCtx = null;
 let fxRaf = 0;
-let ink = [];    // {x,y,r,life,ttl,hue}
-let stones = []; // {x,y,black,t0}
+let ink = [];     // {x,y,r,t0,ttl}
+let stones = [];  // {x,y,black,t0} 只在点「人机对战」时落
+let ripples = []; // {x,y,t0} 大厅任意点击的短涟漪
 let stoneBlackNext = true;
 let lastInkAt = null;
 
@@ -98,7 +100,7 @@ function fxLoop(now) {
   fxRaf = 0;
   if (!active || document.visibilityState !== 'visible') {
     if (fxCtx) fxCtx.clearRect(0, 0, fxCanvas.width, fxCanvas.height);
-    ink = []; stones = [];
+    ink = []; stones = []; ripples = [];
     return;
   }
   const dpr = Number(fxCanvas.dataset.dpr) || 1;
@@ -110,7 +112,7 @@ function fxLoop(now) {
   ctx.globalCompositeOperation = 'lighter';
   ink = ink.filter((p) => now - p.t0 < p.ttl);
   for (const p of ink) {
-    const t = (now - p.t0) / p.ttl;
+    const t = Math.max(0, now - p.t0) / p.ttl;
     const r = p.r * (1 + t * 1.8);
     const a = (1 - t) * 0.16;
     const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
@@ -123,10 +125,24 @@ function fxLoop(now) {
   }
   ctx.globalCompositeOperation = 'source-over';
 
-  // 落子：弹入 + 涟漪 + 停留后淡出
+  // 大厅点击涟漪：短促一圈，480ms 消散
+  ripples = ripples.filter((r) => now - r.t0 < 480);
+  for (const r of ripples) {
+    const t = Math.max(0, now - r.t0) / 480;
+    ctx.save();
+    ctx.globalAlpha = (1 - t) * 0.55;
+    ctx.strokeStyle = 'rgba(240, 214, 160, 0.9)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(r.x, r.y, 6 + t * 40, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 落子（点人机对战时）：弹入 + 涟漪 + 停留后淡出
   stones = stones.filter((s) => now - s.t0 < 2600);
   for (const s of stones) {
-    const age = now - s.t0;
+    const age = Math.max(0, now - s.t0); // rAF 时间戳可能早于点击时刻，防负半径
     const fade = age > 2000 ? 1 - (age - 2000) / 600 : 1;
     // 涟漪
     if (age < 700) {
@@ -166,7 +182,7 @@ function fxLoop(now) {
     ctx.restore();
   }
 
-  if (ink.length || stones.length) fxRaf = requestAnimationFrame(fxLoop);
+  if (ink.length || stones.length || ripples.length) fxRaf = requestAnimationFrame(fxLoop);
 }
 
 function kickFx() {
@@ -186,9 +202,9 @@ function onPointerMove(e) {
   ink.push({
     x: e.clientX + (Math.random() - 0.5) * 8,
     y: e.clientY + (Math.random() - 0.5) * 8,
-    r: 9 + Math.random() * 13,
+    r: 7 + Math.random() * 10,
     t0: performance.now(),
-    ttl: 750 + Math.random() * 450,
+    ttl: 360 + Math.random() * 260, // 短拖尾
   });
   if (ink.length > 140) ink.splice(0, ink.length - 140);
   kickFx();
@@ -198,35 +214,85 @@ function onClick(e) {
   if (!active) return;
   const home = document.getElementById('view-home');
   if (!home || !home.contains(e.target)) return;
-  // 点在按钮/输入框/链接/AI 悬浮窗上不落子，免得干扰正常操作
-  if (e.target.closest('button, input, select, a, .ai-fab, .ai-panel')) return;
-  stones.push({ x: e.clientX, y: e.clientY, black: stoneBlackNext, t0: performance.now() });
-  stoneBlackNext = !stoneBlackNext;
-  if (stones.length > 24) stones.shift();
-  try { sound.play('place'); } catch (err) {}
+  // 大厅点击任意处只留一圈短涟漪，不限间隔、不挡操作
+  ripples.push({ x: e.clientX, y: e.clientY, t0: performance.now() });
+  if (ripples.length > 40) ripples.shift();
   kickFx();
 }
 
-// ---------- 游戏卡片 3D 倾斜 ----------
+// 点「人机对战」：先在点击处落一颗子停留一会 + 开始对局音效，再打开对局设置。
+// 捕获阶段拦截原点击，延迟后以 bypass 标记重新派发，app.js 的接线照常走。
+let aiStartPending = false;
+function onAiButtonClickCapture(e) {
+  if (!active || aiStartPending) return;
+  const btn = e.target.closest && e.target.closest('button[data-action="ai"]');
+  if (!btn || btn.dataset.fxBypass) return;
+  e.preventDefault();
+  e.stopPropagation();
+  aiStartPending = true;
+  ripples.push({ x: e.clientX, y: e.clientY, t0: performance.now() });
+  stones.push({ x: e.clientX, y: e.clientY, black: stoneBlackNext, t0: performance.now() });
+  stoneBlackNext = !stoneBlackNext;
+  try {
+    sound.play('place');
+    setTimeout(() => { try { sound.play('start'); } catch (err) {} }, 90);
+  } catch (err) {}
+  kickFx();
+  setTimeout(() => {
+    aiStartPending = false;
+    btn.dataset.fxBypass = '1';
+    btn.click();
+    delete btn.dataset.fxBypass;
+  }, 720);
+}
+
+// ---------- 游戏卡片 3D 倾斜（rAF 插值平滑跟随，不用 CSS transition 硬跟） ----------
 function wireCardTilt() {
   if (REDUCED) return;
   document.querySelectorAll('.game-card').forEach((card) => {
+    const st = { rx: 0, ry: 0, mx: 50, my: 50, trx: 0, try_: 0, tmx: 50, tmy: 50, hover: false, raf: 0 };
+    const tick = () => {
+      st.raf = 0;
+      const k = 0.18; // 每帧向目标靠近 18%，跟随顺滑不抖
+      st.rx += (st.trx - st.rx) * k;
+      st.ry += (st.try_ - st.ry) * k;
+      st.mx += (st.tmx - st.mx) * k;
+      st.my += (st.tmy - st.my) * k;
+      const lift = st.hover ? -2 : 0;
+      card.style.transform =
+        `perspective(900px) rotateX(${st.rx.toFixed(2)}deg) rotateY(${st.ry.toFixed(2)}deg) translateY(${lift}px)`;
+      card.style.setProperty('--mx', `${st.mx.toFixed(1)}%`);
+      card.style.setProperty('--my', `${st.my.toFixed(1)}%`);
+      const settled = Math.abs(st.trx - st.rx) < 0.01 && Math.abs(st.try_ - st.ry) < 0.01
+        && Math.abs(st.tmx - st.mx) < 0.1 && Math.abs(st.tmy - st.my) < 0.1;
+      if (!settled && active) {
+        st.raf = requestAnimationFrame(tick);
+      } else if (!st.hover) {
+        card.style.transform = '';
+        card.classList.remove('tilting');
+      }
+    };
+    const kick = () => { if (!st.raf) st.raf = requestAnimationFrame(tick); };
     card.addEventListener('pointermove', (e) => {
       if (!active || (e.pointerType && e.pointerType !== 'mouse')) return;
       const rect = card.getBoundingClientRect();
       const px = (e.clientX - rect.left) / rect.width;
       const py = (e.clientY - rect.top) / rect.height;
-      card.style.setProperty('--mx', `${px * 100}%`);
-      card.style.setProperty('--my', `${py * 100}%`);
-      card.style.transition = 'transform 0.08s ease-out';
-      card.style.transform =
-        `perspective(900px) rotateX(${((0.5 - py) * 7).toFixed(2)}deg) rotateY(${((px - 0.5) * 9).toFixed(2)}deg) translateY(-2px)`;
+      st.hover = true;
+      st.trx = (0.5 - py) * 7;
+      st.try_ = (px - 0.5) * 9;
+      st.tmx = px * 100;
+      st.tmy = py * 100;
       card.classList.add('tilting');
+      kick();
     });
     card.addEventListener('pointerleave', () => {
-      card.style.transition = 'transform 0.45s cubic-bezier(0.2, 0.8, 0.3, 1)';
-      card.style.transform = '';
-      card.classList.remove('tilting');
+      st.hover = false;
+      st.trx = 0;
+      st.try_ = 0;
+      st.tmx = 50;
+      st.tmy = 50;
+      kick();
     });
   });
 }
@@ -286,6 +352,7 @@ export function startHomeFx() {
     wireCardTilt();
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('click', onClick);
+    document.addEventListener('click', onAiButtonClickCapture, true);
     document.addEventListener('visibilitychange', () => {
       layer.style.animationPlayState = document.visibilityState === 'visible' ? '' : 'paused';
       layer.querySelectorAll('.seal-track').forEach((t) => {
@@ -304,6 +371,7 @@ export function stopHomeFx() {
   if (layer) layer.classList.remove('on');
   ink = [];
   stones = [];
+  ripples = [];
   lastInkAt = null;
   if (fxCtx && fxCanvas) fxCtx.clearRect(0, 0, fxCanvas.width, fxCanvas.height);
   for (const el of heroChars) {

@@ -287,6 +287,15 @@ class SoundManager {
           this._trumpet({ freq: f, dur: i === 3 ? 0.9 : 0.28, vol: 0.28, delay: i * 0.16 }));
         this._trumpet({ freq: 1318, dur: 0.9, vol: 0.2, delay: 0.64 });
         break;
+      case 'start': // 开始对局（仿植物大战僵尸点「开始游戏」的欢快上行琶音，合成版）
+        this._noise({ dur: 0.04, vol: 0.25, freq: 3000 });
+        [392, 523, 659, 784, 1046].forEach((f, i) => {
+          this._tone({ freq: f, dur: 0.16, type: 'triangle', vol: 0.34, delay: i * 0.075 });
+          this._tone({ freq: f * 2, dur: 0.1, type: 'sine', vol: 0.1, delay: i * 0.075 });
+        });
+        this._tone({ freq: 1318, dur: 0.34, type: 'triangle', vol: 0.26, delay: 0.4 });
+        this._tone({ freq: 1568, dur: 0.4, type: 'sine', vol: 0.14, delay: 0.46 });
+        break;
       case 'pk': // PK 揭晓（合成回退版）：悬念低音 + 揭晓高音
         this._tone({ freq: 196, dur: 0.3, type: 'triangle', vol: 0.35 });
         this._tone({ freq: 262, dur: 0.3, type: 'triangle', vol: 0.35, delay: 0.28 });

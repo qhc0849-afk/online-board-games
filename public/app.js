@@ -4,9 +4,9 @@
 import { sound } from './sound.js';
 import { createBoard } from './boards.js';
 import { initAiChat } from './ai-chat.js';
-import { startMathBg, stopMathBg } from './math-bg.js';
 import { showGameOverSplash, preloadGameOverImg } from './gameover-splash.js';
-import { startHomeFx, stopHomeFx } from './home-fx.js';
+import { startHomeFx, stopHomeFx } from './home-fx.js?v=20261212b';
+import { coverReveal, coverThen } from './transition.js';
 import { RoomChannel, MQTT_BROKER_CN } from './mqtt-room.js';
 import { createHostEngine } from './room-host.js';
 import {
@@ -74,17 +74,22 @@ function toast(msg, ms = 2600) {
 
 // ---------- 视图切换 ----------
 const VIEWS = ['home', 'room', 'tutorial'];
+let currentView = null;
 function showView(name) {
+  const prev = currentView;
+  currentView = name;
   for (const v of VIEWS) {
     const el = $('#view-' + v);
     if (el) el.classList.toggle('active', v === name);
   }
   window.scrollTo({ top: 0 });
-  // 数学背景只在首页视图运行时绘制（math-bg.js 内部还受
-  // prefers-reduced-motion 与页面可见性控制）。
-  // 首页互动层（篆书滚动背景 + 墨迹/落子/倾斜，home-fx.js）同理只在首页跑。
-  if (name === 'home') { startMathBg(); startHomeFx(); }
-  else { stopMathBg(); stopHomeFx(); }
+  // 首页互动层（篆书滚动背景 + 墨迹/涟漪/倾斜，home-fx.js）只在首页跑。
+  // 函数/圆锥曲线背景已按用户要求去掉（math-bg.js 不再引用）。
+  if (name === 'home') startHomeFx();
+  else stopHomeFx();
+  // 开局进房间 / 打开教程：篆书幕布盖一下再扫开揭晓（transition.js）。
+  // 视图与数据已同步切好，幕布只是视觉层，不延迟任何逻辑。
+  if (prev && prev !== name && (name === 'room' || name === 'tutorial')) coverReveal();
   // 回到首页立即刷新一次服务器区：只靠 15 秒定时刷新的话，刚建好的房 / 刚离开的房
   // 在列表里会滞留一会儿才变，看着像“服务器区不自动刷新”。
   if (name === 'home') void refreshLobby(false);
@@ -2707,6 +2712,17 @@ function wireHeader() {
   $('#btn-tutorial-home').addEventListener('click', () => renderTutorial());
   const tutBack = $('#btn-tut-back');
   if (tutBack) tutBack.addEventListener('click', () => showView('home'));
+  // 去棋谱博客：先盖篆书幕布再跳转（博客页自带淡入，见 blog.css）
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest && e.target.closest('a[href="/blog/"]');
+    if (!a || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    e.preventDefault();
+    const blank = a.target === '_blank';
+    coverThen(() => {
+      if (blank) window.open('/blog/', '_blank', 'noopener');
+      else window.location.href = '/blog/';
+    });
+  });
 }
 
 // ---------- 启动 ----------

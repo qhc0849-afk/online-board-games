@@ -153,3 +153,13 @@ button, input { font: inherit; color: inherit; }
   .blog-hero h1 { font-size: 24px; }
   .blog-main { padding: 16px 14px 48px; }
 }
+
+/* 页面进入淡入（与主站转场幕布衔接） */
+body { animation: blogIn 0.45s ease; }
+@keyframes blogIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  body { animation: none; }
+}
