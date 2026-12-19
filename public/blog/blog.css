@@ -199,3 +199,8 @@ body { animation: blogIn 0.45s ease; }
   border: 2px solid rgba(240, 194, 104, 0.55);
   border-radius: 50%;
 }
+.blog-nav button.blog-lang-btn {
+  color: var(--gold2); border: 1px solid var(--line); border-radius: 8px;
+  padding: 6px 12px; font-size: 14px; background: var(--panel); cursor: pointer;
+}
+.blog-nav button.blog-lang-btn:hover { border-color: var(--gold); }

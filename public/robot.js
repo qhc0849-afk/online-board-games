@@ -1,5 +1,6 @@
-// robot.js —— 站内小机器人「小弈」（2026-12-19 用户要求，状态机思路参考
-// grok-icon-study 的图标状态设计，SVG/CSS/JS 全部自己实现，不用其素材）。
+// robot.js —— 站内小机器人（Grok bot 式黑色 blob 形象，2026-12-19 用户要求
+// 「完全是 grok bot 的形象」；造型特征参考 grok-icon-study，SVG/CSS/JS 原创重绘，
+// 不复制其图片素材/几何数据/代码）。
 // 位置：左下角，不挡棋盘与右下角音乐/聊天按钮；移动端缩小并抬高避开底部页签。
 // 状态（优先级高→低）：win 庆祝 / lose 沮丧（app.js robotEvent 触发）>
 //   happy 点击开心 > thinking 落子思考 > talk 打开 AI 聊天 > groove 音乐律动 >
@@ -94,39 +95,28 @@ export function robotEvent(name) {
 const SVG = `
 <svg viewBox="0 0 96 96" aria-hidden="true">
   <g class="rb-body-g">
-    <line class="rb-antenna" x1="48" y1="16" x2="48" y2="6"/>
-    <circle class="rb-antenna-ball" cx="48" cy="5" r="4"/>
-    <rect class="rb-ear" x="10" y="38" width="7" height="16" rx="3.5"/>
-    <rect class="rb-ear" x="79" y="38" width="7" height="16" rx="3.5"/>
-    <rect class="rb-head" x="16" y="16" width="64" height="52" rx="16"/>
-    <rect class="rb-face" x="23" y="24" width="50" height="36" rx="12"/>
+    <path class="rb-blob" d="M48 7 C66 7 82 20 85.5 40 C88.5 57 84 74 72 83.5 C60 93 36 93 24 83.5 C12 74 7.5 57 10.5 40 C14 20 30 7 48 7 Z"/>
+    <ellipse class="rb-shine" cx="33" cy="24" rx="13" ry="7" transform="rotate(-24 33 24)"/>
     <g class="rb-eyes">
-      <g class="rb-eye"><circle class="rb-eye-white" cx="38" cy="40" r="6.5"/><circle class="rb-pupil" cx="38" cy="40" r="3"/></g>
-      <g class="rb-eye"><circle class="rb-eye-white" cx="58" cy="40" r="6.5"/><circle class="rb-pupil" cx="58" cy="40" r="3"/></g>
-      <path class="rb-eye-happy" d="M32 41 Q38 34 44 41"/>
-      <path class="rb-eye-happy" d="M52 41 Q58 34 64 41"/>
-      <path class="rb-eye-sad" d="M32 37 L44 42"/>
-      <path class="rb-eye-sad" d="M64 37 L52 42"/>
-      <path class="rb-eye-closed" d="M32 40 Q38 43 44 40"/>
-      <path class="rb-eye-closed" d="M52 40 Q58 43 64 40"/>
+      <g class="rb-eye"><path class="rb-eye-shape" d="M34 32 Q39.5 29 44 33 L43.4 47 Q39 50.5 34.8 47.6 Z"/></g>
+      <g class="rb-eye"><path class="rb-eye-shape" d="M52 33 Q56.5 29 62 32 L61.2 47.6 Q57 50.5 52.6 47 Z"/></g>
+      <path class="rb-eye-happy" d="M33 44 Q39 35 45 44"/>
+      <path class="rb-eye-happy" d="M51 44 Q57 35 63 44"/>
+      <path class="rb-eye-sad" d="M33 36 L45 43"/>
+      <path class="rb-eye-sad" d="M63 36 L51 43"/>
+      <path class="rb-eye-closed" d="M33 41 Q39 45 45 41"/>
+      <path class="rb-eye-closed" d="M51 41 Q57 45 63 41"/>
     </g>
-    <circle class="rb-cheek" cx="30" cy="50" r="3.4"/>
-    <circle class="rb-cheek" cx="66" cy="50" r="3.4"/>
-    <path class="rb-mouth rb-m-smile" d="M42 52 Q48 57 54 52"/>
-    <path class="rb-mouth rb-m-open" d="M42 51 Q48 60 54 51 Q48 54 42 51 Z"/>
-    <path class="rb-mouth rb-m-sad" d="M42 56 Q48 51 54 56"/>
-    <circle class="rb-mouth rb-m-o" cx="48" cy="53" r="3"/>
-    <path class="rb-arm rb-arm-l" d="M20 74 Q10 70 9 60"/>
-    <path class="rb-arm rb-arm-r" d="M76 74 Q86 70 87 60"/>
-    <rect class="rb-torso" x="34" y="70" width="28" height="16" rx="7"/>
-    <circle class="rb-core" cx="48" cy="78" r="4.5"/>
+    <ellipse class="rb-mouth-dot" cx="48" cy="60" rx="4.6" ry="3.2"/>
+    <circle class="rb-cheek" cx="27" cy="55" r="4"/>
+    <circle class="rb-cheek" cx="69" cy="55" r="4"/>
   </g>
-  <text class="rb-zzz" x="72" y="18">Z</text>
-  <text class="rb-note rb-note-1" x="8" y="26">♪</text>
-  <text class="rb-note rb-note-2" x="80" y="34">♫</text>
-  <text class="rb-star rb-star-1" x="6" y="20">✦</text>
-  <text class="rb-star rb-star-2" x="82" y="16">✦</text>
-  <text class="rb-star rb-star-3" x="76" y="52">✦</text>
+  <text class="rb-zzz" x="74" y="18">Z</text>
+  <text class="rb-note rb-note-1" x="4" y="26">♪</text>
+  <text class="rb-note rb-note-2" x="82" y="34">♫</text>
+  <text class="rb-star rb-star-1" x="2" y="20">✦</text>
+  <text class="rb-star rb-star-2" x="84" y="16">✦</text>
+  <text class="rb-star rb-star-3" x="80" y="56">✦</text>
 </svg>`;
 
 const CSS = `
@@ -148,57 +138,42 @@ const CSS = `
     backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
   }
   #obg-robot .rb-bubble.show { opacity: 1; transform: translateY(0) scale(1); }
-  .rb-head { fill: #2e2110; stroke: #d4a24e; stroke-width: 2; }
-  .rb-face { fill: #171006; stroke: rgba(212,162,78,0.4); }
-  .rb-ear { fill: #d4a24e; }
-  .rb-antenna { stroke: #d4a24e; stroke-width: 2.5; stroke-linecap: round; }
-  .rb-antenna-ball { fill: #f0c268; }
-  .rb-eye-white { fill: #fff6e0; }
-  .rb-pupil { fill: #241a05; transform: translate(var(--look-x,0px), var(--look-y,0px)); transition: transform 0.12s ease-out; }
-  .rb-cheek { fill: rgba(240,150,110,0.55); opacity: 0; transition: opacity 0.3s; }
-  .rb-mouth { fill: none; stroke: #f0c268; stroke-width: 2.4; stroke-linecap: round; opacity: 0; }
-  .rb-m-open { fill: #f0c268; }
-  .rb-m-smile { opacity: 1; }
+  .rb-blob { fill: #0a0a0c; stroke: rgba(255,255,255,0.16); stroke-width: 1.4; }
+  .rb-shine { fill: rgba(255,255,255,0.13); }
+  .rb-eyes { transform: translate(var(--look-x,0px), var(--look-y,0px)); transition: transform 0.14s ease-out; }
+  .rb-eye-shape { fill: #ffffff; }
+  .rb-cheek { fill: rgba(255,150,150,0.5); opacity: 0; transition: opacity 0.3s; }
+  .rb-mouth-dot { fill: #ffffff; opacity: 0; }
   .rb-eye-happy, .rb-eye-sad, .rb-eye-closed {
-    fill: none; stroke: #fff6e0; stroke-width: 2.6; stroke-linecap: round; opacity: 0;
+    fill: none; stroke: #ffffff; stroke-width: 3.4; stroke-linecap: round; opacity: 0;
   }
-  .rb-arm { fill: none; stroke: #d4a24e; stroke-width: 5; stroke-linecap: round; }
-  .rb-torso { fill: #2e2110; stroke: #d4a24e; stroke-width: 2; }
-  .rb-core { fill: #f0c268; }
   .rb-zzz, .rb-note, .rb-star { fill: #f0c268; font-size: 15px; font-weight: 800; opacity: 0; }
   .rb-body-g { transform-origin: 48px 86px; animation: rbBreathe 3.2s ease-in-out infinite; }
-  @keyframes rbBreathe { 0%,100% { transform: translateY(0) scale(1,1); } 50% { transform: translateY(-1.6px) scale(1.012,0.99); } }
+  @keyframes rbBreathe { 0%,100% { transform: translateY(0) scale(1,1); } 30% { transform: translateY(-2px) scale(0.985,1.02); } 55% { transform: translateY(0.6px) scale(1.025,0.975); } 75% { transform: translateY(-1px) scale(0.995,1.008); } }
   #obg-robot.blink .rb-eye { transform: scaleY(0.12); }
   #obg-robot.wink .rb-eye:first-child { transform: scaleY(0.12); }
   .rb-eye { transform-origin: center; transform-box: fill-box; transition: transform 0.07s ease; }
   /* 开心/庆祝：弯弯眼+张嘴+跳+星星 */
   #obg-robot[data-state="happy"] .rb-eye, #obg-robot[data-state="win"] .rb-eye { opacity: 0; }
   #obg-robot[data-state="happy"] .rb-eye-happy, #obg-robot[data-state="win"] .rb-eye-happy { opacity: 1; }
-  #obg-robot[data-state="happy"] .rb-m-smile, #obg-robot[data-state="win"] .rb-m-smile { opacity: 0; }
-  #obg-robot[data-state="happy"] .rb-m-open, #obg-robot[data-state="win"] .rb-m-open { opacity: 1; }
+  #obg-robot[data-state="happy"] .rb-mouth-dot, #obg-robot[data-state="win"] .rb-mouth-dot { opacity: 1; }
   #obg-robot[data-state="happy"] .rb-cheek, #obg-robot[data-state="win"] .rb-cheek { opacity: 1; }
   #obg-robot[data-state="happy"] .rb-body-g { animation: rbJump 0.55s cubic-bezier(0.2,1.6,0.4,1) 2; }
   #obg-robot[data-state="win"] .rb-body-g { animation: rbJump 0.5s cubic-bezier(0.2,1.6,0.4,1) infinite; }
   #obg-robot[data-state="win"] .rb-star { animation: rbPop 0.9s ease-in-out infinite; }
   #obg-robot[data-state="win"] .rb-star-2 { animation-delay: 0.25s; }
   #obg-robot[data-state="win"] .rb-star-3 { animation-delay: 0.5s; }
-  #obg-robot[data-state="win"] .rb-arm-l { animation: rbWaveL 0.5s ease-in-out infinite alternate; transform-origin: 20px 74px; }
-  #obg-robot[data-state="win"] .rb-arm-r { animation: rbWaveR 0.5s ease-in-out infinite alternate; transform-origin: 76px 74px; }
   @keyframes rbJump { 0%,100% { transform: translateY(0) scale(1,1); } 35% { transform: translateY(-11px) scale(0.96,1.05); } 65% { transform: translateY(0) scale(1.06,0.92); } }
   @keyframes rbPop { 0%,100% { opacity: 0; transform: translateY(3px) scale(0.6); } 50% { opacity: 1; transform: translateY(-3px) scale(1.15); } }
-  @keyframes rbWaveL { from { transform: rotate(0deg); } to { transform: rotate(-38deg); } }
-  @keyframes rbWaveR { from { transform: rotate(0deg); } to { transform: rotate(38deg); } }
   /* 沮丧：八字眉+瘪嘴+垂头 */
   #obg-robot[data-state="lose"] .rb-eye { opacity: 0; }
   #obg-robot[data-state="lose"] .rb-eye-sad { opacity: 1; }
-  #obg-robot[data-state="lose"] .rb-m-smile { opacity: 0; }
-  #obg-robot[data-state="lose"] .rb-m-sad { opacity: 1; }
+  #obg-robot[data-state="lose"] .rb-mouth-dot { opacity: 0.85; transform: scale(0.7,0.45); transform-origin: 48px 60px; }
   #obg-robot[data-state="lose"] .rb-body-g { animation: rbDroop 1.6s ease-in-out infinite; }
   @keyframes rbDroop { 0%,100% { transform: translateY(2.5px) rotate(-2deg); } 50% { transform: translateY(4px) rotate(2deg); } }
   /* 思考：眼睛上瞟+o嘴+点头 */
-  #obg-robot[data-state="thinking"] .rb-pupil { transform: translate(2.2px,-2.4px); }
-  #obg-robot[data-state="thinking"] .rb-m-smile { opacity: 0; }
-  #obg-robot[data-state="thinking"] .rb-m-o { opacity: 1; }
+  #obg-robot[data-state="thinking"] .rb-eyes { transform: translate(2.4px,-3px) scale(0.92); transform-origin: 48px 40px; }
+  #obg-robot[data-state="thinking"] .rb-mouth-dot { opacity: 0.9; transform: scale(0.55); transform-origin: 48px 60px; }
   #obg-robot[data-state="thinking"] .rb-body-g { animation: rbNod 0.7s ease-in-out infinite; }
   @keyframes rbNod { 0%,100% { transform: rotate(0deg); } 50% { transform: rotate(3.5deg) translateY(1px); } }
   /* 律动：左右摇摆+音符 */
@@ -207,14 +182,12 @@ const CSS = `
   #obg-robot[data-state="groove"] .rb-note-2 { animation-delay: 0.4s; }
   @keyframes rbGroove { 0%,100% { transform: rotate(-4deg) translateY(0); } 50% { transform: rotate(4deg) translateY(-3px); } }
   /* 说话：嘴巴开合 */
-  #obg-robot[data-state="talk"] .rb-m-smile { opacity: 0; }
-  #obg-robot[data-state="talk"] .rb-m-o { opacity: 1; animation: rbTalk 0.42s ease-in-out infinite; transform-origin: 48px 53px; }
+  #obg-robot[data-state="talk"] .rb-mouth-dot { opacity: 1; animation: rbTalk 0.42s ease-in-out infinite; transform-origin: 48px 60px; }
   @keyframes rbTalk { 0%,100% { transform: scale(1,0.45); } 50% { transform: scale(1,1.25); } }
   /* 打盹：闭眼+Zzz+慢呼吸 */
   #obg-robot[data-state="sleep"] .rb-eye { opacity: 0; }
   #obg-robot[data-state="sleep"] .rb-eye-closed { opacity: 1; }
-  #obg-robot[data-state="sleep"] .rb-m-smile { opacity: 0; }
-  #obg-robot[data-state="sleep"] .rb-m-o { opacity: 1; }
+  #obg-robot[data-state="sleep"] .rb-mouth-dot { opacity: 0.7; transform: scale(0.5); transform-origin: 48px 60px; }
   #obg-robot[data-state="sleep"] .rb-body-g { animation: rbBreathe 4.6s ease-in-out infinite; }
   #obg-robot[data-state="sleep"] .rb-zzz { animation: rbZzz 2.2s ease-in-out infinite; }
   @keyframes rbZzz { 0% { opacity: 0; transform: translate(0,4px) scale(0.7); } 40% { opacity: 1; } 100% { opacity: 0; transform: translate(7px,-11px) scale(1.25); } }

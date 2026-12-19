@@ -327,3 +327,8 @@ parseMove(str) -> Move | null
 - **小机器人「小弈」**（`public/robot.js`，状态机分层思路参考 blessonism/grok-icon-study——该仓库无 LICENSE、素材归 xAI，只学架构，SVG 造型与代码全部原创）：左下角（移动端缩小抬高避页签），状态优先级 win/lose>happy>thinking>talk>groove>sleep>gaze>idle；待机呼吸+眨眼/偶尔 wink、鼠标靠近注视跟随（rAF 节流写 CSS 变量）、点击开心跳、落子思考（棋盘点按+着法记录 MutationObserver）、赢庆祝（跳+挥臂+星星）/输沮丧（垂头，app.js `robotEvent` 触发，临时状态按优先级不被 thinking 盖掉）、音乐播放律动（观察灵动岛 playing 类）、打开 AI 聊天说话（观察面板 hidden）、无操作 60 秒打盹 Zzz；气泡文案中英双语；页面隐藏暂停动画，reduced-motion 静止。
 - **灵动岛缩放丝滑**：mini 切换不再 `display:none` 跳变——文字/律动条/下一首 `max-width+opacity` 渐收、封面尺寸过渡、岛 `left/padding/gap` 同速过渡；切换前关过渡量最终宽度，以中心为锚同步动画 left 与内容收放；拖动时关过渡跟手。实测宽度采样渐变（357→138 / 138→357 中间值连续）。
 - 资源版本 `?v=20261219c`（dock.js 两处 import 同步加版本、同 URL 不拆单例）。本地验证：tests 148/148；headless Chrome 冒烟 28/28 + 路径补测 9/9（mock 音乐/AI/房间接口）。
+
+## 2026-12-19 晚第四轮：Grok bot 形象 / 博客英文
+- **小机器人改 Grok bot 形象**（用户原话「完全是 grok bot 的形象」）：`public/robot.js` 重绘为黑色圆润 blob 身体 + 两只白色多边形竖眼 + 高光（造型特征参考 blessonism/grok-icon-study，SVG/CSS 原创重绘，不复制其素材/几何数据/代码，该仓无 LICENSE、素材归 xAI）；去掉天线/耳朵/手臂/躯干。状态保留全部：待机 squash 呼吸+眨眼/wink、注视跟随（整组眼睛平移）、点击开心（弯弯眼+小嘴+跳）、落子思考（眼睛上瞟缩小+点头）、赢庆祝（跳+星星）/输沮丧（斜眼+垂头）、音乐律动、聊天说话（小嘴开合）、60 秒打盹 Zzz。
+- **博客英文修复**（用户报切英文后进博客又变中文）：根因博客独立静态页没读语言。新增 `public/blog/blog-i18n.js`（16 页 head 加载）：读与主站同一 `obg_lang`（无记录按浏览器语言检测，与主站一致），英文模式先隐藏 body、DOM 就绪后按 555 条词典整页翻译（标题/meta/导航/正文全英文）再显示，不闪中文；导航加 EN/中文切换按钮，写回 `obg_lang` 与主站同步，切换幕布转场一次；切回中文走幕布盖稳后 reload 还原。中文模式保持原文。
+- 资源版本 `?v=20261219d`。本地验证：tests 148/148；headless Chrome 冒烟 23/23（博客 16 页英文零中文残留、博客内中英切换同步、回大厅英文不丢、机器人 blob 形象+happy/win/lose 状态、无页面错误）。
