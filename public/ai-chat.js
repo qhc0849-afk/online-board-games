@@ -6,7 +6,7 @@
 // 面板/按钮半透明玻璃底由 dock.js + 本文件注入 style 实现（不改 style.css）。
 // 界面文案走 i18n.js 的 t(key)，语言切换时重渲染（字典由主代理维护）。
 
-import { registerDockPanel, openDockPanel, closeDockPanel } from './dock.js';
+import { registerDockPanel, openDockPanel, closeDockPanel } from './dock.js?v=20261219c';
 import { t, onLangChange, getLang } from './i18n.js';
 
 // 带占位符的文案：字典里写 {s} / {msg}，t(key, vars) 负责替换

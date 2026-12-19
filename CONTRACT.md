@@ -319,3 +319,11 @@ parseMove(str) -> Move | null
 - **中/英切换**（`public/i18n.js`）：默认按浏览器语言（zh 开头中文、否则英文、无从判断默认中文），顶栏 EN/中文 按钮切换带幕布转场，选择存 `obg_lang`。界面主要文案（大厅/房间/设置/音乐/聊天/教程/情景/结算/按钮/提示）双语；随机昵称英文模式用趣味英文词+四位随机数（FishBlaster 等）；AI 请求带 `lang`，英文模式复盘/指点/聊天全英文（ai-proxy 三种 mode 英文 system prompt，guide 仍只输出 JSON、reason 英文）。象棋棋子汉字、博客文章保持中文（专名/静态文章）。
 - **标题大+滚动缩小**：主页标题 clamp(36px,7.5vw,62px)，滚动 0→260px 平滑缩到 0.62 倍（rAF 插值 --hero-scale）。
 - 资源版本 `?v=20261219b`。本地验证：tests 148/148（ai-proxy 新增 lang 用例 4 个）。
+
+## 2026-12-19 晚第三轮：转场去重 / 小机器人 / 新动效 / 灵动岛丝滑
+- **转场重复根因与修复**：旧版一次切换叠两三层幕布——`showView` 先 `coverThen` 盖一次，`applyView` 里又 `coverReveal` 盖第二次；人机开局 `startFlash` 幕布下 `startAiGame` 异步 `loadShared` 后才 `enterRoomView→showView`，再排第三次。修复：`applyView` 不再盖幕；`transition.js` 状态机按 key 去重（view/lang/blog/start-flash）、`covered` 期间内部切视图直接切、`coverThen/startFlash` 支持异步 cb（等 Promise 完成上限 4 秒再揭开，app.js 开局回调返回 `startAiGame` Promise）；`pendingView` 等待中重复 `showView` 直接返回不提前切；`startFlash` 全局防重入，跳过只衔接一次。幕布元素 `dataset.count` 记盖幕次数供实测计数。每条路径（人机跳过/完整仪式、进教程、回首页、语言切换、创建房间、加入房间码、离开房间、博客双向）实测幕布次数=1。
+- **棋天大圣入口提亮**：`dock.js` 注入样式 + `style.css` 基础样式改接近实心亮金渐变（alpha 0.94-0.96）+深棕粗字+外发光+hover 上浮变亮，与音乐半透明玻璃区分。
+- **新动效**（参考 JIEJOE-WEB-Tutorial 组织 24 个 MIT 仓库，借鉴思路自己实现）：磁力落子框（018-magnetic-pointer：金色四角框 lerp 滞后跟随鼠标，悬停按钮/卡片吸附框住，触屏/reduced-motion 不出现，只在首页）、磁性按钮（快速匹配主按钮被鼠标吸附最大约 4px、离开弹性回位）、主按钮流光扫过、卡片图标错峰浮动、滚动显现（服务器区/怎么玩 IntersectionObserver 上浮淡入，无 JS 不藏内容）。都在 `home-fx.js` + `style.css`。
+- **小机器人「小弈」**（`public/robot.js`，状态机分层思路参考 blessonism/grok-icon-study——该仓库无 LICENSE、素材归 xAI，只学架构，SVG 造型与代码全部原创）：左下角（移动端缩小抬高避页签），状态优先级 win/lose>happy>thinking>talk>groove>sleep>gaze>idle；待机呼吸+眨眼/偶尔 wink、鼠标靠近注视跟随（rAF 节流写 CSS 变量）、点击开心跳、落子思考（棋盘点按+着法记录 MutationObserver）、赢庆祝（跳+挥臂+星星）/输沮丧（垂头，app.js `robotEvent` 触发，临时状态按优先级不被 thinking 盖掉）、音乐播放律动（观察灵动岛 playing 类）、打开 AI 聊天说话（观察面板 hidden）、无操作 60 秒打盹 Zzz；气泡文案中英双语；页面隐藏暂停动画，reduced-motion 静止。
+- **灵动岛缩放丝滑**：mini 切换不再 `display:none` 跳变——文字/律动条/下一首 `max-width+opacity` 渐收、封面尺寸过渡、岛 `left/padding/gap` 同速过渡；切换前关过渡量最终宽度，以中心为锚同步动画 left 与内容收放；拖动时关过渡跟手。实测宽度采样渐变（357→138 / 138→357 中间值连续）。
+- 资源版本 `?v=20261219c`（dock.js 两处 import 同步加版本、同 URL 不拆单例）。本地验证：tests 148/148；headless Chrome 冒烟 28/28 + 路径补测 9/9（mock 音乐/AI/房间接口）。

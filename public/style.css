@@ -479,10 +479,9 @@ body { position: relative; }
 /* ---------- AI 悬浮窗（ai-chat.js） ---------- */
 .ai-fab {
   position: fixed; right: 16px; bottom: 16px; z-index: 90;
-  border: 1px solid #a97c2e;
-  background: linear-gradient(180deg, rgba(240,194,104,0.55), rgba(212,162,78,0.55));
-  backdrop-filter: blur(10px) saturate(1.3); -webkit-backdrop-filter: blur(10px) saturate(1.3);
-  color: #fff6e0; font-weight: 700; text-shadow: 0 1px 3px rgba(0,0,0,0.85), 0 0 8px rgba(0,0,0,0.6);
+  border: 1px solid rgba(255,238,196,0.95);
+  background: linear-gradient(180deg, rgba(255,220,150,0.96), rgba(240,194,104,0.94) 55%, rgba(222,172,84,0.94));
+  color: #2a1c04; font-weight: 800; text-shadow: 0 1px 0 rgba(255,250,230,0.8);
   border-radius: 999px; padding: 11px 18px;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
 }
@@ -1068,4 +1067,57 @@ body { position: relative; }
 @keyframes aiStoneIn {
   from { transform: translate(-50%, -50%) scale(1.7); opacity: 0.4; }
   to { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+}
+
+
+/* ---------- 新增动效（2026-12-19，借鉴 JIEJOE-WEB-Tutorial 思路自己实现） ---------- */
+/* 磁性按钮：transform 由 home-fx.js 写，离开时弹性回位 */
+.btn.magnetic { transition: transform 0.35s cubic-bezier(0.2, 1.6, 0.4, 1), background 0.15s ease, box-shadow 0.15s ease; will-change: transform; }
+.btn.magnetic:hover { transition: transform 0.08s ease-out, background 0.15s ease, box-shadow 0.15s ease; }
+/* 主按钮流光扫过 */
+.btn.primary { position: relative; overflow: hidden; }
+.btn.primary::after {
+  content: ''; position: absolute; top: 0; bottom: 0; left: -70%; width: 45%;
+  background: linear-gradient(105deg, transparent, rgba(255,250,230,0.55), transparent);
+  transform: skewX(-18deg); pointer-events: none;
+}
+.btn.primary:hover::after { animation: btnShine 0.75s ease; }
+@keyframes btnShine { from { left: -70%; } to { left: 125%; } }
+/* 卡片图标轻浮动（错峰） */
+.game-card .game-icon { animation: iconFloat 3.6s ease-in-out infinite; }
+.game-card:nth-child(2n) .game-icon { animation-delay: 0.7s; }
+.game-card:nth-child(3n) .game-icon { animation-delay: 1.3s; }
+@keyframes iconFloat { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
+/* 滚动显现（JS 给 body 加 fx-reveal 后才隐藏待显现，无 JS 不藏内容） */
+body.fx-reveal .server-zone, body.fx-reveal .howto {
+  opacity: 0; transform: translateY(22px);
+  transition: opacity 0.6s ease, transform 0.6s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+body.fx-reveal .server-zone.revealed, body.fx-reveal .howto.revealed {
+  opacity: 1; transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .game-card .game-icon { animation: none; }
+  .btn.primary:hover::after { animation: none; }
+  body.fx-reveal .server-zone, body.fx-reveal .howto { opacity: 1; transform: none; transition: none; }
+}
+
+/* 磁力落子框（home-fx.js，借鉴 018-magnetic-pointer 自己实现） */
+#fx-cursor-frame {
+  position: fixed; left: 0; top: 0; z-index: 95; pointer-events: none;
+  opacity: 0; transition: opacity 0.25s ease; will-change: transform, width, height;
+}
+#fx-cursor-frame.on { opacity: 1; }
+#fx-cursor-frame i {
+  position: absolute; width: 9px; height: 9px;
+  border: 2px solid rgba(240, 194, 104, 0.9);
+  transition: border-color 0.2s ease;
+}
+#fx-cursor-frame i:nth-child(1) { left: 0; top: 0; border-right: none; border-bottom: none; border-top-left-radius: 4px; }
+#fx-cursor-frame i:nth-child(2) { right: 0; top: 0; border-left: none; border-bottom: none; border-top-right-radius: 4px; }
+#fx-cursor-frame i:nth-child(3) { left: 0; bottom: 0; border-right: none; border-top: none; border-bottom-left-radius: 4px; }
+#fx-cursor-frame i:nth-child(4) { right: 0; bottom: 0; border-left: none; border-top: none; border-bottom-right-radius: 4px; }
+#fx-cursor-frame.snap i { border-color: rgba(255, 220, 150, 1); }
+@media (pointer: coarse), (prefers-reduced-motion: reduce) {
+  #fx-cursor-frame { display: none; }
 }

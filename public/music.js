@@ -7,7 +7,7 @@
 // 面板/按钮半透明玻璃底由 dock.js + 本文件注入 style 实现（不改 style.css）。
 // 界面文案走 i18n.js 的 t(key)，语言切换时重渲染（字典由主代理维护）。
 
-import { registerDockPanel, toggleDockPanel, openDockPanel } from './dock.js';
+import { registerDockPanel, toggleDockPanel, openDockPanel } from './dock.js?v=20261219c';
 import { t, onLangChange, getLang } from './i18n.js';
 
 // 音源 value 固定，显示名走 i18n：music.sourceAll / sourceNetease / sourceKuwo
@@ -132,8 +132,26 @@ function injectMusicGlassStyle() {
     body .music-island {
       transform: none; cursor: grab; user-select: none; -webkit-user-select: none;
       touch-action: pan-y; -webkit-touch-callout: none;
+      /* mini 切换丝滑（2026-12-19）：left/内边距/间距与子元素收放同速过渡，
+         岛宽随内容渐变，不再跳变；拖动时关掉过渡跟手 */
+      transition: left 0.45s cubic-bezier(0.3, 0.9, 0.3, 1), padding 0.45s ease, gap 0.45s ease;
     }
-    body .music-island.dragging { cursor: grabbing; }
+    body .music-island.dragging { cursor: grabbing; transition: none; }
+    body .music-island.measuring, body .music-island.measuring * { transition: none !important; }
+    body .music-island .island-cover { transition: width 0.45s ease, height 0.45s ease; }
+    body .music-island .island-text {
+      max-width: 200px; overflow: hidden;
+      transition: max-width 0.45s cubic-bezier(0.3, 0.9, 0.3, 1), opacity 0.3s ease, transform 0.45s ease;
+    }
+    body .music-island .island-eq {
+      max-width: 32px; overflow: hidden;
+      transition: max-width 0.45s cubic-bezier(0.3, 0.9, 0.3, 1), opacity 0.3s ease;
+    }
+    body .music-island .island-next {
+      max-width: 32px; overflow: hidden;
+      transition: max-width 0.45s cubic-bezier(0.3, 0.9, 0.3, 1), opacity 0.3s ease,
+        padding 0.45s ease, border-width 0.45s ease;
+    }
     body .music-island .island-cover { -webkit-user-drag: none; }
     body .music-island.island-in { animation: islandInGlass 0.55s cubic-bezier(0.2, 0.9, 0.3, 1.25); }
     @keyframes islandInGlass {
@@ -145,11 +163,16 @@ function injectMusicGlassStyle() {
       width: 24px; height: 24px; font-size: 14px; line-height: 1;
       opacity: 0.85; padding: 0;
     }
-    /* mini：只剩封面 + 播放键 + 小小的展开键 */
+    /* mini：只剩封面 + 播放键 + 小小的展开键；文字/律动/下一首渐收而非 display:none 跳变 */
     body .music-island.mini { gap: 7px; padding: 6px 9px 6px 6px; }
-    body .music-island.mini .island-text,
+    body .music-island.mini .island-text {
+      max-width: 0; opacity: 0; transform: translateX(-6px); pointer-events: none;
+    }
     body .music-island.mini .island-eq,
-    body .music-island.mini .island-next { display: none; }
+    body .music-island.mini .island-next {
+      max-width: 0; opacity: 0; pointer-events: none;
+      padding-left: 0; padding-right: 0; border-width: 0;
+    }
     body .music-island.mini .island-cover { width: 30px; height: 30px; }
   `;
   document.head.appendChild(style);
@@ -184,13 +207,25 @@ function setIslandMini(mini) {
   // 以当前中心为锚切换宽度，岛不跳位；隐藏时等显示再 applyIslandPos
   const rect = els.island.hidden ? null : els.island.getBoundingClientRect();
   const center = rect && rect.width ? rect.left + rect.width / 2 : null;
-  els.island.classList.toggle('mini', islandMini);
-  syncIslandMiniBtn();
   if (center !== null) {
-    const width = els.island.offsetWidth;
-    els.island.style.left = clampIslandLeft(center - width / 2, width) + 'px';
-    saveIslandPos();
+    // 先关过渡量出切换后的最终宽度，再开过渡同步动画 left+内容收放，
+    // 岛以中心为锚丝滑缩小/放大，不跳位、不先缩后挪。
+    const island = els.island;
+    island.classList.add('measuring');
+    island.classList.toggle('mini', islandMini);
+    const finalWidth = island.offsetWidth;
+    island.classList.toggle('mini', !islandMini);
+    void island.offsetWidth;
+    island.classList.remove('measuring');
+    void island.offsetWidth;
+    island.classList.toggle('mini', islandMini);
+    syncIslandMiniBtn();
+    island.style.left = clampIslandLeft(center - finalWidth / 2, finalWidth) + 'px';
+    clearTimeout(setIslandMini._t);
+    setIslandMini._t = setTimeout(saveIslandPos, 480);
   } else {
+    els.island.classList.toggle('mini', islandMini);
+    syncIslandMiniBtn();
     applyIslandPos();
   }
 }

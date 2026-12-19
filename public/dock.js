@@ -22,11 +22,25 @@ function injectDockGlassStyle() {
       color: #ffe9b8;
       text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95), 0 0 8px rgba(0, 0, 0, 0.7);
     }
+    /* 棋天大圣入口提亮（2026-12-19 用户反馈太暗）：接近实心的亮金底 +
+       深棕粗字 + 外发光，与音乐半透明玻璃区分开，常态就看得清 */
     body .ai-fab {
-      background: linear-gradient(180deg, rgba(240, 194, 104, 0.55), rgba(212, 162, 78, 0.5));
-      color: #241a05;
-      text-shadow: 0 1px 2px rgba(255, 246, 224, 0.65);
+      background: linear-gradient(180deg, rgba(255, 220, 150, 0.96), rgba(240, 194, 104, 0.94) 55%, rgba(222, 172, 84, 0.94));
+      color: #2a1c04;
+      font-weight: 800;
+      border: 1px solid rgba(255, 238, 196, 0.95);
+      text-shadow: 0 1px 0 rgba(255, 250, 230, 0.8);
+      box-shadow: 0 6px 22px rgba(0, 0, 0, 0.55), 0 0 18px rgba(240, 194, 104, 0.45),
+        inset 0 1px 0 rgba(255, 255, 255, 0.75);
+      transition: transform 0.18s ease, filter 0.18s ease, box-shadow 0.18s ease;
     }
+    body .ai-fab:hover {
+      filter: brightness(1.08);
+      transform: translateY(-2px);
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55), 0 0 26px rgba(240, 194, 104, 0.65),
+        inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    }
+    body .ai-fab:active { transform: translateY(0) scale(0.97); }
     body .music-panel, body .ai-panel {
       background: rgba(32, 24, 13, 0.5);
       color: #fff6e0;

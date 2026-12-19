@@ -4,11 +4,12 @@
 import { sound } from './sound.js';
 import { createBoard, ludoPlaneXY } from './boards.js';
 import { initAiChat } from './ai-chat.js';
-import { initMusic } from './music.js?v=20261219b';
+import { initMusic } from './music.js?v=20261219c';
 import { initDailyQuote } from './quotes.js';
 import { showGameOverSplash, preloadGameOverImg } from './gameover-splash.js';
-import { startHomeFx, stopHomeFx, getAiStone, clearAiStone } from './home-fx.js?v=20261219b';
-import { coverReveal, coverThen, startFlash, revealOnly, whenRevealed } from './transition.js?v=20261219b';
+import { startHomeFx, stopHomeFx, getAiStone, clearAiStone } from './home-fx.js?v=20261219c';
+import { coverThen, startFlash, revealOnly, whenRevealed, isCurtainCovered } from './transition.js?v=20261219c';
+import { initRobot, robotEvent } from './robot.js?v=20261219c';
 import { t, getLang, setLang, applyI18n, onLangChange, gameName, randomNameForLang } from './i18n.js';
 import { RoomChannel, MQTT_BROKER_CN } from './mqtt-room.js';
 import { createHostEngine } from './room-host.js';
@@ -78,15 +79,24 @@ const VIEWS = ['home', 'room', 'tutorial'];
 let currentView = null;
 let pendingView = null;
 function showView(name) {
-  // 所有转场先盖幕布、盖稳后再出现页面（2026-12-19 用户要求）。
+  // 所有转场先盖幕布、盖稳后再出现页面，每次切换只播一次幕布
+  // （2026-12-19 第三轮修重复：旧版 showView 盖一次、applyView 又盖一次，
+  // 人机开局 startFlash 幕布下再排一次，一次切换叠两三层幕布）。
   // 同步初始化（enterRoomView 等）照常先跑，只有视图视觉切换延到盖稳后，
-  // 不破坏房间/MQTT 时序。首次加载与同视图刷新直接切。
-  if (currentView && currentView !== name && pendingView !== name) {
-    pendingView = name;
-    coverThen(() => { pendingView = null; applyView(name); });
+  // 不破坏房间/MQTT 时序。首次加载、同视图刷新、已在幕布下直接切；
+  // 目标视图已在等待盖幕时重复调用直接返回，不提前切、不再排第二次。
+  if (!currentView || currentView === name || isCurtainCovered()) {
+    if (pendingView === name) pendingView = null;
+    applyView(name);
     return;
   }
-  applyView(name);
+  if (pendingView === name) return;
+  pendingView = name;
+  coverThen(() => {
+    const target = pendingView || name;
+    pendingView = null;
+    applyView(target);
+  }, 120, 'view');
 }
 function applyView(name) {
   const prev = currentView;
@@ -100,9 +110,7 @@ function applyView(name) {
   // 函数/圆锥曲线背景已按用户要求去掉（math-bg.js 不再引用）。
   if (name === 'home') startHomeFx();
   else stopHomeFx();
-  // 开局进房间 / 打开教程：篆书幕布盖一下再扫开揭晓（transition.js）。
-  // 视图与数据已同步切好，幕布只是视觉层，不延迟任何逻辑。
-  if (prev && prev !== name && (name === 'room' || name === 'tutorial')) coverReveal();
+  void prev; // 幕布由 showView 统一盖一次，这里绝不再盖第二次
   // 回到首页立即刷新一次服务器区：只靠 15 秒定时刷新的话，刚建好的房 / 刚离开的房
   // 在列表里会滞留一会儿才变，看着像“服务器区不自动刷新”。
   if (name === 'home') void refreshLobby(false);
@@ -1218,6 +1226,7 @@ function showGameOver(winner, reason) {
     else if (winner === me) evalLine = t('over.evalWin');
     else if (winner) evalLine = t('over.evalLose');
   }
+  if (me && winner && winner !== 'draw') robotEvent(winner === me ? 'win' : 'lose');
   const seq = ++gameOverSeq;
 
   const showSettlement = (analysisPromise) => {
@@ -2448,7 +2457,7 @@ function openAiSettingsModal(game) {
     const stone = getAiStone();
     startFlash(() => {
       clearAiStone(); // 幕布盖稳后棋子已消失在幕布下，进对局前清掉
-      void startAiGame(game, level, side, size);
+      return startAiGame(game, level, side, size); // 返回 Promise，幕布等它切完再揭
     }, dur, stone ? { x: stone.x, y: stone.y } : null, {
       // 等不及点任意处跳过：开局音快速渐弱，VS 音效随后压低音量不叠打
       onSkip: () => sound.fadeOutStart(450),
@@ -3099,7 +3108,7 @@ function wireHeader() {
   if (langBtn) langBtn.addEventListener('click', () => {
     sound.play('select');
     const next = getLang() === 'en' ? 'zh' : 'en';
-    coverThen(() => setLang(next));
+    coverThen(() => setLang(next), 120, 'lang');
   });
   $('#btn-tutorial-home').addEventListener('click', () => renderTutorial());
   const tutBack = $('#btn-tut-back');
@@ -3114,7 +3123,7 @@ function wireHeader() {
     coverThen(() => {
       if (blank) window.open('/blog/', '_blank', 'noopener');
       else window.location.href = '/blog/';
-    });
+    }, 120, 'blog');
   });
 }
 
@@ -3162,6 +3171,7 @@ function init() {
   sound.bindFirstGesture();
   initAiChat(); // AI 悬浮窗：主界面与对局中右下角都有按钮
   initMusic(); // 音乐窗口（聊天按钮左边）+ 灵动岛，与聊天窗互斥
+  initRobot(); // 右下角小机器人：随用户动作切换状态（robot.js）
   initDailyQuote(); // 右上角每日一言（棋类）
   if (!getNickname()) {
     setNickname(randomName());

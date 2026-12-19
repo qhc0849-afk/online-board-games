@@ -392,6 +392,97 @@ function heroReact(mx, my) {
   }
 }
 
+
+// ---------- 新增动效（2026-12-19，借鉴 JIEJOE-WEB-Tutorial 的交互思路自己实现） ----------
+// 1) 磁性按钮：快速匹配主按钮被鼠标轻微吸附（最大 4px），离开弹性回位；
+// 2) 滚动显现：服务器区/怎么玩区块进入视口时上浮淡入（IntersectionObserver）；
+// 3) 卡片图标浮动与按钮流光在 style.css（纯 CSS）。
+function wireMagneticButtons() {
+  if (REDUCED) return;
+  document.querySelectorAll('.game-card .btn.primary').forEach((btn) => {
+    btn.classList.add('magnetic');
+    btn.addEventListener('pointermove', (e) => {
+      if (!active || (e.pointerType && e.pointerType !== 'mouse')) return;
+      const r = btn.getBoundingClientRect();
+      const dx = (e.clientX - (r.left + r.width / 2)) / r.width;
+      const dy = (e.clientY - (r.top + r.height / 2)) / r.height;
+      btn.style.transform = `translate(${(dx * 7).toFixed(1)}px, ${(dy * 5).toFixed(1)}px)`;
+    });
+    btn.addEventListener('pointerleave', () => { btn.style.transform = ''; });
+  });
+}
+
+function wireScrollReveal() {
+  const targets = document.querySelectorAll('.server-zone, .howto');
+  if (!targets.length) return;
+  if (REDUCED || !window.IntersectionObserver) {
+    targets.forEach((el) => el.classList.add('revealed'));
+    return;
+  }
+  document.body.classList.add('fx-reveal');
+  const io = new IntersectionObserver((entries) => {
+    for (const en of entries) {
+      if (en.isIntersecting) {
+        en.target.classList.add('revealed');
+        io.unobserve(en.target);
+      }
+    }
+  }, { threshold: 0.12 });
+  targets.forEach((el) => io.observe(el));
+}
+
+
+// 4) 磁力落子框（借鉴 018-magnetic-pointer）：金色四角框滞后跟随鼠标，
+//    悬停按钮/卡片/链接时吸附框住整个元素，像棋盘上的落子标记。
+//    仅精确指针（鼠标）启用，触屏/减弱动效不出现；只在首页显示。
+let cursorFrame = null;
+let cfTarget = null; // {x,y,w,h,snap}
+let cfCur = null;
+let cfRaf = 0;
+function wireCursorFrame() {
+  // 明确是触屏（coarse 且无任何精确指针）才不启用；桌面/带鼠标平板都开
+  if (REDUCED) return;
+  if (window.matchMedia('(pointer: coarse)').matches
+    && !window.matchMedia('(any-pointer: fine)').matches) return;
+  cursorFrame = document.createElement('div');
+  cursorFrame.id = 'fx-cursor-frame';
+  cursorFrame.setAttribute('aria-hidden', 'true');
+  cursorFrame.innerHTML = '<i></i><i></i><i></i><i></i>';
+  document.body.appendChild(cursorFrame);
+  const tick = () => {
+    cfRaf = 0;
+    if (!cursorFrame || !cfTarget) return;
+    if (!cfCur) cfCur = { ...cfTarget };
+    const k = 0.2; // lerp 滞后跟随
+    for (const key of ['x', 'y', 'w', 'h']) cfCur[key] += (cfTarget[key] - cfCur[key]) * k;
+    cursorFrame.style.transform = `translate(${cfCur.x.toFixed(1)}px, ${cfCur.y.toFixed(1)}px)`;
+    cursorFrame.style.width = cfCur.w.toFixed(1) + 'px';
+    cursorFrame.style.height = cfCur.h.toFixed(1) + 'px';
+    cursorFrame.classList.toggle('snap', !!cfTarget.snap);
+    const settled = ['x', 'y', 'w', 'h'].every((key) => Math.abs(cfTarget[key] - cfCur[key]) < 0.4);
+    if (!settled && active) cfRaf = requestAnimationFrame(tick);
+  };
+  window.addEventListener('pointermove', (e) => {
+    if (!active || (e.pointerType && e.pointerType !== 'mouse')) {
+      if (cursorFrame) cursorFrame.classList.remove('on');
+      return;
+    }
+    const hit = e.target.closest && e.target.closest('.game-card .btn, .topbar .btn, .game-card');
+    if (hit) {
+      const r = hit.getBoundingClientRect();
+      const pad = hit.classList.contains('game-card') ? 5 : 4;
+      cfTarget = { x: r.left - pad, y: r.top - pad, w: r.width + pad * 2, h: r.height + pad * 2, snap: true };
+    } else {
+      cfTarget = { x: e.clientX - 13, y: e.clientY - 13, w: 26, h: 26, snap: false };
+    }
+    cursorFrame.classList.add('on');
+    if (!cfRaf) cfRaf = requestAnimationFrame(tick);
+  }, { passive: true });
+  document.addEventListener('mouseleave', () => {
+    if (cursorFrame) cursorFrame.classList.remove('on');
+  });
+}
+
 // ---------- 启停（app.js showView 调用） ----------
 export function startHomeFx() {
   const layer = buildSealBg();
@@ -400,6 +491,9 @@ export function startHomeFx() {
     built = true;
     buildHeroChars();
     wireCardTilt();
+    wireMagneticButtons();
+    wireScrollReveal();
+    wireCursorFrame();
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('click', onClick);
     document.addEventListener('click', onAiButtonClickCapture, true);
@@ -417,6 +511,7 @@ export function startHomeFx() {
 
 export function stopHomeFx() {
   active = false;
+  if (cursorFrame) cursorFrame.classList.remove('on');
   const layer = document.getElementById('seal-bg');
   if (layer) layer.classList.remove('on');
   ink = [];
