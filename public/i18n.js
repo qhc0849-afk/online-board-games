@@ -65,8 +65,8 @@ export function randomNameForLang() {
 }
 
 export const GAME_NAMES_I18N = {
-  zh: { gomoku: '五子棋', xiangqi: '象棋', go: '围棋', tictactoe: '井字棋', chess: '国际象棋', checkers: '跳棋', ludo: '飞行棋' },
-  en: { gomoku: 'Gomoku', xiangqi: 'Xiangqi', go: 'Go', tictactoe: 'Tic-Tac-Toe', chess: 'Chess', checkers: 'Chinese Checkers', ludo: 'Ludo' },
+  zh: { gomoku: '五子棋', xiangqi: '象棋', go: '围棋', tictactoe: '井字棋', chess: '国际象棋', checkers: '跳棋', ludo: '飞行棋', world: '世界棋局' },
+  en: { gomoku: 'Gomoku', xiangqi: 'Xiangqi', go: 'Go', tictactoe: 'Tic-Tac-Toe', chess: 'Chess', checkers: 'Chinese Checkers', ludo: 'Ludo', world: 'World Conquest' },
 };
 export function gameName(game) {
   return (GAME_NAMES_I18N[lang] && GAME_NAMES_I18N[lang][game]) || GAME_NAMES_I18N.zh[game] || game;
@@ -75,7 +75,7 @@ export function gameName(game) {
 const DICT = {
   // 顶栏 / 首页静态
   'brand.name': { zh: '棋友汇', en: 'Qiyouhui' },
-  'brand.sub': { zh: '七种棋 · 真人对战', en: 'Seven board games · Play real people' },
+  'brand.sub': { zh: '七种棋 · 世界棋局 · 真人对战', en: 'Seven board games · World Conquest · Play real people' },
   'conn.title': { zh: '连接状态', en: 'Connection status' },
   'conn.offline': { zh: '未连接', en: 'Offline' },
   'conn.online': { zh: '已连接', en: 'Connected' },
@@ -106,6 +106,9 @@ const DICT = {
   'game.chess.desc': { zh: '白先黑后，王车易位、吃过路兵、兵升变全规则。将死对方获胜。', en: 'White first. Castling, en passant and promotion included. Checkmate to win.' },
   'game.checkers.desc': { zh: '中国跳棋六角星：十子竞速，借子连跳，先全部进驻对方营地获胜。', en: 'Six-pointed star: race ten pieces home with chain jumps. First to fill the opposite camp wins.' },
   'game.ludo.desc': { zh: '掷骰起飞，四架飞机竞速回家。掷 6 再来一次，撞上对方打回基地。', en: 'Roll to launch four planes home. Roll a 6 for another turn; land on rivals to send them back.' },
+  'game.world.desc': { zh: '地图沙盘推演：选势力、增兵扩张、逐年征战，占领六成世界称霸全球（单人 vs AI）。', en: 'Map sandbox strategy: pick a power, reinforce, expand year by year, and hold 60% of the world (solo vs AI).' },
+  'card.worldStart': { zh: '开始推演', en: 'Begin Conquest' },
+  'card.worldRules': { zh: '玩法说明', en: 'How to Play' },
   'go.size9': { zh: '9 路', en: '9×9' },
   'go.size13': { zh: '13 路', en: '13×13' },
   'go.size19': { zh: '19 路', en: '19×19' },

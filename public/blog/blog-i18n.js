@@ -559,7 +559,23 @@
 "点象棋的“新手教程”第 10 课（一步绝杀：红炮平中路照将，双车封住两翼），再去“情景训练”挑战“一步杀”“解将”“车胜单士”三个局面。": "Open lesson 10 of Xiangqi's “Beginner Tutorial” (mate in one: Red's cannon moves to the center file to attack the general while the two rooks seal both flanks), then try the three “Scenario Training” positions: “Mate in One,” “Escaping Check,” and “Rook Versus a Lone Advisor.”",
 "← 象棋入门：棋子走法与基本规则": "← Xiangqi Basics: How the Pieces Move and the Basic Rules",
 "围棋入门：规则、气与提子 →": "Go Basics: Rules, Liberties, and Capturing →",
-"象棋杀法入门：重炮、双车错、马后炮与卧槽马，几种最常见的将死套路。": "Xiangqi mating patterns: double cannons, double rooks, cannon behind the horse, and the groove horse—some of the most common checkmating patterns."
+"象棋杀法入门：重炮、双车错、马后炮与卧槽马，几种最常见的将死套路。": "Xiangqi mating patterns: double cannons, double rooks, cannon behind the horse, and the groove horse—some of the most common checkmating patterns.",
+"世界棋局玩法：选势力、增兵扩张、逐年征战，占领六成世界称霸全球。": "World Conquest: pick a power, reinforce, expand year by year, and hold 60% of the world.",
+"世界棋局：沙盘推演玩法 · 棋友汇博客": "World Conquest: Sandbox Strategy · QiYouHui Blog",
+"世界棋局：沙盘推演玩法": "World Conquest: Sandbox Strategy",
+"世界棋局": "World Conquest",
+"世界棋局是本站的地图沙盘推演：深色世界地图被划成 36 块领地，8 个势力分色对峙。你选一个势力，从 2026 年开始逐年扩张，其余势力由 AI 控制。": "World Conquest is this site's map sandbox: a dark world map split into 36 territories held by 8 colour-coded powers. Pick one power and expand year by year from 2026 while AI controls the rest.",
+"每回合做什么": "Each Turn",
+"按领地收入获得预备队，点自己的领地增兵。": "Gain reserve troops from territory income and tap your lands to reinforce.",
+"点相邻的敌方或中立领地进攻，派出兵力越多胜算越大，出发地至少留 1 兵。": "Tap an adjacent enemy or neutral land to attack; more troops sent means better odds, but leave at least 1 behind.",
+"结束回合后，AI 势力依次增兵、扩张、进攻，地图随之变色。": "After you end the turn, AI powers reinforce, expand and attack, and the map changes colour.",
+"随机事件会出现：丰收、科技突破、经济危机、联盟增援、边境叛乱、经济腾飞。": "Random events strike: harvests, breakthroughs, crises, alliance aid, border rebellions and economic booms.",
+"怎么赢": "How to Win",
+"占领 60% 领地立即获胜；领地全部沦陷则判负；到 2045 年仍未分胜负，按领地数排名结算。跨海相邻有三条航线：白令海峡、大西洋航线、太平洋航线。": "Hold 60% of territories to win at once; lose all lands and you fall; in 2045 the power with most territory wins. Three sea routes link distant lands: the Bering Strait, the Atlantic route and the Pacific route.",
+"小技巧": "Tips",
+"先吃中立领地滚雪球，边境留够驻军，别把兵力摊太薄；进攻前比较双方兵力，势均力敌时宁可先增兵一年。每个势力有自己的特性，选之前看清楚。": "Take neutral lands first to snowball, garrison your borders, and do not spread troops too thin. Compare forces before attacking; when evenly matched, spend a year reinforcing. Every power has its own trait — read it before choosing.",
+"点世界棋局的“开始推演”就能开局。": " and hit Begin Conquest on World Conquest to start.",
+"选势力、增兵扩张、逐年征战：36 块领地、8 个势力，占领六成世界称霸全球。": "Pick a power, reinforce and expand year by year: 36 territories, 8 powers, hold 60% of the world to rule it."
 };
   function detect() {
     try {

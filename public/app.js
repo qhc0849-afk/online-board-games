@@ -4,12 +4,13 @@
 import { sound } from './sound.js';
 import { createBoard, ludoPlaneXY } from './boards.js';
 import { initAiChat } from './ai-chat.js';
-import { initMusic } from './music.js?v=20261219e';
+import { initMusic } from './music.js?v=20261219f';
 import { initDailyQuote } from './quotes.js';
 import { showGameOverSplash, preloadGameOverImg } from './gameover-splash.js';
-import { startHomeFx, stopHomeFx, getAiStone, clearAiStone } from './home-fx.js?v=20261219e';
-import { coverThen, startFlash, revealOnly, whenRevealed, isCurtainCovered } from './transition.js?v=20261219e';
-import { initRobot, robotEvent } from './robot.js?v=20261219e';
+import { startHomeFx, stopHomeFx, getAiStone, clearAiStone } from './home-fx.js?v=20261219f';
+import { coverThen, startFlash, revealOnly, whenRevealed, isCurtainCovered } from './transition.js?v=20261219f';
+import { initRobot, robotEvent } from './robot.js?v=20261219f';
+import { initWorld, openWorld } from './world.js?v=20261219f';
 import { t, getLang, setLang, applyI18n, onLangChange, gameName, randomNameForLang } from './i18n.js';
 import { RoomChannel, MQTT_BROKER_CN } from './mqtt-room.js';
 import { createHostEngine } from './room-host.js';
@@ -75,7 +76,7 @@ function toast(msg, ms = 2600) {
 }
 
 // ---------- 视图切换 ----------
-const VIEWS = ['home', 'room', 'tutorial'];
+const VIEWS = ['home', 'room', 'tutorial', 'world'];
 let currentView = null;
 let pendingView = null;
 function showView(name) {
@@ -3019,6 +3020,18 @@ function renderTutorialListOnly() {
 function wireHome() {
   $$('.game-card').forEach((card) => {
     const game = card.dataset.game;
+    if (game === 'world') {
+      // 世界棋局是单人沙盘推演，不走匹配/房间流程
+      card.querySelector('[data-action="world-start"]').addEventListener('click', () => {
+        sound.play('select'); openWorld();
+      });
+      card.querySelector('[data-action="world-rules"]').addEventListener('click', () => {
+        sound.play('select'); openWorld();
+        const btn = document.querySelector('#world-rules-btn');
+        if (btn) btn.click();
+      });
+      return;
+    }
     const sizeSel = card.querySelector('.go-size');
     const codeInput = card.querySelector('.join-code');
     // 快速匹配用的棋盘大小：围棋用卡片上的选择器（默认 9 路），
@@ -3172,6 +3185,7 @@ function init() {
   initAiChat(); // AI 悬浮窗：主界面与对局中右下角都有按钮
   initMusic(); // 音乐窗口（聊天按钮左边）+ 灵动岛，与聊天窗互斥
   initRobot(); // 右下角小机器人：随用户动作切换状态（robot.js）
+  initWorld({ showView, toast }); // 世界棋局（单人 vs AI 沙盘推演）
   initDailyQuote(); // 右上角每日一言（棋类）
   if (!getNickname()) {
     setNickname(randomName());
