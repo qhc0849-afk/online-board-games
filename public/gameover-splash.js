@@ -78,7 +78,7 @@ export async function showGameOverSplash({ win = null, caption = '' } = {}) {
 function burstParticles(canvas, win) {
   if (!canvas) return () => {};
   const ctx = canvas.getContext('2d');
-  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.25); // 粒子层降 DPR 保流畅
   const w = window.innerWidth;
   const h = window.innerHeight;
   canvas.width = Math.round(w * dpr);
@@ -125,8 +125,13 @@ function burstParticles(canvas, win) {
       const a = 1 - p.life / p.ttl;
       ctx.globalAlpha = a * 0.95;
       ctx.fillStyle = p.color;
-      ctx.shadowColor = p.color;
-      ctx.shadowBlur = 8;
+      // 不用 shadowBlur：90 个粒子逐个阴影模糊是终局动画掉帧主因，
+      // 改画一圈半透明光晕圆，视觉接近、便宜得多
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r * (1.6 + a), 0, Math.PI * 2);
+      ctx.globalAlpha = a * 0.22;
+      ctx.fill();
+      ctx.globalAlpha = a * 0.95;
       ctx.beginPath();
       ctx.arc(p.x, p.y, p.r * (0.5 + a * 0.5), 0, Math.PI * 2);
       ctx.fill();

@@ -290,3 +290,16 @@ parseMove(str) -> Move | null
 - **音乐多源修复（2026-12-12 晚，用户报放不了/无封面歌词）**：根因 music.imqhc.top 源站 521 宕机。改 Worker 多源代理 `src/music-proxy.ts`（GET /api/music/search|url|pic|lyric）：网易云上游 163.hyc.moe → api.i-meto.com → music.imqhc.top → GD 音乐台自动切换；酷我直连（search.kuwo.cn 伪 JSON 正则解析、antiserver 取直链、m.kuwo.cn 歌词转 LRC）。前端音源 聚合/网易云/酷我，封面+歌词并行取，面板歌词滚动高亮、灵动岛显示当前歌词行，放不了自动跳下一首（最多连跳 3 首）。本地 miniflare fetch 过出口代理 TLS 失败测不了上游，靠线上验证。资源 `?v=20261212d`。
 - **音乐记录+付费跨源+PvZ原版音（2026-12-12 22:07 用户语音）**：搜索记录保留5条（localStorage obg_music_search_history，可清空）、歌单/当前曲/音源本地保留（obg_music_state），重开恢复不用再搜；爆火搜索词池28个每天轮换6个不重复；灵动岛歌词字号9.5px。付费歌：实测 GD/chksz/念心/oiapi 等付费源均已失效或付费返回空，改跨源匹配——/api/music/url 带 name/artist，本源拿不到直链时去另一源找同名同歌手完整版（网易云付费→酷我）。胜利音新增 pvz-win（用户 aigei_com.mp3，权重3倍，clips-win ?v=3）；开局原版音 clips-start.js（losemusic 先响2秒后 evillaugh 叠入，总5.64秒明暗交替，点屏幕跳过，静音/失败回退合成）。资源 ?v=20261212e。
 - **落子聚光转场+音乐提速（2026-12-12 22:49）**：点人机落的 DOM 棋子（#ai-stone z180）保留到转场结束（取消设置则消失）；开局转场灰暗从四周收拢到棋子处聚光（1.7s 收拢、5Hz 明暗快闪、rAF radial-gradient，transition startFlash spot 参数）。音乐提速：网易云双上游竞速、聚合搜索酷我最多等1.4s、Worker 边缘缓存（搜索10min/直链5min）、前端预取下一首直链+urlCache。?v=20261212f。
+
+## 2026-12-19 用户九项调整（音乐/聊天外点收起、转场改版、随机名等）
+- **外点收起**：音乐/聊天窗打开后点界面外空白处自动收起（`dock.js` 全局 pointerdown，面板内/两个悬浮按钮/灵动岛上不收，聊天按钮文案经 onClose 复位）。
+- **音乐保留选中歌**：`obg_music_state` 增加 `position`（播放进度，暂停/每 5 秒/关页面时存）；重开页面恢复队列+选中曲为暂停待播（面板与灵动岛都显示），点播放才取直链播放并跳回上次进度（不自动播放）。注意 beforeunload 会用内存状态覆盖存档——内存与存档本就一致，测试播种须用 evaluateOnNewDocument。
+- **灵动岛透明+歌词可读**：背景 rgba(18,13,5,0.52)+blur(14px) saturate，歌名/歌词改亮色+多层黑阴影。
+- **音量调节**：音乐面板音量滑杆（0-100%+图标+百分比），`obg_music_volume` 记住。
+- **开局音渐弱**：evillaugh 2 秒叠入时 losemusic 约 1.2 秒淡出到 0 后停（音量复位供下次）。
+- **开局仪式改版**（`transition.js startFlash`）：明暗闪烁（前约 1.6 秒）→ 亮点聚焦棋子（暗圈收拢、棋子处亮团，修了旧版 `#start-flash` CSS 动画 fill 把 opacity 压回 0 导致聚光层不可见的 bug，聚光模式加 `.spot` 类关动画）→ 幕布由上往下落下来覆盖 → 幕布下切进对局 → 幕布由下往上揭开。点屏跳过。
+- **取消落子淡出+滚动跟随**：棋子改页面坐标 absolute 锚定（`.ai-stone` 类，原 `#ai-stone` id 保留给活动棋子）；取消设置时 1.6 秒淡出缩小并立即解锁滚动，淡出中滚轮滚动棋子随页面走。淡出前须摘入场动画+强制 reflow，否则 transition 被动画填充吞掉瞬间消失。设置打开期间仍锁滚动（用户 2026-12-12 要求不变）。
+- **转场统一**：幕布一律由上往下落下来覆盖（0.56s）→ 由下往上揭开（0.62s），只动 transform+will-change。博客双向转场：`public/blog/blog-transition.js`+`blog.css` 幕布样式，16 个博客页都接；sessionStorage `obg_curtain` 标记接力（to-blog/to-home），对面页面打开时揭幕。`coverReveal` 仍是视图同步切好后盖幕（enterRoomView 同步约束不变），幕布落下期间新视图底部短暂可见，属取舍。
+- **动画流畅**：终局动画去掉大图 blur 关键帧、粒子不用 shadowBlur（改半透明光晕圆）、粒子层 DPR 上限 1.25、will-change/translateZ(0)。
+- **随机名**：词池换成 老叟戏顽童/老鼠洗完头/我就炸鱼你气不气/张雪峰老师/棋吧 + 四位随机数（老用户已存昵称不变，点「随机一个」才换）。
+- 资源版本 `?v=20261219a`。本地验证：tests 144/144；headless Chrome 本地冒烟 25/25（mock 音乐接口）。

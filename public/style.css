@@ -597,6 +597,7 @@ body { position: relative; }
 }
 .go-stage {
   position: relative;
+  will-change: transform;
   text-align: center;
   padding: 0 16px;
 }
@@ -613,6 +614,8 @@ body { position: relative; }
   height: auto;
   user-select: none;
   -webkit-user-drag: none;
+  will-change: transform, opacity;
+  transform: translateZ(0);
 }
 .gameover-splash.win .go-img {
   filter: drop-shadow(0 0 26px rgba(240, 194, 104, 0.55)) drop-shadow(0 10px 30px rgba(0, 0, 0, 0.6));
@@ -623,14 +626,14 @@ body { position: relative; }
 }
 .gameover-splash.play .go-img { animation: goSlam 0.55s cubic-bezier(0.16, 1.25, 0.3, 1) both, goBreath 1.4s ease-in-out 0.6s infinite alternate; }
 @keyframes goSlam {
-  0% { transform: scale(2.4) rotate(-2.5deg); opacity: 0; filter: blur(7px); }
+  0% { transform: translateZ(0) scale(2.4) rotate(-2.5deg); opacity: 0; }
   55% { opacity: 1; }
-  72% { transform: scale(0.96) rotate(0.4deg); filter: blur(0); }
-  100% { transform: scale(1) rotate(0deg); opacity: 1; }
+  72% { transform: translateZ(0) scale(0.96) rotate(0.4deg); }
+  100% { transform: translateZ(0) scale(1) rotate(0deg); opacity: 1; }
 }
 @keyframes goBreath {
-  from { transform: scale(1); }
-  to { transform: scale(1.035); }
+  from { transform: translateZ(0) scale(1); }
+  to { transform: translateZ(0) scale(1.035); }
 }
 .go-caption {
   margin-top: 10px;
@@ -743,14 +746,21 @@ body { position: relative; }
     linear-gradient(180deg, #1d1509 0%, #120d05 100%);
   display: flex; align-items: center; justify-content: center;
   pointer-events: none;
+  will-change: transform;
+  transform: translate3d(0, -100%, 0);
 }
 #page-transition[hidden] { display: none; }
-#page-transition.cover { animation: ptCover 0.01s linear both; }
-#page-transition.reveal { animation: ptReveal 0.48s cubic-bezier(0.7, 0, 0.25, 1) both; }
-@keyframes ptCover { from { opacity: 1; } to { opacity: 1; } }
-@keyframes ptReveal {
-  from { transform: translateY(0); }
-  to { transform: translateY(-100%); }
+/* 由上往下落下来（覆盖式） */
+#page-transition.cover { animation: ptCoverDrop 0.56s cubic-bezier(0.65, 0, 0.25, 1) both; }
+/* 由下往上揭开：幕布整体上移，底部先露出新界面 */
+#page-transition.reveal { animation: ptRevealUp 0.62s cubic-bezier(0.65, 0, 0.25, 1) both; }
+@keyframes ptCoverDrop {
+  from { transform: translate3d(0, -100%, 0); }
+  to { transform: translate3d(0, 0, 0); }
+}
+@keyframes ptRevealUp {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(0, -100%, 0); }
 }
 .pt-char {
   font-family: 'QiyouSeal', 'Noto Serif SC', serif;
@@ -910,20 +920,25 @@ body { position: relative; }
 .music-progress-row { display: flex; align-items: center; gap: 8px; padding: 6px 12px 14px; }
 .music-time { font-size: 11px; color: var(--muted); min-width: 32px; text-align: center; }
 .music-progress { flex: 1; accent-color: var(--gold); }
+.music-volume-row { display: flex; align-items: center; gap: 8px; padding: 0 12px 14px; margin-top: -6px; }
+.music-volume-icon { font-size: 14px; flex: 0 0 auto; }
+.music-volume { flex: 1; accent-color: var(--gold); }
+.music-volume-label { min-width: 38px; }
 
 /* ---------- 灵动岛（music.js） ---------- */
 .music-island {
   position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
   z-index: 120;
   display: flex; align-items: center; gap: 10px;
-  background: rgba(18, 13, 5, 0.92);
-  border: 1px solid #4a3a20;
+  background: rgba(18, 13, 5, 0.52);
+  border: 1px solid rgba(212, 162, 78, 0.45);
   border-radius: 999px;
   padding: 7px 14px 7px 8px;
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65);
   cursor: pointer;
   max-width: min(460px, calc(100vw - 24px));
-  backdrop-filter: blur(8px);
+  backdrop-filter: blur(14px) saturate(1.3);
+  -webkit-backdrop-filter: blur(14px) saturate(1.3);
 }
 .music-island[hidden] { display: none; }
 .music-island.island-in { animation: islandIn 0.55s cubic-bezier(0.2, 0.9, 0.3, 1.25); }
@@ -938,8 +953,8 @@ body { position: relative; }
 }
 .music-island.playing .island-cover { animation: coverSpin 9s linear infinite; }
 .island-text { min-width: 0; }
-.island-name { font-size: 13px; font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px; }
-.island-artist { font-size: 9.5px; letter-spacing: 0.2px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px; }
+.island-name { font-size: 13px; font-weight: 700; color: #fff6e0; text-shadow: 0 1px 3px rgba(0,0,0,0.95), 0 0 10px rgba(0,0,0,0.8); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px; }
+.island-artist { font-size: 9.5px; letter-spacing: 0.2px; color: #ffe9b8; font-weight: 600; text-shadow: 0 1px 2px rgba(0,0,0,1), 0 0 8px rgba(0,0,0,0.9), 0 0 2px rgba(0,0,0,1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px; }
 .island-eq { display: flex; align-items: flex-end; gap: 2.5px; height: 16px; flex: 0 0 auto; }
 .island-eq span {
   width: 3px; border-radius: 2px; background: var(--gold2); height: 30%;
@@ -972,6 +987,8 @@ body { position: relative; }
 }
 #start-flash[hidden] { display: none; }
 #start-flash.flashing { animation: startFlash 0.95s ease-in-out both; pointer-events: auto; cursor: pointer; }
+/* 聚光模式（rAF 画 radial-gradient）：不能让上面的动画 fill 把 opacity 压回 0 */
+#start-flash.flashing.spot { animation: none; opacity: 1; }
 @keyframes startFlash {
   0% { opacity: 0; background: #fff6dd; }
   14% { opacity: 0.55; background: #fff6dd; }
@@ -1016,14 +1033,22 @@ body { position: relative; }
 .music-chip.clear { opacity: 0.65; }
 
 /* 点人机对战落的子：保留到转场结束，压在弹窗与转场之上 */
-#ai-stone {
-  position: fixed; z-index: 180; width: 34px; height: 34px; border-radius: 50%;
+.ai-stone {
+  /* 页面坐标锚定（absolute）：取消淡出期间滚轮滚动，棋子跟着页面位置走 */
+  position: absolute; z-index: 180; width: 34px; height: 34px; border-radius: 50%;
   transform: translate(-50%, -50%); pointer-events: none;
   box-shadow: 0 5px 14px rgba(0,0,0,0.6), 0 0 26px rgba(240,214,160,0.45);
   animation: aiStoneIn 0.32s cubic-bezier(0.2, 1.6, 0.4, 1) both;
+  will-change: transform, opacity;
 }
-#ai-stone.black { background: radial-gradient(circle at 35% 32%, #6a6a72, #26262c 48%, #0c0c10); }
-#ai-stone.white { background: radial-gradient(circle at 35% 32%, #ffffff, #efe6d4 55%, #c9b995); }
+.ai-stone.black { background: radial-gradient(circle at 35% 32%, #6a6a72, #26262c 48%, #0c0c10); }
+.ai-stone.white { background: radial-gradient(circle at 35% 32%, #ffffff, #efe6d4 55%, #c9b995); }
+.ai-stone.fading {
+  animation: none;
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.55);
+  transition: opacity 1.6s ease, transform 1.6s ease;
+}
 @keyframes aiStoneIn {
   from { transform: translate(-50%, -50%) scale(1.7); opacity: 0.4; }
   to { transform: translate(-50%, -50%) scale(1); opacity: 1; }

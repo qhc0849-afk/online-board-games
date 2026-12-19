@@ -4,11 +4,11 @@
 import { sound } from './sound.js';
 import { createBoard, ludoPlaneXY } from './boards.js';
 import { initAiChat } from './ai-chat.js';
-import { initMusic } from './music.js?v=20261212g';
+import { initMusic } from './music.js?v=20261219a';
 import { initDailyQuote } from './quotes.js';
 import { showGameOverSplash, preloadGameOverImg } from './gameover-splash.js';
-import { startHomeFx, stopHomeFx, getAiStone, clearAiStone } from './home-fx.js?v=20261212g';
-import { coverReveal, coverThen, startFlash } from './transition.js';
+import { startHomeFx, stopHomeFx, getAiStone, clearAiStone } from './home-fx.js?v=20261219a';
+import { coverReveal, coverThen, startFlash, revealOnly } from './transition.js?v=20261219a';
 import { RoomChannel, MQTT_BROKER_CN } from './mqtt-room.js';
 import { createHostEngine } from './room-host.js';
 import {
@@ -47,8 +47,10 @@ function playersCount(room) {
 }
 
 // ---------- 昵称 ----------
+const RANDOM_NAME_WORDS = ['老叟戏顽童', '老鼠洗完头', '我就炸鱼你气不气', '张雪峰老师', '棋吧'];
 function randomName() {
-  return '棋友' + String(Math.floor(1000 + Math.random() * 9000));
+  const word = RANDOM_NAME_WORDS[Math.floor(Math.random() * RANDOM_NAME_WORDS.length)];
+  return word + String(Math.floor(1000 + Math.random() * 9000));
 }
 function getNickname() {
   try { return localStorage.getItem(NAME_KEY) || ''; } catch (e) { return ''; }
@@ -126,7 +128,7 @@ function askNickname() {
   const modal = showModal(`
     <h3>给自己起个昵称</h3>
     <p class="muted">昵称会显示给对手和聊天栏里，保存在本机浏览器。</p>
-    <input id="input-nickname" maxlength="16" placeholder="例如：棋友9527" value="${current.replace(/"/g, '&quot;')}">
+    <input id="input-nickname" maxlength="16" placeholder="例如：老叟戏顽童9527" value="${current.replace(/"/g, '&quot;')}">
     <div class="modal-actions">
       <button class="btn" id="btn-random-name">随机一个</button>
       <button class="btn primary" id="btn-save-name">确定</button>
@@ -2343,7 +2345,7 @@ function openAiSettingsModal(game) {
       <button class="btn" id="btn-ai-cancel">取消</button>
       <button class="btn primary" id="btn-ai-start">开始对弈</button>
     </div>`);
-  modal.querySelector('#btn-ai-cancel').addEventListener('click', () => { clearAiStone(); closeModal(); });
+  modal.querySelector('#btn-ai-cancel').addEventListener('click', () => { clearAiStone({ fade: true }); closeModal(); });
   let starting = false;
   modal.querySelector('#btn-ai-start').addEventListener('click', () => {
     if (starting) return;
@@ -3011,6 +3013,7 @@ function wireHeader() {
     if (!a || e.metaKey || e.ctrlKey || e.shiftKey) return;
     e.preventDefault();
     const blank = a.target === '_blank';
+    try { sessionStorage.setItem('obg_curtain', 'to-blog'); } catch (err) {}
     coverThen(() => {
       if (blank) window.open('/blog/', '_blank', 'noopener');
       else window.location.href = '/blog/';
@@ -3034,6 +3037,13 @@ function init() {
   wireRoom();
   wireHeader();
   showView('home');
+  // 从博客回大厅：幕布由下往上揭开（博客页离开前打的标记）
+  try {
+    if (sessionStorage.getItem('obg_curtain') === 'to-home') {
+      sessionStorage.removeItem('obg_curtain');
+      revealOnly();
+    }
+  } catch (err) {}
   setConn('offline', '未连接');
   startLobbyRefresh();
   window.addEventListener('beforeunload', () => {

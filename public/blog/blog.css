@@ -163,3 +163,39 @@ body { animation: blogIn 0.45s ease; }
 @media (prefers-reduced-motion: reduce) {
   body { animation: none; }
 }
+
+/* ---------- 与大厅之间的转场幕布（blog-transition.js，与主站同款） ---------- */
+#page-transition {
+  position: fixed; inset: 0; z-index: 170;
+  background:
+    radial-gradient(900px 520px at 50% 42%, #2e2212 0%, transparent 62%),
+    linear-gradient(180deg, #1d1509 0%, #120d05 100%);
+  display: flex; align-items: center; justify-content: center;
+  pointer-events: none;
+  will-change: transform;
+  transform: translate3d(0, -100%, 0);
+}
+#page-transition[hidden] { display: none; }
+#page-transition.cover { animation: ptCoverDrop 0.56s cubic-bezier(0.65, 0, 0.25, 1) both; }
+#page-transition.reveal { animation: ptRevealUp 0.62s cubic-bezier(0.65, 0, 0.25, 1) both; }
+@keyframes ptCoverDrop {
+  from { transform: translate3d(0, -100%, 0); }
+  to { transform: translate3d(0, 0, 0); }
+}
+@keyframes ptRevealUp {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(0, -100%, 0); }
+}
+.pt-char {
+  font-size: clamp(84px, 16vw, 150px);
+  line-height: 1;
+  color: var(--gold2);
+  text-shadow: 0 0 34px rgba(212, 162, 78, 0.5);
+}
+.pt-ring {
+  position: absolute; left: 50%; top: 50%;
+  width: 150px; height: 150px;
+  margin: -75px 0 0 -75px;
+  border: 2px solid rgba(240, 194, 104, 0.55);
+  border-radius: 50%;
+}

@@ -1,10 +1,24 @@
 // dock.js —— 右下角悬浮窗协调：音乐 / AI 聊天两个窗口只能同时开一个，
 // 弹出/收起带丝滑动画（CSS .dock-panel 的 popIn/popOut）。
+// 点窗口外空白处自动收起（2026-12-19 用户要求）。
 
 const panels = new Map(); // name -> { el, onClose }
 
+let outsideWired = false;
 export function registerDockPanel(name, el, onClose) {
   panels.set(name, { el, onClose });
+  if (!outsideWired) {
+    outsideWired = true;
+    // 点界面外空白处收起：pointerdown 阶段判断，点在面板内、两个悬浮按钮
+    // 或灵动岛上都不收（按钮自己的 click 负责开关，避免先收后开打架）。
+    document.addEventListener('pointerdown', (e) => {
+      const t = e.target;
+      if (t && t.closest && t.closest('.dock-panel, .music-fab, .ai-fab, .music-island')) return;
+      for (const [n, p] of panels) {
+        if (!p.el.hidden) closeDockPanel(n);
+      }
+    });
+  }
 }
 
 export function showDockPanel(el) {

@@ -24,6 +24,7 @@ function hotToday() {
 }
 const LS_SEARCH = 'obg_music_search_history';
 const LS_STATE = 'obg_music_state';
+const LS_VOLUME = 'obg_music_volume';
 function lsGet(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch (e) { return fallback; }
 }
@@ -31,7 +32,10 @@ function lsSet(key, value) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* 忽略 */ }
 }
 function saveState() {
-  lsSet(LS_STATE, { queue, index, source: els ? els.source.value : 'all' });
+  // 连当前播放进度一起存：离开网页后回来，选中歌曲还在、点播放从上次位置继续
+  const position = audio && index >= 0 && Number.isFinite(audio.currentTime)
+    ? Math.floor(audio.currentTime) : (savedPosition || 0);
+  lsSet(LS_STATE, { queue, index, source: els ? els.source.value : 'all', position });
 }
 function pushSearchHistory(kw) {
   const hist = lsGet(LS_SEARCH, []).filter((h) => h !== kw);
@@ -65,6 +69,8 @@ let loading = false;
 let lyricLines = [];
 let lyricIdx = -1;
 let failSkips = 0;
+let savedPosition = 0; // 上次离开时的播放进度（秒），恢复后点播放从这里继续
+let lastPosSaveAt = 0;
 const urlCache = new Map(); // source:id -> Promise<url>（预取下一首，切歌秒开）
 
 function fetchSongUrl(song) {
@@ -197,7 +203,7 @@ function syncLyric() {
   }
 }
 
-async function playAt(i) {
+async function playAt(i, startAt = 0) {
   if (i < 0 || i >= queue.length || loading) return;
   index = i;
   const song = queue[i];
@@ -228,7 +234,18 @@ async function playAt(i) {
     .catch(() => {});
   try {
     audio.src = await fetchSongUrl(song);
+    if (startAt > 1) {
+      // 等元数据就绪再跳到上次进度（直链还没加载完时直接设 currentTime 不生效）
+      await new Promise((resolve) => {
+        const done = () => { audio.removeEventListener('loadedmetadata', done); resolve(); };
+        audio.addEventListener('loadedmetadata', done);
+        setTimeout(done, 2500);
+        audio.load();
+      });
+      try { if (audio.duration && startAt < audio.duration - 2) audio.currentTime = startAt; } catch (e) {}
+    }
     await audio.play();
+    savedPosition = 0;
     failSkips = 0;
     setStatus('');
     prefetchNext(); // 后台预取下一首直链，切歌不用等
@@ -272,7 +289,11 @@ function syncPlayUI() {
 }
 
 function togglePlay() {
-  if (!audio.src) return;
+  if (!audio.src) {
+    // 刚打开页面恢复了上次选中的歌（还没加载直链）：点播放直接播这一首
+    if (index >= 0 && queue[index]) { failSkips = 0; playAt(index, savedPosition); }
+    return;
+  }
   if (audio.paused) audio.play().catch(() => setStatus('播放失败，换一首试试'));
   else audio.pause();
 }
@@ -361,6 +382,19 @@ export function initMusic() {
   progressRow.append(curTime, progress, totalTime);
   panel.appendChild(progressRow);
 
+  const volumeRow = el('div', 'music-volume-row');
+  const volumeIcon = el('span', 'music-volume-icon', '🔊');
+  const volume = el('input', 'music-volume');
+  volume.type = 'range';
+  volume.min = '0';
+  volume.max = '100';
+  volume.value = '100';
+  volume.title = '调节音量';
+  volume.setAttribute('aria-label', '调节音量');
+  const volumeLabel = el('span', 'music-time music-volume-label', '100%');
+  volumeRow.append(volumeIcon, volume, volumeLabel);
+  panel.appendChild(volumeRow);
+
   const island = el('div', 'music-island');
   island.hidden = true;
   const islandCover = el('img', 'island-cover');
@@ -378,21 +412,43 @@ export function initMusic() {
   document.body.append(fab, panel, island);
   els = {
     fab, panel, source, input, list, status, lyricBox, cover, coverWrap, historyRow,
-    nowName, nowArtist, playBtn, progress, curTime, totalTime,
+    nowName, nowArtist, playBtn, progress, curTime, totalTime, volume, volumeLabel, volumeIcon,
     island, islandCover, islandName, islandArtist, islandPlay,
   };
   registerDockPanel('music', panel);
   renderHistory();
+  // 音量：记住上次设置
+  const savedVol = Number(lsGet(LS_VOLUME, 100));
+  const volPct = Number.isFinite(savedVol) ? Math.min(100, Math.max(0, savedVol)) : 100;
+  volume.value = String(volPct);
+  audio.volume = volPct / 100;
+  volumeLabel.textContent = volPct + '%';
+  volumeIcon.textContent = volPct === 0 ? '🔇' : volPct < 50 ? '🔉' : '🔊';
+  volume.addEventListener('input', () => {
+    const v = Number(volume.value);
+    audio.volume = v / 100;
+    volumeLabel.textContent = v + '%';
+    volumeIcon.textContent = v === 0 ? '🔇' : v < 50 ? '🔉' : '🔊';
+    lsSet(LS_VOLUME, v);
+  });
   const saved = lsGet(LS_STATE, null);
   if (saved && Array.isArray(saved.queue) && saved.queue.length) {
     queue = saved.queue;
     index = typeof saved.index === 'number' ? saved.index : -1;
+    savedPosition = Number(saved.position) > 0 ? Number(saved.position) : 0;
     if (saved.source) source.value = saved.source;
     renderList();
     if (index >= 0 && queue[index]) {
+      // 保留上次选中的歌为暂停待播：面板与灵动岛都显示它，点播放直接播
+      // （不自动播放，浏览器也不允许；直链点播放时再取，避免过期）
       nowName.textContent = queue[index].name || '';
       nowArtist.textContent = queue[index].artist || '';
-      status.textContent = `已恢复上次歌单（${queue.length} 首），点一首继续听`;
+      els.islandName.textContent = queue[index].name || '';
+      els.islandArtist.textContent = queue[index].artist || '';
+      els.island.hidden = false;
+      status.textContent = savedPosition > 1
+        ? `已恢复上次的《${queue[index].name}》（${fmtTime(savedPosition)}），点播放继续听`
+        : `已恢复上次的《${queue[index].name}》，点播放继续听`;
     } else {
       status.textContent = `已恢复上次搜索结果（${queue.length} 首）`;
     }
@@ -412,7 +468,7 @@ export function initMusic() {
   island.addEventListener('click', () => openDockPanel('music'));
 
   audio.addEventListener('play', () => { playing = true; syncPlayUI(); });
-  audio.addEventListener('pause', () => { playing = false; syncPlayUI(); });
+  audio.addEventListener('pause', () => { playing = false; syncPlayUI(); saveState(); });
   audio.addEventListener('ended', () => step(1));
   audio.addEventListener('error', () => {
     if (!loading && audio.src) setStatus('播放中断，点下一首试试');
@@ -424,7 +480,9 @@ export function initMusic() {
     curTime.textContent = fmtTime(audio.currentTime);
     totalTime.textContent = fmtTime(audio.duration);
     syncLyric();
+    if (Date.now() - lastPosSaveAt > 5000) { lastPosSaveAt = Date.now(); saveState(); }
   });
+  window.addEventListener('beforeunload', () => saveState());
   progress.addEventListener('input', () => {
     if (audio.duration) audio.currentTime = (Number(progress.value) / 1000) * audio.duration;
   });

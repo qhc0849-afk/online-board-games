@@ -113,13 +113,30 @@ class SoundManager {
     const lose = this._getClipAudio('start', 'losemusic');
     lose.src = map.losemusic;
     lose.currentTime = 0;
+    lose.volume = 1;
     lose.play().catch(() => this.play('start'));
     setTimeout(() => {
       if (this.muted || !map.evillaugh) return;
       const laugh = this._getClipAudio('start', 'evillaugh');
       laugh.src = map.evillaugh;
       laugh.currentTime = 0;
+      laugh.volume = 1;
       laugh.play().catch(() => {});
+      // 第二个音效响起时第一个渐弱（2026-12-19 用户要求）：losemusic
+      // 在约 1.2 秒内淡出到 0 后停掉，不再满音量和邪笑叠着响。
+      const t0 = performance.now();
+      const fade = () => {
+        const t = (performance.now() - t0) / 1200;
+        if (t >= 1) {
+          lose.volume = 0;
+          try { lose.pause(); } catch (e) {}
+          lose.volume = 1; // 复位，下次开局还是满音量起
+          return;
+        }
+        lose.volume = Math.max(0, 1 - t);
+        requestAnimationFrame(fade);
+      };
+      requestAnimationFrame(fade);
     }, 2000);
   }
 

@@ -73,9 +73,17 @@ let ink = [];     // {x,y,r,t0,ttl}
 let stones = [];  // {x,y,black,t0} 只在点「人机对战」时落
 let ripples = []; // {x,y,t0} 大厅任意点击的短涟漪
 let stoneBlackNext = true;
-let aiStone = null; // {x,y,black,el} 点人机落的子，一直保留到转场结束
+let aiStone = null; // {pageX,pageY,black,el} 点人机落的子，页面坐标锚定
 
-export function getAiStone() { return aiStone; }
+export function getAiStone() {
+  if (!aiStone) return null;
+  // 对外给视口坐标（聚光转场用）：页面坐标减当前滚动量
+  return {
+    ...aiStone,
+    x: aiStone.pageX - window.scrollX,
+    y: aiStone.pageY - window.scrollY,
+  };
+}
 
 // 点人机落子后锁滚动（滚轮/触摸/键盘都不能动页面），直到对局开始
 // 或取消设置（clearAiStone 时解锁）。棋子坐标是视口坐标，页面一滚就对不上了。
@@ -93,8 +101,23 @@ function unlockScroll() {
   document.body.style.overflow = '';
 }
 
-export function clearAiStone() {
-  if (aiStone && aiStone.el) aiStone.el.remove();
+export function clearAiStone(opts = {}) {
+  if (aiStone && aiStone.el) {
+    if (opts.fade) {
+      // 取消设置：棋子逐渐消失（1.6 秒淡出+缩小）；先解锁滚动，
+      // 棋子锚定在页面坐标上，滚轮滑动时跟着页面位置滚动
+      const el = aiStone.el;
+      el.removeAttribute('id');
+      // 先摘掉入场动画并强制 reflow，否则动画填充会吞掉淡出 transition、
+      // 棋子瞬间消失而不是逐渐消失
+      el.style.animation = 'none';
+      void el.offsetWidth;
+      el.classList.add('fading');
+      setTimeout(() => el.remove(), 1700);
+    } else {
+      aiStone.el.remove();
+    }
+  }
   aiStone = null;
   stones = [];
   unlockScroll();
@@ -257,14 +280,17 @@ function onAiButtonClickCapture(e) {
   const black = stoneBlackNext;
   stoneBlackNext = !stoneBlackNext;
   stones.push({ x: e.clientX, y: e.clientY, black, t0: performance.now() });
-  // DOM 棋子压在弹窗/转场之上，一直保存到进入对局前的转场消失
+  // DOM 棋子压在弹窗/转场之上，一直保存到进入对局前的转场消失；
+  // 用页面坐标（absolute）锚定落点，取消淡出时滚动会跟着页面走
   const el = document.createElement('div');
   el.id = 'ai-stone';
-  el.className = black ? 'black' : 'white';
-  el.style.left = e.clientX + 'px';
-  el.style.top = e.clientY + 'px';
+  el.className = 'ai-stone ' + (black ? 'black' : 'white');
+  const pageX = e.clientX + window.scrollX;
+  const pageY = e.clientY + window.scrollY;
+  el.style.left = pageX + 'px';
+  el.style.top = pageY + 'px';
   document.body.appendChild(el);
-  aiStone = { x: e.clientX, y: e.clientY, black, el };
+  aiStone = { pageX, pageY, black, el };
   lockScroll();
   try { sound.play('place'); } catch (err) {}
   kickFx();
