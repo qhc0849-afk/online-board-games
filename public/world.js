@@ -9,7 +9,7 @@ import {
 } from './shared/world.js';
 import { getLang, onLangChange, t } from './i18n.js';
 import { sound } from './sound.js';
-import { robotEvent } from './robot.js?v=20261219f';
+import { robotEvent } from './robot.js?v=20261219g';
 import { showGameOverSplash } from './gameover-splash.js';
 
 const L = {
@@ -68,6 +68,11 @@ let logLines = [];
 let view = { x: 0, y: 0, k: 1 }; // 地图缩放平移（viewBox 操作）
 let pickFaction = 'china';
 let pickLevel = 2;
+let MAP = null; // 精确轮廓数据懒加载（world-map-data.js，Natural Earth 公开数据）
+async function ensureMap() {
+  if (!MAP) MAP = await import('./world-map-data.js?v=20261219g');
+  return MAP;
+}
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -80,7 +85,9 @@ export function initWorld(h) {
 
 export function openWorld() {
   hooks.showView('world');
+  ensureMap().catch(() => {}); // 后台预载轮廓数据，点开始不等待
   if (!state) renderSetup();
+  else if (!MAP) ensureMap().then(() => renderGame()).catch(() => {});
 }
 
 function factionCards() {
@@ -122,8 +129,9 @@ function renderSetup() {
   root.querySelectorAll('[data-level]').forEach((b) => b.addEventListener('click', () => {
     pickLevel = Number(b.dataset.level); sound.play('select'); renderSetup();
   }));
-  $('#world-start').addEventListener('click', () => {
+  $('#world-start').addEventListener('click', async () => {
     sound.playClip('pk');
+    await ensureMap();
     state = createWorldGame({ player: pickFaction, level: pickLevel, seed: (Date.now() % 2147483647) });
     selected = territoriesOf(state, state.player)[0] || null;
     attackTarget = null; logLines = []; busy = false;
@@ -133,6 +141,7 @@ function renderSetup() {
   });
 }
 
+const SMALL_HIT = new Set(['iceland', 'uk', 'korea', 'japan', 'madagascar', 'new_zealand', 'pacific', 'central_america']);
 function mapSvg(owners, troops, highlight) {
   const polys = TERRITORIES.map((terr) => {
     const owner = owners[terr.id];
@@ -140,10 +149,16 @@ function mapSvg(owners, troops, highlight) {
     const isTarget = attackTarget === terr.id;
     const isHi = highlight === terr.id;
     const canHit = selected && owner !== state.player && ADJACENCY[selected].includes(terr.id);
+    const label = (MAP && MAP.WORLD_LABELS[terr.id]) || [terr.cx, terr.cy];
+    const shape = MAP && MAP.WORLD_PATHS[terr.id]
+      ? `<path d="${MAP.WORLD_PATHS[terr.id]}" fill="${fcolor(owner)}" />`
+      : `<polygon points="${terr.poly}" fill="${fcolor(owner)}" />`;
+    const hit = SMALL_HIT.has(terr.id)
+      ? `<circle class="world-hit" cx="${label[0]}" cy="${label[1]}" r="17" />` : '';
     return `<g class="world-terr ${isSel ? 'sel' : ''} ${isTarget ? 'target' : ''} ${isHi ? 'flash' : ''} ${canHit ? 'hittable' : ''}" data-terr="${terr.id}">
-      <polygon points="${terr.poly}" fill="${fcolor(owner)}" />
-      <text class="world-terr-name" x="${terr.cx}" y="${terr.cy - 4}">${esc(tname(terr.id))}</text>
-      <text class="world-terr-troops" x="${terr.cx}" y="${terr.cy + 14}">${troops[terr.id]}</text>
+      ${shape}${hit}
+      <text class="world-terr-name" x="${label[0]}" y="${label[1] - 4}">${esc(tname(terr.id))}</text>
+      <text class="world-terr-troops" x="${label[0]}" y="${label[1] + 14}">${troops[terr.id]}</text>
     </g>`;
   }).join('');
   const vb = `${view.x} ${view.y} ${1000 / view.k} ${540 / view.k}`;

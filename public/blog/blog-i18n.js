@@ -564,7 +564,7 @@
 "世界棋局：沙盘推演玩法 · 棋友汇博客": "World Conquest: Sandbox Strategy · QiYouHui Blog",
 "世界棋局：沙盘推演玩法": "World Conquest: Sandbox Strategy",
 "世界棋局": "World Conquest",
-"世界棋局是本站的地图沙盘推演：深色世界地图被划成 36 块领地，8 个势力分色对峙。你选一个势力，从 2026 年开始逐年扩张，其余势力由 AI 控制。": "World Conquest is this site's map sandbox: a dark world map split into 36 territories held by 8 colour-coded powers. Pick one power and expand year by year from 2026 while AI controls the rest.",
+"世界棋局是本站的地图沙盘推演：深色世界地图被划成 36 块领地，8 个势力分色对峙。你选一个势力，从 2026 年开始逐年扩张，其余势力由 AI 控制。地图轮廓基于 Natural Earth 公开地理数据，海岸线与国界都按真实形状绘制。": "World Conquest is this site's map sandbox: a dark world map split into 36 territories held by 8 colour-coded powers. Pick one power and expand year by year from 2026 while AI controls the rest. The map outlines come from Natural Earth public geographic data, with real coastlines and borders.",
 "每回合做什么": "Each Turn",
 "按领地收入获得预备队，点自己的领地增兵。": "Gain reserve troops from territory income and tap your lands to reinforce.",
 "点相邻的敌方或中立领地进攻，派出兵力越多胜算越大，出发地至少留 1 兵。": "Tap an adjacent enemy or neutral land to attack; more troops sent means better odds, but leave at least 1 behind.",

@@ -1176,17 +1176,18 @@ body.fx-reveal .server-zone.revealed, body.fx-reveal .howto.revealed {
 #world-map { display: block; width: 100%; height: auto; touch-action: none; cursor: grab; }
 #world-map:active { cursor: grabbing; }
 .world-ocean { fill: transparent; }
-.world-terr polygon {
-  stroke: rgba(255,240,200,.75); stroke-width: 1.6; stroke-linejoin: round;
+.world-terr polygon, .world-terr path {
+  stroke: rgba(255,240,200,.7); stroke-width: 1.1; stroke-linejoin: round;
   fill-opacity: .82; transition: fill .45s ease, fill-opacity .2s ease;
   filter: drop-shadow(0 0 3px rgba(0,0,0,.7));
 }
 .world-terr { cursor: pointer; }
-.world-terr:hover polygon { fill-opacity: 1; stroke: #fff3d0; stroke-width: 2.4; }
-.world-terr.sel polygon { stroke: #ffd76a; stroke-width: 3.4; fill-opacity: 1; filter: drop-shadow(0 0 9px rgba(255,215,106,.9)); }
-.world-terr.target polygon { stroke: #ff5a4e; stroke-width: 3.4; fill-opacity: 1; filter: drop-shadow(0 0 10px rgba(255,90,78,.95)); }
-.world-terr.hittable polygon { stroke: rgba(255,160,120,.95); stroke-dasharray: 5 3; }
-.world-terr.flash polygon { animation: worldFlash .55s ease 2; }
+.world-hit { fill: transparent; stroke: none; pointer-events: all; }
+.world-terr:hover polygon, .world-terr:hover path { fill-opacity: 1; stroke: #fff3d0; stroke-width: 2.4; }
+.world-terr.sel polygon, .world-terr.sel path { stroke: #ffd76a; stroke-width: 3.4; fill-opacity: 1; filter: drop-shadow(0 0 9px rgba(255,215,106,.9)); }
+.world-terr.target polygon, .world-terr.target path { stroke: #ff5a4e; stroke-width: 3.4; fill-opacity: 1; filter: drop-shadow(0 0 10px rgba(255,90,78,.95)); }
+.world-terr.hittable polygon, .world-terr.hittable path { stroke: rgba(255,160,120,.95); stroke-dasharray: 5 3; }
+.world-terr.flash polygon, .world-terr.flash path { animation: worldFlash .55s ease 2; }
 @keyframes worldFlash { 50% { fill-opacity: .25; stroke: #ffffff; stroke-width: 4; } }
 .world-terr-name {
   fill: #fff8e6; font-size: 12.5px; font-weight: 700; text-anchor: middle;

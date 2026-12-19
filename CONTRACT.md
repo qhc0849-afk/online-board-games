@@ -345,3 +345,8 @@ parseMove(str) -> Move | null
 - **界面**（`public/world.js` + style.css 世界棋局段 + index.html 卡片/视图）：大厅第 8 张卡片；选势力（特性/初始领地兵力）+五档难度+玩法说明弹窗；地图 SVG 分色发光、领地名+兵力数字、主势力大字压图、年份进度条、拖动平移/滚轮与按钮缩放、点选领地信息/增兵/进攻确认；右侧栏预备队/收入/领地/总兵力、势力排行、战报；手机单列布局、领地字号放大。音效复用 sound（进攻/攻占/事件/胜负），机器人联动（开局开心、进攻思考/开心、AI 攻占玩家领地思考、终局 win/lose）。中英双语全覆盖（势力/领地/事件/战报/结算，world.js 内置词典 + i18n.js 卡片文案）。博客新增 `world-conquest.html` 并加入博客首页与 blog-i18n 词典（英文零残留实测）。
 - **接线注意**：`scripts/sync-shared.mjs` 同步名单已加 world.js（否则 public/shared 缺文件、线上加载失败）；app.js VIEWS 加 world、wireHome 对 world 卡片单独接线（不走匹配/房间）；robot.js 版本号 app 与 world 两处 import 必须一致（同单例）。
 - 资源版本 `?v=20261219f`。本地验证：tests 157/157（新增 world 9 例）；headless Chrome 冒烟 16/16（选势力/增兵/进攻/结束回合 AI 行动年份推进/战报事件/中英切换/移动视口/博客英文、无页面错误）。
+
+## 2026-12-19 晚第七轮：世界棋局地图轮廓精度升级
+- **数据来源**：Natural Earth 1:50m Admin-0 Countries（public domain，https://www.naturalearthdata.com/about/terms-of-use/ ），下载 GeoJSON 后按现有 36 块领地聚合国家多边形（大国按经线裁剪：中国 108°E 分东西、美国 100°W 分东西、俄罗斯 60°E 分西部/西伯利亚；阿拉斯加/夏威夷按位置拆分），Douglas-Peucker 抽稀容差 0.1 度、等距圆柱投影到 viewBox 1000x540（纬度裁 -58..83.5），生成 `public/world-map-data.js`（166KB，36 条合并 path、约 1.43 万个节点，含手选标签坐标）。领地 id/相邻/势力分布/玩法逻辑不变，`shared/world.js` 未动（粗多边形 poly 仅作数据未加载时回退）。
+- **接线**：`public/world.js` 懒加载地图数据（进世界棋局视图时后台预载、点开始推演时 await，不拖慢首页）；小领地（冰岛/英伦/朝鲜/日本/马达加斯加/新西兰/太平洋诸岛/中美洲）加透明扩大命中圈；CSS 描边选择器 polygon+path 双覆盖、描边略细（1.1）避免小岛糊团。博客《世界棋局》加一句数据来源并同步 blog-i18n 英文词典。
+- 资源版本 `?v=20261219g`。本地验证：tests 157/157；headless Chrome 冒烟 16/16（36 path、path 数据 167760 字符、点选中国东部/朝鲜进攻/日本命中/冰岛、增兵、结束回合 AI 行动年份推进 2027、缩放、移动视口、无页面错误），全图+放大截图确认海岸线/半岛/岛屿清晰。
