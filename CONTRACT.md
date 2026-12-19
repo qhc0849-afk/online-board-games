@@ -332,3 +332,8 @@ parseMove(str) -> Move | null
 - **小机器人改 Grok bot 形象**（用户原话「完全是 grok bot 的形象」）：`public/robot.js` 重绘为黑色圆润 blob 身体 + 两只白色多边形竖眼 + 高光（造型特征参考 blessonism/grok-icon-study，SVG/CSS 原创重绘，不复制其素材/几何数据/代码，该仓无 LICENSE、素材归 xAI）；去掉天线/耳朵/手臂/躯干。状态保留全部：待机 squash 呼吸+眨眼/wink、注视跟随（整组眼睛平移）、点击开心（弯弯眼+小嘴+跳）、落子思考（眼睛上瞟缩小+点头）、赢庆祝（跳+星星）/输沮丧（斜眼+垂头）、音乐律动、聊天说话（小嘴开合）、60 秒打盹 Zzz。
 - **博客英文修复**（用户报切英文后进博客又变中文）：根因博客独立静态页没读语言。新增 `public/blog/blog-i18n.js`（16 页 head 加载）：读与主站同一 `obg_lang`（无记录按浏览器语言检测，与主站一致），英文模式先隐藏 body、DOM 就绪后按 555 条词典整页翻译（标题/meta/导航/正文全英文）再显示，不闪中文；导航加 EN/中文切换按钮，写回 `obg_lang` 与主站同步，切换幕布转场一次；切回中文走幕布盖稳后 reload 还原。中文模式保持原文。
 - 资源版本 `?v=20261219d`。本地验证：tests 148/148；headless Chrome 冒烟 23/23（博客 16 页英文零中文残留、博客内中英切换同步、回大厅英文不丢、机器人 blob 形象+happy/win/lose 状态、无页面错误）。
+
+## 2026-12-19 晚第五轮：机器人再贴近 Grok bot / 入站加载动画
+- **机器人形象再调**（用户重复强调参考 blessonism/grok-icon-study）：对照其特征原创重绘——身体改圆顶 dome 轮廓（上圆下宽、底部微平）、眼睛改大幅右倾约 26° 的白色圆角胶囊（更大、间距与倾角贴近原版）、高光减弱、去掉腮红（原版无）、嘴只在开心/说话/思考时小幅出现；呼吸改弹簧式 squash+微旋转，注视（gaze）加 curious 式身体左右侧倾。状态全保留。仍不复制该仓素材/几何数据/代码（无 LICENSE、素材归 xAI）。
+- **入站加载动画**（参考 JIEJOE-WEB-Tutorial 的 014-snake-loading 小蛇描边 + 019-slash-loading 斩切开屏 + 011 SVG 描边思路，自己实现，无 GSAP）：`index.html` 内联临界 CSS+标记+脚本，首帧即显——金色小蛇沿 8 字轨迹描边游动（SVG stroke-dashoffset）、篆书「弈秋」+标题逐字浮起、中英跟随 `obg_lang`/浏览器语言、百分比进度；app 初始化完成发 `obg:ready`（或 window load）且最少展示 650ms 后进度到 100、小蛇收成一颗黑子、整层 clip-path 斜切揭开（0.58s）退场，最长 2.6s 强制退场不卡人；只播一次，不与转场幕布叠加（从博客回大厅走幕布揭开时跳过加载层）；`prefers-reduced-motion` 直接跳过。`window.__obgLoader` 记 shown/skipped/doneAt 供实测。
+- 资源版本 `?v=20261219e`。本地验证：tests 148/148；headless Chrome 冒烟：加载层出现→约 0.97s 退场→主页可用、刷新只播一次且幕布计数 0、机器人斜眼胶囊+状态触发、无页面错误。

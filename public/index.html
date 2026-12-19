@@ -6,10 +6,73 @@
 <meta name="description" content="棋友汇——在线五子棋、象棋、围棋、井字棋、国际象棋、跳棋、飞行棋真人对战：快速匹配、房间对战、人机对战、新手教程。">
 <title>棋友汇 · 在线棋类对战</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23111'/%3E%3Ccircle cx='12' cy='11' r='5' fill='%23444'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=20261219d">
-<link rel="stylesheet" href="seal-font.css?v=20261219d">
+<link rel="stylesheet" href="style.css?v=20261219e">
+<link rel="stylesheet" href="seal-font.css?v=20261219e">
 </head>
 <body>
+<!-- 入站加载动画（参考 JIEJOE 014 小蛇描边 + 019 斩切开屏思路，自己实现） -->
+<style>
+#obg-loader{position:fixed;inset:0;z-index:400;background:radial-gradient(120% 90% at 50% 38%,#2b1f10 0%,#171008 55%,#0d0904 100%);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;clip-path:polygon(0 0,100% 0,100% 100%,0 100%);transition:clip-path .58s cubic-bezier(.7,0,.2,1)}
+#obg-loader.done{clip-path:polygon(0 0,100% 0,100% 0,0 12%);pointer-events:none}
+#obg-loader .ld-seal{font-family:QiyouSeal,serif;font-size:15px;letter-spacing:.55em;color:rgba(212,162,78,.75);text-indent:.55em}
+#obg-loader .ld-svg{width:168px;height:96px;overflow:visible}
+#obg-loader .ld-path{fill:none;stroke:#e8bd6a;stroke-width:5;stroke-linecap:round;stroke-dasharray:95 205;animation:ldSnake 1.15s linear infinite;filter:drop-shadow(0 0 7px rgba(232,189,106,.65))}
+#obg-loader .ld-ghost{fill:none;stroke:rgba(212,162,78,.18);stroke-width:5;stroke-linecap:round}
+#obg-loader .ld-stone{fill:#0a0a0c;stroke:rgba(255,255,255,.35);stroke-width:1.4;opacity:0;transform-origin:100px 50px;transform:scale(.4);transition:all .32s cubic-bezier(.2,1.5,.4,1)}
+#obg-loader.done .ld-stone{opacity:1;transform:scale(1)}
+#obg-loader.done .ld-path,#obg-loader.done .ld-ghost{opacity:0;transition:opacity .2s}
+@keyframes ldSnake{to{stroke-dashoffset:-300}}
+#obg-loader .ld-title{font-size:26px;font-weight:700;letter-spacing:.34em;text-indent:.34em;color:#f5e3b8;text-shadow:0 2px 14px rgba(0,0,0,.8)}
+#obg-loader .ld-title span{display:inline-block;opacity:0;transform:translateY(14px);animation:ldRise .5s cubic-bezier(.2,1.3,.4,1) forwards}
+@keyframes ldRise{to{opacity:1;transform:none}}
+#obg-loader .ld-sub{font-size:12.5px;letter-spacing:.28em;text-indent:.28em;color:rgba(245,227,184,.72)}
+#obg-loader .ld-pct{font-size:13px;font-weight:700;color:#e8bd6a;font-variant-numeric:tabular-nums;min-height:18px}
+@media (max-width:720px){#obg-loader .ld-svg{width:132px;height:76px}#obg-loader .ld-title{font-size:21px}}
+</style>
+<div id="obg-loader" role="status" aria-label="loading">
+  <div class="ld-seal">弈秋</div>
+  <svg class="ld-svg" viewBox="0 0 200 100" aria-hidden="true">
+    <path class="ld-ghost" d="M100 50 C100 22 148 14 164 34 C180 54 148 86 122 72 C104 62 100 50 100 50 C100 50 96 62 78 72 C52 86 20 54 36 34 C52 14 100 22 100 50 Z"/>
+    <path class="ld-path" d="M100 50 C100 22 148 14 164 34 C180 54 148 86 122 72 C104 62 100 50 100 50 C100 50 96 62 78 72 C52 86 20 54 36 34 C52 14 100 22 100 50 Z"/>
+    <circle class="ld-stone" cx="100" cy="50" r="17"/>
+  </svg>
+  <div class="ld-title" id="ld-title"></div>
+  <div class="ld-sub" id="ld-sub"></div>
+  <div class="ld-pct" id="ld-pct">0%</div>
+</div>
+<script>
+(function(){
+  var el=document.getElementById('obg-loader');
+  var reduced=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var fromBlog=false; try{fromBlog=sessionStorage.getItem('obg_curtain')==='to-home';}catch(e){}
+  window.__obgLoader={shown:0,skipped:false,doneAt:0};
+  if(reduced||fromBlog){window.__obgLoader.skipped=true;el.remove();return;}
+  window.__obgLoader.shown=1;
+  var lang='zh'; try{var saved=localStorage.getItem('obg_lang');lang=saved?saved:((navigator.language||'zh').toLowerCase().indexOf('zh')===0?'zh':'en');}catch(e){}
+  var title=lang==='en'?'Qiyouhui':'落子无悔';
+  document.getElementById('ld-title').innerHTML=title.split('').map(function(c,i){return '<span style="animation-delay:'+(i*90)+'ms">'+c+'</span>';}).join('');
+  document.getElementById('ld-sub').textContent=lang==='en'?'Setting up the board…':'正在摆棋盘…';
+  var pctEl=document.getElementById('ld-pct'),start=performance.now(),ready=false,pct=0,finished=false;
+  function markReady(){ready=true;}
+  window.addEventListener('obg:ready',markReady);
+  window.addEventListener('load',markReady);
+  function finish(){
+    if(finished)return;finished=true;pctEl.textContent='100%';
+    el.classList.add('done');window.__obgLoader.doneAt=performance.now();
+    setTimeout(function(){el.remove();},650);
+  }
+  function tick(now){
+    var t=now-start;
+    var target=ready?100:Math.min(90,t/9);
+    pct+=(target-pct)*0.22; if(ready&&pct>99.4)pct=100;
+    pctEl.textContent=Math.floor(pct)+'%';
+    if((ready&&t>=650)||t>=2600){finish();return;}
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+})();
+</script>
+
 <header class="topbar">
   <div class="brand"><span class="brand-mark">♞</span> <span data-i18n="brand.name">棋友汇</span> <span class="brand-sub" data-i18n="brand.sub">七种棋 · 真人对战</span></div>
   <div class="top-right">
@@ -258,6 +321,6 @@
 <div id="modal-root" hidden></div>
 <div id="toast-root" aria-live="polite"></div>
 <script src="mqtt.min.js"></script>
-<script type="module" src="app.js?v=20261219d"></script>
+<script type="module" src="app.js?v=20261219e"></script>
 </body>
 </html>

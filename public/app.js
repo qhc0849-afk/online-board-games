@@ -4,12 +4,12 @@
 import { sound } from './sound.js';
 import { createBoard, ludoPlaneXY } from './boards.js';
 import { initAiChat } from './ai-chat.js';
-import { initMusic } from './music.js?v=20261219d';
+import { initMusic } from './music.js?v=20261219e';
 import { initDailyQuote } from './quotes.js';
 import { showGameOverSplash, preloadGameOverImg } from './gameover-splash.js';
-import { startHomeFx, stopHomeFx, getAiStone, clearAiStone } from './home-fx.js?v=20261219d';
-import { coverThen, startFlash, revealOnly, whenRevealed, isCurtainCovered } from './transition.js?v=20261219d';
-import { initRobot, robotEvent } from './robot.js?v=20261219d';
+import { startHomeFx, stopHomeFx, getAiStone, clearAiStone } from './home-fx.js?v=20261219e';
+import { coverThen, startFlash, revealOnly, whenRevealed, isCurtainCovered } from './transition.js?v=20261219e';
+import { initRobot, robotEvent } from './robot.js?v=20261219e';
 import { t, getLang, setLang, applyI18n, onLangChange, gameName, randomNameForLang } from './i18n.js';
 import { RoomChannel, MQTT_BROKER_CN } from './mqtt-room.js';
 import { createHostEngine } from './room-host.js';
@@ -3192,6 +3192,7 @@ function init() {
   } catch (err) {}
   setConn('offline', t('conn.offline'));
   startLobbyRefresh();
+  window.dispatchEvent(new Event('obg:ready')); // 入站加载动画退场信号
   window.addEventListener('beforeunload', () => {
     try {
       // 关页面也算主动离开：给对端发 leave（对方收到 player_left，本局作废），
