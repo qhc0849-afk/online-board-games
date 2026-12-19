@@ -1,5 +1,15 @@
 // boards.js —— Canvas 渲染器（DPR 适配、鼠标+触摸、落子/走子/提子动画）
 // 本模块只负责“画”和“点到了哪个格子/交叉点”，规则判定一律由 shared/* 或调用方负责。
+//
+// meta 扩展字段（均可选，旧调用不传不受影响）：
+//   movable: 飞行棋可移动飞机 [{x,y}]（也可带 {plane,color}，命中更准）
+//   winLine: 终局连线 [{x,y}] 或 [[x,y],...]（五子棋 5 子 / 井字棋 3 子）；
+//            传入后自动播约 0.9s 轨迹动画（同线重复传不重播），播完保持全亮。
+//   winLineProgress: 0..1，传了则由调用方驱动进度（不自动播）；不传则内部动画。
+// 实例方法：animateWinLine(winLine, {duration}) -> Promise（播完/跳过时 resolve），
+//           skipWinLine() 立即画满；createBoard opts.onWinLineDone 播完回调。
+// onPoint(x, y, hit)：飞行棋命中可移动飞机时第三参 hit={plane,color,id,candidates}，
+//            旧调用只取前两参完全兼容；要用“点中哪架”请读 hit.plane。
 // 交叉点棋：五子棋/围棋/象棋；格子棋：国际象棋（8×8）、井字棋（3×3）；
 // 飞行棋：15×15 轨道棋盘（红/黄双人）；跳棋：中国跳棋六角星（轴向坐标 q,r）。
 
@@ -166,12 +176,32 @@ const XIANGQI_CHAR = {
   black: { R: '车', N: '马', B: '象', A: '士', K: '将', C: '炮', P: '卒' },
 };
 
+/** 归一化终局连线：兼容 [{x,y}] 与 [[x,y]]，不足 2 点返回 null。 */
+export function normalizeWinLine(winLine) {
+  if (!Array.isArray(winLine) || winLine.length < 2) return null;
+  const pts = [];
+  for (const p of winLine) {
+    const x = Array.isArray(p) ? p[0] : p && p.x;
+    const y = Array.isArray(p) ? p[1] : p && p.y;
+    if (typeof x !== 'number' || typeof y !== 'number') return null;
+    pts.push({ x, y });
+  }
+  return pts;
+}
+
+export const WINLINE_DURATION = 900; // 终局连线轨迹动画时长（ms）
+
+function prefersReducedMotion() {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 function easeOutCubic(t) { return 1 - Math.pow(1 - t, 3); }
 function easeInOut(t) { return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2; }
 function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
 
 export function createBoard(canvas, opts = {}) {
-  const ctx = canvas.getContext('2d');
+  let ctx = canvas.getContext('2d'); // let：画静态层缓存时临时切到离屏 ctx
   const game = opts.game || 'gomoku';
   let size = opts.size || (game === 'gomoku' ? 15 : 9); // 围棋 9/13/19，象棋固定 9 列
   let currentGame = game;
@@ -185,16 +215,25 @@ export function createBoard(canvas, opts = {}) {
     interactive: false,
     hover: null,
     pending: null, // 乐观落子：{x, y, color, piece?}，服务端确认前半透明显示
+    movable: null, // 飞行棋可移动飞机 [{x,y,plane?,color?}]
+    winLine: null, // 终局连线 [{x,y}] | [[x,y]]（五子棋/井字棋）
+    winLineProgress: null, // 0..1 外部驱动进度；null=内部自动动画
   };
   let anims = []; // {kind:'spawn'|'slide'|'fade', ...}
   let rafId = 0;
   let loopRunning = false;
+  let staticCanvas = null; // 静态盘面离屏缓存（呼吸光效每帧只重画动态层，防卡顿）
+  let lastLoopRender = 0;
+  let tapFlash = null; // 飞行棋点中飞机即时反馈 {id,x,y,t0}
+  let lastLudoTap = null; // 重叠飞机轮换选择 {key,index,t}
+  let winAnim = null; // {key,points,t0,dur,external,progress,done,resolve,notified}
   let dpr = 1;
   let layout = null; // {pad, cell, w, h, ox, oy, cols, rows}
   let hoverPoint = null;
 
   const onPoint = typeof opts.onPoint === 'function' ? opts.onPoint : () => {};
   const onHover = typeof opts.onHover === 'function' ? opts.onHover : () => {};
+  const onWinLineDone = typeof opts.onWinLineDone === 'function' ? opts.onWinLineDone : null;
 
   // ---------- 布局 ----------
   function isCellGame() { return currentGame in CELL_GAMES; }
@@ -220,6 +259,7 @@ export function createBoard(canvas, opts = {}) {
       layout = { pad, cell, w: cssW, h: cssH, cols, rows, ox: pad, oy: pad };
     }
     dpr = Math.min(window.devicePixelRatio || 1, 3);
+    staticCanvas = null; // 布局/DPR 变了，静态盘面缓存失效
     canvas.width = Math.round(layout.w * dpr);
     canvas.height = Math.round(layout.h * dpr);
     canvas.style.height = layout.h + 'px';
@@ -238,11 +278,18 @@ export function createBoard(canvas, opts = {}) {
     return { px: layout.ox + x * layout.cell, py: layout.oy + y * layout.cell };
   }
 
-  function pixelToPoint(clientX, clientY) {
+  // 客户端坐标 -> 布局坐标。canvas 显示尺寸可能被 CSS 缩放得与 layout 不一致，
+  // 必须按 rect 比例换算，否则点位整体偏移（小屏/缩放时“点不上”的一大来源）。
+  function eventToLayout(clientX, clientY) {
     const rect = canvas.getBoundingClientRect();
+    const sx = rect.width ? layout.w / rect.width : 1;
+    const sy = rect.height ? layout.h / rect.height : 1;
+    return { px: (clientX - rect.left) * sx, py: (clientY - rect.top) * sy };
+  }
+
+  function pixelToPoint(clientX, clientY) {
+    const { px, py } = eventToLayout(clientX, clientY);
     if (currentGame === 'checkers') {
-      const px = clientX - rect.left;
-      const py = clientY - rect.top;
       let best = null;
       let bestD = layout.u * 0.95;
       for (const [q, r] of CHECKERS_CELLS) {
@@ -253,13 +300,13 @@ export function createBoard(canvas, opts = {}) {
       return best;
     }
     if (isCellGame()) {
-      const ix = Math.floor((clientX - rect.left) / layout.cell);
-      const iy = Math.floor((clientY - rect.top) / layout.cell);
+      const ix = Math.floor(px / layout.cell);
+      const iy = Math.floor(py / layout.cell);
       if (ix < 0 || iy < 0 || ix >= layout.cols || iy >= layout.rows) return null;
       return { x: ix, y: iy };
     }
-    const x = (clientX - rect.left - layout.ox) / layout.cell;
-    const y = (clientY - rect.top - layout.oy) / layout.cell;
+    const x = (px - layout.ox) / layout.cell;
+    const y = (py - layout.oy) / layout.cell;
     const ix = Math.round(x);
     const iy = Math.round(y);
     if (ix < 0 || iy < 0 || ix >= layout.cols || iy >= layout.rows) return null;
@@ -267,9 +314,109 @@ export function createBoard(canvas, opts = {}) {
     return { x: ix, y: iy };
   }
 
+  // ---------- 终局连线动画状态机 ----------
+  function winAnimActive() { return !!(winAnim && !winAnim.done && !winAnim.external); }
+  function tapFlashActive() { return !!(tapFlash && performance.now() - tapFlash.t0 < 300); }
+
+  function finishWinAnim(notify = true) {
+    if (!winAnim || winAnim.done) return;
+    winAnim.done = true;
+    winAnim.progress = 1;
+    meta.winLineProgress = 1;
+    if (winAnim.resolve) { const r = winAnim.resolve; winAnim.resolve = null; r(1); }
+    if (notify && !winAnim.notified) {
+      winAnim.notified = true;
+      if (onWinLineDone) { try { onWinLineDone(); } catch (e) { /* 回调异常不拖垮渲染 */ } }
+    }
+  }
+
+  function startWinAnim(points, dur = WINLINE_DURATION) {
+    if (winAnim && winAnim.resolve) { const r = winAnim.resolve; winAnim.resolve = null; r(1); }
+    const key = points.map((p) => p.x + ',' + p.y).join('|');
+    // 尊重 prefers-reduced-motion（或 duration<=0）：直接画满，Promise 立即 resolve。
+    if (prefersReducedMotion() || !(dur > 0)) {
+      winAnim = { key, points, external: false, progress: 1, done: true, resolve: null, notified: false };
+      meta.winLineProgress = 1;
+      finishWinAnim();
+      return Promise.resolve(1);
+    }
+    let resolveFn = null;
+    const promise = new Promise((res) => { resolveFn = res; });
+    winAnim = {
+      key, points, t0: performance.now(), dur,
+      external: false, progress: 0, done: false, resolve: resolveFn, notified: false,
+    };
+    meta.winLineProgress = 0;
+    return promise;
+  }
+
+  // meta.winLine / winLineProgress 变化时同步动画：
+  // - 传了 winLineProgress 数值 -> 外部驱动，不自动播；
+  // - 只传 winLine 且是新线 -> 自动播 0.9s；同线重复传（syncBoard 每帧都传）不重播；
+  // - winLine 置空 -> 清除并 resolve 待播 Promise。
+  function syncWinLineFromMeta(progress, hadProgress) {
+    const points = normalizeWinLine(meta.winLine);
+    if (!points) {
+      if (winAnim && winAnim.resolve) { const r = winAnim.resolve; winAnim.resolve = null; r(1); }
+      winAnim = null;
+      return;
+    }
+    const key = points.map((p) => p.x + ',' + p.y).join('|');
+    if (hadProgress && typeof progress === 'number') {
+      const p = clamp(progress, 0, 1);
+      if (!winAnim || winAnim.key !== key) {
+        winAnim = { key, points, external: true, progress: p, done: false, resolve: null, notified: false };
+      } else {
+        winAnim.points = points;
+        winAnim.external = true;
+        winAnim.progress = p;
+      }
+      if (p >= 1) finishWinAnim();
+      return;
+    }
+    if (winAnim && winAnim.key === key) { winAnim.points = points; return; }
+    startWinAnim(points, WINLINE_DURATION);
+  }
+
+  function applyMeta(patch = {}) {
+    const hadWin = Object.prototype.hasOwnProperty.call(patch, 'winLine');
+    const hadProgress = Object.prototype.hasOwnProperty.call(patch, 'winLineProgress');
+    Object.assign(meta, patch);
+    if (hadWin || hadProgress) syncWinLineFromMeta(patch.winLineProgress, hadProgress);
+  }
+
+  function winLineProgressNow(now) {
+    if (!winAnim) {
+      return typeof meta.winLineProgress === 'number' ? clamp(meta.winLineProgress, 0, 1) : 1;
+    }
+    if (winAnim.external || winAnim.done) return clamp(winAnim.progress ?? 1, 0, 1);
+    const t = (now - winAnim.t0) / winAnim.dur;
+    if (t >= 1) { finishWinAnim(); return 1; }
+    winAnim.progress = easeInOut(clamp(t, 0, 1));
+    meta.winLineProgress = winAnim.progress;
+    return winAnim.progress;
+  }
+
+  /** 显式播放终局连线动画，返回 Promise（播完/跳过/被新线取代时 resolve(1)）。 */
+  function animateWinLine(winLine, opts2 = {}) {
+    const points = normalizeWinLine(winLine || meta.winLine);
+    if (!points) return Promise.resolve(0);
+    meta.winLine = points;
+    const promise = startWinAnim(points, opts2.duration ?? WINLINE_DURATION);
+    requestRender();
+    return promise;
+  }
+
+  /** 跳过动画直接画满（也 resolve animateWinLine 的 Promise）。 */
+  function skipWinLine() {
+    if (winAnim) { winAnim.external = false; finishWinAnim(); }
+    requestRender();
+    return 1;
+  }
+
   // ---------- 动画循环 ----------
   function needsLoop() {
-    return anims.length > 0 || meta.myTurn
+    return anims.length > 0 || meta.myTurn || winAnimActive() || tapFlashActive()
       || (meta.suggest && meta.suggest.length > 0)
       || (meta.movable && meta.movable.length > 0);
   }
@@ -277,8 +424,15 @@ export function createBoard(canvas, opts = {}) {
   function startLoop() {
     if (loopRunning) return;
     loopRunning = true;
-    const tick = () => {
-      render();
+    const tick = (ts) => {
+      // 只有呼吸光效（myTurn/可移动/指点）时限到约 25fps：
+      // 旧版 myTurn 期间 60fps 全屏重绘（含大量 shadowBlur/渐变/文字），
+      // 低端机上主线程被占满，点击排队 -> “点飞机总是卡”。
+      const onlyBreathing = anims.length === 0 && !winAnimActive() && !tapFlashActive();
+      if (!onlyBreathing || ts - lastLoopRender >= 40) {
+        lastLoopRender = ts;
+        render();
+      }
       if (needsLoop()) {
         rafId = requestAnimationFrame(tick);
       } else {
@@ -296,7 +450,7 @@ export function createBoard(canvas, opts = {}) {
 
   // ---------- 状态更新（含动画差分） ----------
   function setState(state, newMeta = {}) {
-    Object.assign(meta, newMeta);
+    applyMeta(newMeta);
     const { pieces: next } = normalizeBoard(currentGame, state);
     // 飞行棋按飞机 id 差分（同格多架、同色多架都不能按位置比）
     if (currentGame === 'ludo') {
@@ -305,9 +459,16 @@ export function createBoard(canvas, opts = {}) {
       for (const a of next) {
         const prev = prevById.get(a.id);
         if (prev && (prev.x !== a.x || prev.y !== a.y)) {
+          // 同一架飞机已有未播完的滑动：从当前视觉位置续滑并替换旧动画。
+          // 旧版直接叠加两条 slide，同一架飞机会画出两个重影，且位置跳变，
+          // 看着像卡住、点视觉位置也对不上逻辑位置。
+          const from = pieceVisualPos(prev, now2);
+          anims = anims.filter((an) => !(an.kind === 'slide' && an.piece.id === a.id));
+          const dist = Math.hypot(a.x - from.x, a.y - from.y);
           anims.push({
-            kind: 'slide', piece: a, from: { x: prev.x, y: prev.y },
-            to: { x: a.x, y: a.y }, t0: now2, dur: 380,
+            kind: 'slide', piece: a, from,
+            to: { x: a.x, y: a.y }, t0: now2,
+            dur: clamp(160 + dist * 30, 200, 340), // 比旧版固定 380ms 短，锁定感更弱
           });
         }
       }
@@ -351,8 +512,30 @@ export function createBoard(canvas, opts = {}) {
   }
 
   function setMeta(patch) {
-    Object.assign(meta, patch);
+    applyMeta(patch);
     requestRender();
+  }
+
+  // 棋子当前视觉位置（滑动动画中为插值位置，否则逻辑位置）。
+  // 飞行棋命中/光晕都按视觉位置算：动画期间点眼睛看到的飞机也能中，不吞点击。
+  function pieceVisualPos(p, now = performance.now()) {
+    if (p.id) {
+      const a = anims.find((an) => an.kind === 'slide' && an.piece.id === p.id);
+      if (a) {
+        const t = easeInOut(clamp((now - a.t0) / a.dur, 0, 1));
+        return { x: a.from.x + (a.to.x - a.from.x) * t, y: a.from.y + (a.to.y - a.from.y) * t };
+      }
+    }
+    return { x: p.x, y: p.y };
+  }
+
+  // 该飞机是否在 meta.movable 里（带 plane/color 时精确匹配，否则按坐标邻近匹配；
+  // 同格错开绘制的偏移最大约 0.25 格，容差 0.4 格）。
+  function isMovablePiece(p) {
+    if (!meta.movable || !meta.movable.length) return false;
+    return meta.movable.some((m) => m && (typeof m.plane === 'number'
+      ? p.plane === m.plane && (!m.color || p.color === m.color)
+      : Math.hypot(p.x - m.x, p.y - m.y) < 0.4));
   }
 
   // ---------- 绘制 ----------
@@ -826,36 +1009,148 @@ export function createBoard(canvas, opts = {}) {
     else drawStone(pos.x, pos.y, p.color, scale, alpha);
   }
 
+  function drawBoardBase() {
+    if (currentGame === 'checkers') drawCheckersBoard();
+    else if (isCellGame()) drawCellBoard();
+    else { drawWoodBackground(); drawGrid(); }
+  }
+
+  // 静态盘面（木纹/格线/基地/轨道/文字）缓存到离屏 canvas，布局变化时失效。
+  // 呼吸光效与滑动动画每帧只贴图 + 画动态层，避免全屏重绘占满主线程导致点击卡顿。
+  function ensureStatic() {
+    if (staticCanvas || typeof document === 'undefined') return staticCanvas;
+    const c = document.createElement('canvas');
+    c.width = Math.round(layout.w * dpr);
+    c.height = Math.round(layout.h * dpr);
+    const sctx = c.getContext('2d');
+    if (!sctx) return null;
+    sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const prev = ctx;
+    ctx = sctx;
+    try { drawBoardBase(); } finally { ctx = prev; }
+    staticCanvas = c;
+    return staticCanvas;
+  }
+
+  // 终局连线轨迹（五子棋 5 子 / 井字棋 3 子）：金色轨迹线穿过连线棋子，
+  // 轨迹头扫到哪颗、哪颗就点亮金色光晕圈。progress 0..1（内部动画或外部驱动）。
+  function drawWinLine(now) {
+    if (currentGame !== 'gomoku' && currentGame !== 'tictactoe') return;
+    const points = (winAnim && winAnim.points) || normalizeWinLine(meta.winLine);
+    if (!points) return;
+    const progress = winLineProgressNow(now);
+    const cell = layout.cell;
+    const pxPts = points.map((p) => pointToPixel(p.x, p.y));
+    // 两端各延长约 0.35 格，轨迹穿出首尾棋子更好看
+    const dir = { x: pxPts[pxPts.length - 1].px - pxPts[0].px, y: pxPts[pxPts.length - 1].py - pxPts[0].py };
+    const dirLen = Math.hypot(dir.x, dir.y) || 1;
+    const ext = cell * 0.35;
+    const ux = dir.x / dirLen, uy = dir.y / dirLen;
+    const line = [
+      { px: pxPts[0].px - ux * ext, py: pxPts[0].py - uy * ext },
+      ...pxPts,
+      { px: pxPts[pxPts.length - 1].px + ux * ext, py: pxPts[pxPts.length - 1].py + uy * ext },
+    ];
+    const segLens = [];
+    let total = 0;
+    for (let i = 1; i < line.length; i++) {
+      const l = Math.hypot(line[i].px - line[i - 1].px, line[i].py - line[i - 1].py);
+      segLens.push(l);
+      total += l;
+    }
+    // 每颗棋子在轨迹上的归一化位置（点亮阈值）
+    const stoneAt = pxPts.map((_, i) => {
+      let acc = 0;
+      for (let s = 0; s <= i; s++) acc += segLens[s];
+      return total ? acc / total : 1;
+    });
+    // 轨迹头位置
+    let remain = progress * total;
+    let head = line[line.length - 1];
+    for (let i = 1; i < line.length; i++) {
+      if (remain <= segLens[i - 1] || i === line.length - 1) {
+        const t = segLens[i - 1] ? clamp(remain / segLens[i - 1], 0, 1) : 1;
+        head = {
+          px: line[i - 1].px + (line[i].px - line[i - 1].px) * t,
+          py: line[i - 1].py + (line[i].py - line[i - 1].py) * t,
+        };
+        break;
+      }
+      remain -= segLens[i - 1];
+    }
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    // 外层光晕轨迹 + 内层金线
+    for (const [width, style, blur] of [
+      [Math.max(8, cell * 0.2), 'rgba(255,170,40,0.32)', 16],
+      [Math.max(3, cell * 0.075), 'rgba(255,205,80,0.95)', 12],
+    ]) {
+      ctx.strokeStyle = style;
+      ctx.lineWidth = width;
+      ctx.shadowColor = 'rgba(255,190,80,0.9)';
+      ctx.shadowBlur = blur;
+      ctx.beginPath();
+      ctx.moveTo(line[0].px, line[0].py);
+      let r2 = progress * total;
+      for (let i = 1; i < line.length; i++) {
+        if (r2 >= segLens[i - 1]) {
+          ctx.lineTo(line[i].px, line[i].py);
+          r2 -= segLens[i - 1];
+        } else {
+          ctx.lineTo(head.px, head.py);
+          break;
+        }
+      }
+      ctx.stroke();
+    }
+    // 逐子点亮：金色光晕圈（扫到后快速放大淡入）
+    const haloR = cell * (currentGame === 'tictactoe' ? 0.44 : 0.54);
+    pxPts.forEach((c, i) => {
+      const local = clamp((progress - stoneAt[i]) / 0.1, 0, 1);
+      if (local <= 0) return;
+      const e = easeOutCubic(local);
+      ctx.save();
+      ctx.globalAlpha = e;
+      ctx.fillStyle = 'rgba(255,190,60,0.22)';
+      ctx.beginPath();
+      ctx.arc(c.px, c.py, haloR * (0.7 + 0.3 * e), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,205,80,0.98)';
+      ctx.lineWidth = Math.max(2.5, cell * 0.06);
+      ctx.shadowColor = 'rgba(255,190,80,0.95)';
+      ctx.shadowBlur = 14;
+      ctx.beginPath();
+      ctx.arc(c.px, c.py, haloR * (0.7 + 0.3 * e), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    });
+    // 轨迹头光点（动画中）
+    if (progress > 0 && progress < 1) {
+      ctx.fillStyle = 'rgba(255,230,160,0.98)';
+      ctx.shadowColor = 'rgba(255,190,80,1)';
+      ctx.shadowBlur = 18;
+      ctx.beginPath();
+      ctx.arc(head.px, head.py, Math.max(3, cell * 0.09), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
   function render() {
     if (!layout) computeLayout();
     const now = performance.now();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, layout.w, layout.h);
-    if (currentGame === 'checkers') drawCheckersBoard();
-    else if (isCellGame()) drawCellBoard();
-    else { drawWoodBackground(); drawGrid(); }
+    const stat = ensureStatic();
+    if (stat) ctx.drawImage(stat, 0, 0, layout.w, layout.h);
+    else drawBoardBase();
 
-    // 井字棋获胜连线
-    if (currentGame === 'tictactoe' && meta.winLine && meta.winLine.length === 3) {
-      const a = pointToPixel(meta.winLine[0][0], meta.winLine[0][1]);
-      const b = pointToPixel(meta.winLine[2][0], meta.winLine[2][1]);
-      ctx.save();
-      ctx.strokeStyle = 'rgba(255, 190, 60, 0.9)';
-      ctx.lineWidth = Math.max(5, layout.cell * 0.07);
-      ctx.lineCap = 'round';
-      ctx.shadowColor = 'rgba(255,190,80,0.9)';
-      ctx.shadowBlur = 12;
-      ctx.beginPath();
-      ctx.moveTo(a.px, a.py);
-      ctx.lineTo(b.px, b.py);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // 飞行棋可移动飞机：金色呼吸圈
+    // 飞行棋可移动飞机：金色呼吸圈（画在飞机当前视觉位置上，滑动中也跟随）
     if (currentGame === 'ludo' && meta.movable && meta.movable.length) {
       const sp = 0.5 + 0.5 * Math.sin(now / 260);
-      for (const m of meta.movable) {
+      const glowPts = pieces.filter(isMovablePiece).map((p) => pieceVisualPos(p, now));
+      for (const m of (glowPts.length ? glowPts : meta.movable)) {
         const { px, py } = pointToPixel(m.x, m.y);
         ctx.save();
         ctx.strokeStyle = `rgba(255, 190, 60, ${0.7 + 0.3 * sp})`;
@@ -922,6 +1217,13 @@ export function createBoard(canvas, opts = {}) {
     }
     anims = liveAnims;
 
+    // 飞行棋点中反馈：飞机瞬间放大（不等 app 状态回来/动画播完）
+    const popScale = (id) => {
+      if (!tapFlash || !id || tapFlash.id !== id) return 1;
+      const t = clamp((now - tapFlash.t0) / 220, 0, 1);
+      return 1 + 0.22 * (1 - t);
+    };
+
     // 棋子（含落子缩放淡入、走子滑动）
     const slidingTo = new Set();
     const slidingIds = new Set();
@@ -930,7 +1232,7 @@ export function createBoard(canvas, opts = {}) {
         const t = easeInOut(clamp((now - a.t0) / a.dur, 0, 1));
         const x = a.from.x + (a.to.x - a.from.x) * t;
         const y = a.from.y + (a.to.y - a.from.y) * t;
-        drawPiece(a.piece, 1, 1, { x, y });
+        drawPiece(a.piece, popScale(a.piece.id), 1, { x, y });
         slidingTo.add(a.to.x + ',' + a.to.y);
         if (a.piece.id) slidingIds.add(a.piece.id);
       }
@@ -942,7 +1244,30 @@ export function createBoard(canvas, opts = {}) {
         const t = easeOutCubic(clamp((now - spawn.t0) / spawn.dur, 0, 1));
         drawPiece(p, 0.4 + 0.6 * t, t);
       } else {
-        drawPiece(p, 1, 1);
+        drawPiece(p, popScale(p.id), 1);
+      }
+    }
+
+    // 终局连线轨迹（画在棋子之上）
+    drawWinLine(now);
+
+    // 飞行棋点中扩散圈（即时反馈，约 280ms）
+    if (tapFlash) {
+      const t = clamp((now - tapFlash.t0) / 280, 0, 1);
+      if (t >= 1) {
+        tapFlash = null;
+      } else {
+        const { px, py } = pointToPixel(tapFlash.x, tapFlash.y);
+        ctx.save();
+        ctx.globalAlpha = 1 - t;
+        ctx.strokeStyle = 'rgba(255,205,80,0.98)';
+        ctx.lineWidth = 3;
+        ctx.shadowColor = 'rgba(255,190,80,0.95)';
+        ctx.shadowBlur = 14;
+        ctx.beginPath();
+        ctx.arc(px, py, layout.cell * (0.52 + 0.38 * t), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
       }
     }
 
@@ -1034,8 +1359,71 @@ export function createBoard(canvas, opts = {}) {
   }
 
   // ---------- 输入 ----------
+  // 飞行棋专用命中：找距点击最近的可移动飞机（按当前视觉位置，含滑动中/同格错开）。
+  // 为什么不能走通用格子命中：基地飞机在 (1.5,1.5) 等小数坐标，像素中心正好压在
+  // 四格交界上，floor 取格与调用方 Math.round(pos) 对不上，左/上半边飞机永远点不中；
+  // 终点飞机 (6.15,6.15) 同理。轨道格一格在手机上只有约 24px，目标也太小。
+  // 这里半径放大到约一格（且不小于 28px），重叠时优先可移动、按视觉中心最近者，
+  // 几乎等距时连续点按轮换。返回值 x/y 仍是 Math.round(逻辑坐标)，与旧 onPoint
+  // 接口完全一致；另附 plane/color/id 供调用方精确选机（第三参，旧调用忽略即可）。
+  function ludoHit(clientX, clientY) {
+    if (currentGame !== 'ludo' || !meta.movable || !meta.movable.length) return null;
+    const { px, py } = eventToLayout(clientX, clientY);
+    const now = performance.now();
+    const cands = [];
+    for (const p of pieces) {
+      if (!isMovablePiece(p)) continue;
+      const v = pieceVisualPos(p, now);
+      const c = pointToPixel(v.x, v.y);
+      cands.push({ piece: p, vx: v.x, vy: v.y, dist: Math.hypot(c.px - px, c.py - py) });
+    }
+    if (!cands.length) return null;
+    cands.sort((a, b) => a.dist - b.dist);
+    const radius = Math.max(layout.cell * 1.05, 28);
+    if (cands[0].dist > radius) return null;
+    const tied = cands.filter((c) => c.dist - cands[0].dist <= layout.cell * 0.1);
+    let chosen = cands[0];
+    if (tied.length > 1) {
+      const key = tied.map((c) => c.piece.id).join('|');
+      if (lastLudoTap && lastLudoTap.key === key && now - lastLudoTap.t < 1600) {
+        const idx = (lastLudoTap.index + 1) % tied.length;
+        chosen = tied[idx];
+        lastLudoTap = { key, index: idx, t: now };
+      } else {
+        lastLudoTap = { key, index: 0, t: now };
+      }
+    } else {
+      lastLudoTap = null;
+    }
+    return {
+      x: Math.round(chosen.piece.x),
+      y: Math.round(chosen.piece.y),
+      plane: chosen.piece.plane,
+      color: chosen.piece.color,
+      id: chosen.piece.id,
+      candidates: cands.map((c) => ({
+        plane: c.piece.plane, color: c.piece.color, id: c.piece.id, dist: Math.round(c.dist),
+      })),
+      _vx: chosen.vx,
+      _vy: chosen.vy,
+    };
+  }
+
   function handlePointerDown(e) {
     if (!layout) computeLayout();
+    // 飞行棋先走飞机命中（动画期间也不锁：按视觉位置命中、按逻辑坐标上报）
+    const hit = ludoHit(e.clientX, e.clientY);
+    if (hit) {
+      e.preventDefault();
+      // 立即反馈：先画选中扩散圈+飞机放大，再回调（不等 app 回状态/动画）
+      tapFlash = { id: hit.id, x: hit._vx, y: hit._vy, t0: performance.now() };
+      delete hit._vx;
+      delete hit._vy;
+      render();
+      if (!loopRunning) startLoop();
+      onPoint(hit.x, hit.y, hit);
+      return;
+    }
     const pt = pixelToPoint(e.clientX, e.clientY);
     if (!pt) return;
     e.preventDefault();
@@ -1077,11 +1465,20 @@ export function createBoard(canvas, opts = {}) {
   return {
     setState,
     setMeta,
+    // 终局连线：animateWinLine(winLine, {duration=900}) -> Promise<1>（播完/跳过 resolve）；
+    // 也可只传 meta.winLine 自动播，opts.onWinLineDone 或 Promise 知道播完；skipWinLine() 跳过。
+    animateWinLine,
+    skipWinLine,
+    getWinLineProgress: () => winLineProgressNow(performance.now()),
     setGame(g, s) {
       currentGame = g;
       if (s) size = s;
       pieces = [];
       anims = [];
+      tapFlash = null;
+      lastLudoTap = null;
+      if (winAnim && winAnim.resolve) { const r = winAnim.resolve; winAnim.resolve = null; r(1); }
+      winAnim = null;
       meta.lastMove = null;
       meta.selected = null;
       meta.hints = [];
@@ -1089,12 +1486,14 @@ export function createBoard(canvas, opts = {}) {
       meta.pending = null;
       meta.movable = null;
       meta.winLine = null;
+      meta.winLineProgress = null;
       computeLayout();
       requestRender();
     },
     resize() { computeLayout(); requestRender(); },
     render: requestRender,
     destroy() {
+      if (winAnim && winAnim.resolve) { const r = winAnim.resolve; winAnim.resolve = null; r(1); }
       cancelAnimationFrame(rafId);
       loopRunning = false;
       canvas.removeEventListener('pointerdown', handlePointerDown);

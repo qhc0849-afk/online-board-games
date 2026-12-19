@@ -1,4 +1,6 @@
-// quotes.js —— 每日一言（棋类）：右上角按日期轮换。
+import { getLang, onLangChange } from './i18n.js';
+
+// quotes.js —— 每日一言（棋类）：右上角按日期轮换。英文模式用英文棋谚轮换。
 // 出处均为流传有据的棋论/诗文/棋手名言，宁缺毋滥。
 
 const QUOTES = [
@@ -44,20 +46,36 @@ const QUOTES = [
   ['落子之前，先看三步。', '棋谚'],
 ];
 
+const QUOTES_EN = [
+  ['When you see a good move, look for a better one.', 'Emanuel Lasker'],
+  ['Chess is the struggle against one\'s own errors.', 'Savielly Tartakower'],
+  ['Every master was once a beginner.', 'Irving Chernev'],
+  ['Play the opening like a book, the middlegame like a magician.', 'Rudolf Spielmann'],
+  ['A bad plan is better than none at all.', 'Frank Marshall'],
+  ['No take-backs: think before you move.', 'Board-game proverb'],
+  ['Connect five, and the board is yours.', 'Gomoku proverb'],
+  ['Roll a six, and fortune turns.', 'Ludo proverb'],
+];
+
 export function dailyQuote(date = new Date()) {
   const start = new Date(date.getFullYear(), 0, 0);
   const day = Math.floor((date - start) / 86400000);
-  const [text, from] = QUOTES[day % QUOTES.length];
+  const pool = getLang() === 'en' ? QUOTES_EN : QUOTES;
+  const [text, from] = pool[day % pool.length];
   return { text, from };
 }
 
 export function initDailyQuote() {
   const slot = document.getElementById('daily-quote');
   if (!slot) return;
-  const { text, from } = dailyQuote();
-  slot.innerHTML = '';
-  const b = document.createElement('b');
-  b.textContent = '每日一言';
-  slot.append(b, document.createTextNode(` ${text} —— ${from}`));
-  slot.title = `${text} —— ${from}`;
+  const render = () => {
+    const { text, from } = dailyQuote();
+    slot.innerHTML = '';
+    const b = document.createElement('b');
+    b.textContent = getLang() === 'en' ? 'Daily quote' : '每日一言';
+    slot.append(b, document.createTextNode(` ${text} —— ${from}`));
+    slot.title = `${text} —— ${from}`;
+  };
+  render();
+  onLangChange(render);
 }

@@ -1,11 +1,56 @@
 // dock.js —— 右下角悬浮窗协调：音乐 / AI 聊天两个窗口只能同时开一个，
 // 弹出/收起带丝滑动画（CSS .dock-panel 的 popIn/popOut）。
 // 点窗口外空白处自动收起（2026-12-19 用户要求）。
+// 悬浮按钮与面板的半透明玻璃底（约 50% 不透明 + 毛玻璃 + 亮字阴影）
+// 由本文件注入 style 覆盖 style.css（不改 style.css），注入幂等；
+// 音乐/聊天各自的内部元素样式由 music.js / ai-chat.js 分别注入。
 
 const panels = new Map(); // name -> { el, onClose }
 
+const DOCK_GLASS_STYLE_ID = 'obg-dock-glass-style';
+function injectDockGlassStyle() {
+  if (document.getElementById(DOCK_GLASS_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = DOCK_GLASS_STYLE_ID;
+  style.textContent = `
+    body .music-fab, body .ai-fab {
+      backdrop-filter: blur(12px) saturate(1.3);
+      -webkit-backdrop-filter: blur(12px) saturate(1.3);
+    }
+    body .music-fab {
+      background: rgba(42, 32, 19, 0.5);
+      color: #ffe9b8;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95), 0 0 8px rgba(0, 0, 0, 0.7);
+    }
+    body .ai-fab {
+      background: linear-gradient(180deg, rgba(240, 194, 104, 0.55), rgba(212, 162, 78, 0.5));
+      color: #241a05;
+      text-shadow: 0 1px 2px rgba(255, 246, 224, 0.65);
+    }
+    body .music-panel, body .ai-panel {
+      background: rgba(32, 24, 13, 0.5);
+      color: #fff6e0;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+      backdrop-filter: blur(14px) saturate(1.3);
+      -webkit-backdrop-filter: blur(14px) saturate(1.3);
+    }
+    body .dock-panel .btn.ghost {
+      background: rgba(28, 21, 10, 0.4);
+      color: #ffe9b8;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+    }
+    body .dock-panel .btn.primary {
+      background: linear-gradient(180deg, rgba(240, 194, 104, 0.72), rgba(212, 162, 78, 0.66));
+      color: #241a05;
+      text-shadow: 0 1px 2px rgba(255, 246, 224, 0.55);
+    }
+  `;
+  document.head.appendChild(style);
+}
+
 let outsideWired = false;
 export function registerDockPanel(name, el, onClose) {
+  injectDockGlassStyle();
   panels.set(name, { el, onClose });
   if (!outsideWired) {
     outsideWired = true;

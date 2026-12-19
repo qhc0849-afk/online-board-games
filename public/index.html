@@ -6,19 +6,20 @@
 <meta name="description" content="棋友汇——在线五子棋、象棋、围棋、井字棋、国际象棋、跳棋、飞行棋真人对战：快速匹配、房间对战、人机对战、新手教程。">
 <title>棋友汇 · 在线棋类对战</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23111'/%3E%3Ccircle cx='12' cy='11' r='5' fill='%23444'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=20261219a">
-<link rel="stylesheet" href="seal-font.css?v=20261219a">
+<link rel="stylesheet" href="style.css?v=20261219b">
+<link rel="stylesheet" href="seal-font.css?v=20261219b">
 </head>
 <body>
 <header class="topbar">
-  <div class="brand"><span class="brand-mark">♞</span> 棋友汇 <span class="brand-sub">七种棋 · 真人对战</span></div>
+  <div class="brand"><span class="brand-mark">♞</span> <span data-i18n="brand.name">棋友汇</span> <span class="brand-sub" data-i18n="brand.sub">七种棋 · 真人对战</span></div>
   <div class="top-right">
     <span id="daily-quote" class="daily-quote"></span>
-    <span class="conn" title="连接状态"><span id="conn-dot" class="conn-dot offline"></span><span id="conn-text">未连接</span></span>
-    <button id="btn-tutorial-home" class="btn small ghost">新手教程</button>
-    <a class="btn small ghost" href="/blog/">棋谱博客</a>
+    <span class="conn" title="连接状态" data-i18n-title="conn.title"><span id="conn-dot" class="conn-dot offline"></span><span id="conn-text" data-i18n="conn.offline">未连接</span></span>
+    <button id="btn-tutorial-home" class="btn small ghost" data-i18n="nav.tutorial">新手教程</button>
+    <a class="btn small ghost" href="/blog/" data-i18n="nav.blog">棋谱博客</a>
+    <button id="btn-lang" class="btn small ghost" data-i18n="nav.lang" data-i18n-title="nav.langTitle" title="Switch to English">EN</button>
     <button id="btn-sound" class="btn small">音效：开</button>
-    <button id="nickname-display" class="btn small ghost" title="点击修改昵称">你好，棋友</button>
+    <button id="nickname-display" class="btn small ghost" title="点击修改昵称" data-i18n-title="nav.nicknameTitle">你好，棋友</button>
   </div>
 </header>
 
@@ -26,163 +27,163 @@
   <!-- ============ 首页 ============ -->
   <section id="view-home" class="view active">
     <div class="hero">
-      <h1>落子无悔，棋逢对手</h1>
-      <p class="hero-sub">真人实时对战 · 快速匹配 · 房间约战 · 人机练手 · 新手教程</p>
-      <p class="hero-note">选一种棋，点“快速匹配”立即开局；也可以创建房间，把 6 位房间码发给朋友。</p>
+      <h1 id="hero-title" data-i18n="hero.title">落子无悔，棋逢对手</h1>
+      <p class="hero-sub" data-i18n="hero.sub">真人实时对战 · 快速匹配 · 房间约战 · 人机练手 · 新手教程</p>
+      <p class="hero-note" data-i18n="hero.note">选一种棋，点“快速匹配”立即开局；也可以创建房间，把 6 位房间码发给朋友。</p>
     </div>
 
     <div class="game-grid">
       <article class="game-card" data-game="gomoku">
         <div class="game-icon" aria-hidden="true"><span class="stone black"></span><span class="stone white"></span></div>
-        <h2>五子棋</h2>
-        <p class="game-desc">15×15 棋盘，黑先白后，先连成五子者胜。规则简单，上手最快。</p>
+        <h2 data-game-name="gomoku">五子棋</h2>
+        <p class="game-desc" data-i18n="game.gomoku.desc">15×15 棋盘，黑先白后，先连成五子者胜。规则简单，上手最快。</p>
         <div class="game-actions">
           <div class="match-row">
-            <button class="btn primary" data-action="match">快速匹配</button>
+            <button class="btn primary" data-action="match" data-i18n="card.match">快速匹配</button>
           </div>
-          <button class="btn" data-action="create">创建房间</button>
+          <button class="btn" data-action="create" data-i18n="card.create">创建房间</button>
           <div class="join-row">
-            <input class="join-code" inputmode="numeric" maxlength="6" placeholder="输入 6 位房间码">
-            <button class="btn" data-action="join">加入</button>
+            <input class="join-code" inputmode="numeric" maxlength="6" placeholder="输入 6 位房间码" data-i18n-ph="card.joinPh">
+            <button class="btn" data-action="join" data-i18n="card.join">加入</button>
           </div>
-          <button class="btn" data-action="ai">人机对战</button>
-          <button class="btn ghost" data-action="tutorial">新手教程</button>
+          <button class="btn" data-action="ai" data-i18n="card.ai">人机对战</button>
+          <button class="btn ghost" data-action="tutorial" data-i18n="card.tutorial">新手教程</button>
         </div>
       </article>
 
       <article class="game-card" data-game="xiangqi">
         <div class="game-icon" aria-hidden="true"><span class="xq-piece red">帅</span><span class="xq-piece black">将</span></div>
-        <h2>象棋</h2>
-        <p class="game-desc">楚河汉界，马走日、象走田、炮打隔子。红先黑后，将死对方获胜。</p>
+        <h2 data-game-name="xiangqi">象棋</h2>
+        <p class="game-desc" data-i18n="game.xiangqi.desc">楚河汉界，马走日、象走田、炮打隔子。红先黑后，将死对方获胜。</p>
         <div class="game-actions">
           <div class="match-row">
-            <button class="btn primary" data-action="match">快速匹配</button>
+            <button class="btn primary" data-action="match" data-i18n="card.match">快速匹配</button>
           </div>
-          <button class="btn" data-action="create">创建房间</button>
+          <button class="btn" data-action="create" data-i18n="card.create">创建房间</button>
           <div class="join-row">
-            <input class="join-code" inputmode="numeric" maxlength="6" placeholder="输入 6 位房间码">
-            <button class="btn" data-action="join">加入</button>
+            <input class="join-code" inputmode="numeric" maxlength="6" placeholder="输入 6 位房间码" data-i18n-ph="card.joinPh">
+            <button class="btn" data-action="join" data-i18n="card.join">加入</button>
           </div>
-          <button class="btn" data-action="ai">人机对战</button>
-          <button class="btn ghost" data-action="tutorial">新手教程</button>
+          <button class="btn" data-action="ai" data-i18n="card.ai">人机对战</button>
+          <button class="btn ghost" data-action="tutorial" data-i18n="card.tutorial">新手教程</button>
         </div>
       </article>
 
       <article class="game-card" data-game="go">
         <div class="game-icon" aria-hidden="true"><span class="stone black"></span><span class="stone white"></span></div>
-        <h2>围棋</h2>
-        <p class="game-desc">黑先白后，围地多者胜。支持 9 / 13 / 19 路棋盘，中国规则数子。</p>
+        <h2 data-game-name="go">围棋</h2>
+        <p class="game-desc" data-i18n="game.go.desc">黑先白后，围地多者胜。支持 9 / 13 / 19 路棋盘，中国规则数子。</p>
         <div class="game-actions">
           <div class="match-row">
-            <button class="btn primary" data-action="match">快速匹配</button>
-            <select class="go-size" aria-label="匹配棋盘大小">
-              <option value="9" selected>9 路</option>
-              <option value="13">13 路</option>
-              <option value="19">19 路</option>
+            <button class="btn primary" data-action="match" data-i18n="card.match">快速匹配</button>
+            <select class="go-size" aria-label="匹配棋盘大小" data-i18n-title="go.sizeLabel">
+              <option value="9" selected data-i18n="go.size9">9 路</option>
+              <option value="13" data-i18n="go.size13">13 路</option>
+              <option value="19" data-i18n="go.size19">19 路</option>
             </select>
           </div>
-          <button class="btn" data-action="create">创建房间</button>
+          <button class="btn" data-action="create" data-i18n="card.create">创建房间</button>
           <div class="join-row">
-            <input class="join-code" inputmode="numeric" maxlength="6" placeholder="输入 6 位房间码">
-            <button class="btn" data-action="join">加入</button>
+            <input class="join-code" inputmode="numeric" maxlength="6" placeholder="输入 6 位房间码" data-i18n-ph="card.joinPh">
+            <button class="btn" data-action="join" data-i18n="card.join">加入</button>
           </div>
-          <button class="btn" data-action="ai">人机对战</button>
-          <button class="btn ghost" data-action="tutorial">新手教程</button>
+          <button class="btn" data-action="ai" data-i18n="card.ai">人机对战</button>
+          <button class="btn ghost" data-action="tutorial" data-i18n="card.tutorial">新手教程</button>
         </div>
       </article>
       <article class="game-card" data-game="tictactoe">
         <div class="game-icon" aria-hidden="true"><span class="ttt-x">✕</span><span class="ttt-o">○</span></div>
-        <h2>井字棋</h2>
-        <p class="game-desc">3×3 小棋盘，× 先行。横竖斜连成三子获胜，一分钟一局。</p>
+        <h2 data-game-name="tictactoe">井字棋</h2>
+        <p class="game-desc" data-i18n="game.tictactoe.desc">3×3 小棋盘，× 先行。横竖斜连成三子获胜，一分钟一局。</p>
         <div class="game-actions">
           <div class="match-row">
-            <button class="btn primary" data-action="match">快速匹配</button>
+            <button class="btn primary" data-action="match" data-i18n="card.match">快速匹配</button>
           </div>
-          <button class="btn" data-action="create">创建房间</button>
+          <button class="btn" data-action="create" data-i18n="card.create">创建房间</button>
           <div class="join-row">
-            <input class="join-code" inputmode="numeric" maxlength="6" placeholder="输入 6 位房间码">
-            <button class="btn" data-action="join">加入</button>
+            <input class="join-code" inputmode="numeric" maxlength="6" placeholder="输入 6 位房间码" data-i18n-ph="card.joinPh">
+            <button class="btn" data-action="join" data-i18n="card.join">加入</button>
           </div>
-          <button class="btn" data-action="ai">人机对战</button>
-          <button class="btn ghost" data-action="tutorial">新手教程</button>
+          <button class="btn" data-action="ai" data-i18n="card.ai">人机对战</button>
+          <button class="btn ghost" data-action="tutorial" data-i18n="card.tutorial">新手教程</button>
         </div>
       </article>
       <article class="game-card" data-game="chess">
         <div class="game-icon" aria-hidden="true"><span class="chess-icon white">♞</span><span class="chess-icon black">♟</span></div>
-        <h2>国际象棋</h2>
-        <p class="game-desc">白先黑后，王车易位、吃过路兵、兵升变全规则。将死对方获胜。</p>
+        <h2 data-game-name="chess">国际象棋</h2>
+        <p class="game-desc" data-i18n="game.chess.desc">白先黑后，王车易位、吃过路兵、兵升变全规则。将死对方获胜。</p>
         <div class="game-actions">
           <div class="match-row">
-            <button class="btn primary" data-action="match">快速匹配</button>
+            <button class="btn primary" data-action="match" data-i18n="card.match">快速匹配</button>
           </div>
-          <button class="btn" data-action="create">创建房间</button>
+          <button class="btn" data-action="create" data-i18n="card.create">创建房间</button>
           <div class="join-row">
-            <input class="join-code" inputmode="numeric" maxlength="6" placeholder="输入 6 位房间码">
-            <button class="btn" data-action="join">加入</button>
+            <input class="join-code" inputmode="numeric" maxlength="6" placeholder="输入 6 位房间码" data-i18n-ph="card.joinPh">
+            <button class="btn" data-action="join" data-i18n="card.join">加入</button>
           </div>
-          <button class="btn" data-action="ai">人机对战</button>
-          <button class="btn ghost" data-action="tutorial">新手教程</button>
+          <button class="btn" data-action="ai" data-i18n="card.ai">人机对战</button>
+          <button class="btn ghost" data-action="tutorial" data-i18n="card.tutorial">新手教程</button>
         </div>
       </article>
       <article class="game-card" data-game="checkers">
         <div class="game-icon" aria-hidden="true"><span class="stone black"></span><span class="stone white"></span></div>
-        <h2>跳棋</h2>
-        <p class="game-desc">中国跳棋六角星：十子竞速，借子连跳，先全部进驻对方营地获胜。</p>
+        <h2 data-game-name="checkers">跳棋</h2>
+        <p class="game-desc" data-i18n="game.checkers.desc">中国跳棋六角星：十子竞速，借子连跳，先全部进驻对方营地获胜。</p>
         <div class="game-actions">
           <div class="match-row">
-            <button class="btn primary" data-action="match">快速匹配</button>
+            <button class="btn primary" data-action="match" data-i18n="card.match">快速匹配</button>
           </div>
-          <button class="btn" data-action="create">创建房间</button>
+          <button class="btn" data-action="create" data-i18n="card.create">创建房间</button>
           <div class="join-row">
-            <input class="join-code" inputmode="numeric" maxlength="6" placeholder="输入 6 位房间码">
-            <button class="btn" data-action="join">加入</button>
+            <input class="join-code" inputmode="numeric" maxlength="6" placeholder="输入 6 位房间码" data-i18n-ph="card.joinPh">
+            <button class="btn" data-action="join" data-i18n="card.join">加入</button>
           </div>
-          <button class="btn" data-action="ai">人机对战</button>
-          <button class="btn ghost" data-action="tutorial">新手教程</button>
+          <button class="btn" data-action="ai" data-i18n="card.ai">人机对战</button>
+          <button class="btn ghost" data-action="tutorial" data-i18n="card.tutorial">新手教程</button>
         </div>
       </article>
       <article class="game-card" data-game="ludo">
         <div class="game-icon" aria-hidden="true"><span class="ludo-icon red">✈</span><span class="ludo-icon yellow">✈</span></div>
-        <h2>飞行棋</h2>
-        <p class="game-desc">掷骰起飞，四架飞机竞速回家。掷 6 再来一次，撞上对方打回基地。</p>
+        <h2 data-game-name="ludo">飞行棋</h2>
+        <p class="game-desc" data-i18n="game.ludo.desc">掷骰起飞，四架飞机竞速回家。掷 6 再来一次，撞上对方打回基地。</p>
         <div class="game-actions">
           <div class="match-row">
-            <button class="btn primary" data-action="match">快速匹配</button>
+            <button class="btn primary" data-action="match" data-i18n="card.match">快速匹配</button>
           </div>
-          <button class="btn" data-action="create">创建房间</button>
+          <button class="btn" data-action="create" data-i18n="card.create">创建房间</button>
           <div class="join-row">
-            <input class="join-code" inputmode="numeric" maxlength="6" placeholder="输入 6 位房间码">
-            <button class="btn" data-action="join">加入</button>
+            <input class="join-code" inputmode="numeric" maxlength="6" placeholder="输入 6 位房间码" data-i18n-ph="card.joinPh">
+            <button class="btn" data-action="join" data-i18n="card.join">加入</button>
           </div>
-          <button class="btn" data-action="ai">人机对战</button>
-          <button class="btn ghost" data-action="tutorial">新手教程</button>
+          <button class="btn" data-action="ai" data-i18n="card.ai">人机对战</button>
+          <button class="btn ghost" data-action="tutorial" data-i18n="card.tutorial">新手教程</button>
         </div>
       </article>
     </div>
 
     <section id="server-zone" class="server-zone">
       <div class="server-head">
-        <h3>在线服务器区</h3>
+        <h3 data-i18n="server.title">在线服务器区</h3>
         <span id="server-count" class="muted"></span>
         <span id="server-status" class="server-status"></span>
-        <button id="btn-refresh-rooms" class="btn small">刷新</button>
+        <button id="btn-refresh-rooms" class="btn small" data-i18n="server.refresh">刷新</button>
       </div>
-      <p class="muted server-note">这里是大家公开的房间，点“加入”直接开局；带 🔒 的房间需要密码。私密房间不会出现在这里，只能凭房间码加入。</p>
-      <div id="room-list" class="room-list"><p class="muted">正在加载房间列表…</p></div>
+      <p class="muted server-note" data-i18n="server.note">这里是大家公开的房间，点“加入”直接开局；带 🔒 的房间需要密码。私密房间不会出现在这里，只能凭房间码加入。</p>
+      <div id="room-list" class="room-list"><p class="muted" data-i18n="server.loading">正在加载房间列表…</p></div>
     </section>
 
     <div class="howto">
-      <h3>怎么玩</h3>
+      <h3 data-i18n="howto.title">怎么玩</h3>
       <ol>
-        <li><b>快速匹配</b>：点一下，系统自动找对手，配对成功直接开局。</li>
-        <li><b>创建房间</b>：可以自定义房间名、6 位房间码、密码和是否公开；公开的房间会出现在“在线服务器区”。</li>
-        <li><b>在线服务器区</b>：看看有哪些公开房间，直接点“加入”就能和真人对战。</li>
-        <li><b>人机对战</b>：点开后先选棋盘大小（小/中/大）、难度（拉完了 → 夯，共五档）和执子；可悔棋，适合练手；卡住时点「棋天大圣指点」，AI 会分析局面推荐一步（真人对战没有此功能）。</li>
-        <li><b>对战中</b>：棋盘旁有聊天栏和着法记录；轮到你时棋盘边缘会发光并有提示音；中途离开会先问你确认。</li>
-        <li><b>棋谱博客</b>：想先学规则、看看技巧？点顶栏“棋谱博客”，有各种棋的入门科普与实战文章。</li>
+        <li data-i18n="howto.1">快速匹配：点一下，系统自动找对手，配对成功直接开局。</li>
+        <li data-i18n="howto.2">创建房间：可以自定义房间名、6 位房间码、密码和是否公开；公开的房间会出现在“在线服务器区”。</li>
+        <li data-i18n="howto.3">在线服务器区：看看有哪些公开房间，直接点“加入”就能和真人对战。</li>
+        <li data-i18n="howto.4">人机对战：点开后先选棋盘大小（小/中/大）、难度（拉完了 → 夯，共五档）和执子；可悔棋，适合练手；卡住时点「棋天大圣指点」，AI 会分析局面推荐一步（真人对战没有此功能）。</li>
+        <li data-i18n="howto.5">对战中：棋盘旁有聊天栏和着法记录；轮到你时棋盘边缘会发光并有提示音；中途离开会先问你确认。</li>
+        <li data-i18n="howto.6">棋谱博客：想先学规则、看看技巧？点顶栏“棋谱博客”，有各种棋的入门科普与实战文章。</li>
       </ol>
     </div>
-    <footer class="foot">棋友汇 · 房间列表由 Cloudflare Workers 驱动，实时对局走 MQTT 国内节点</footer>
+    <footer class="foot" data-i18n="foot">棋友汇 · 房间列表由 Cloudflare Workers 驱动，实时对局走 MQTT 国内节点</footer>
   </section>
 
   <!-- ============ 房间 ============ -->
@@ -190,12 +191,12 @@
     <div class="room-layout">
       <div class="board-area">
         <div class="room-topbar">
-          <button id="btn-back-home" class="btn small">‹ 首页</button>
+          <button id="btn-back-home" class="btn small" data-i18n="room.home">‹ 首页</button>
           <h2 id="room-title">五子棋</h2>
           <span id="room-name" class="room-name"></span>
           <span id="room-code" class="room-code"></span>
-          <button id="btn-copy-code" class="btn small">复制房间码</button>
-          <a class="btn small ghost" href="/blog/" target="_blank" rel="noopener">棋谱博客</a>
+          <button id="btn-copy-code" class="btn small" data-i18n="room.copyCode">复制房间码</button>
+          <a class="btn small ghost" href="/blog/" target="_blank" rel="noopener" data-i18n="nav.blog">棋谱博客</a>
         </div>
         <div id="turn-banner" class="turn-banner" hidden></div>
         <div class="board-wrap">
@@ -203,36 +204,36 @@
           <div id="board-overlay" class="board-overlay" hidden></div>
         </div>
         <div class="room-actions">
-          <button id="btn-pass" class="btn" style="display:none">停一手</button>
-          <button id="btn-dice" class="btn primary" style="display:none">🎲 掷骰</button>
-          <button id="btn-undo" class="btn" style="display:none">悔棋</button>
-          <button id="btn-guide" class="btn" style="display:none">棋天大圣指点</button>
-          <button id="btn-rematch-midgame" class="btn" style="display:none">重开一局</button>
-          <button id="btn-rematch" class="btn">再来一局</button>
-          <button id="btn-resign" class="btn danger">认输</button>
-          <button id="btn-leave" class="btn">离开房间</button>
+          <button id="btn-pass" class="btn" style="display:none" data-i18n="room.pass">停一手</button>
+          <button id="btn-dice" class="btn primary" style="display:none" data-i18n="room.dice">🎲 掷骰</button>
+          <button id="btn-undo" class="btn" style="display:none" data-i18n="room.undo">悔棋</button>
+          <button id="btn-guide" class="btn" style="display:none" data-i18n="room.guide">棋天大圣指点</button>
+          <button id="btn-rematch-midgame" class="btn" style="display:none" data-i18n="room.rematchMid">重开一局</button>
+          <button id="btn-rematch" class="btn" data-i18n="room.rematch">再来一局</button>
+          <button id="btn-resign" class="btn danger" data-i18n="room.resign">认输</button>
+          <button id="btn-leave" class="btn" data-i18n="room.leave">离开房间</button>
         </div>
         <div class="mobile-tabs" role="tablist">
-          <button class="mtab active" data-tab="board" role="tab">棋盘</button>
-          <button class="mtab" data-tab="chat" role="tab">聊天<span class="mtab-badge" id="chat-badge" hidden>0</span></button>
-          <button class="mtab" data-tab="moves" role="tab">记录</button>
+          <button class="mtab active" data-tab="board" role="tab" data-i18n="room.tabBoard">棋盘</button>
+          <button class="mtab" data-tab="chat" role="tab"><span data-i18n="room.tabChat">聊天</span><span class="mtab-badge" id="chat-badge" hidden>0</span></button>
+          <button class="mtab" data-tab="moves" role="tab" data-i18n="room.tabMoves">记录</button>
         </div>
       </div>
       <aside class="side-panel">
         <div class="panel-section panel-players">
-          <h3>对局</h3>
+          <h3 data-i18n="room.players">对局</h3>
           <div id="players-box"></div>
         </div>
         <div class="panel-section panel-moves">
-          <h3>着法记录 <span id="moves-count" class="muted"></span></h3>
+          <h3><span data-i18n="room.moves">着法记录</span> <span id="moves-count" class="muted"></span></h3>
           <ol id="moves-list" class="moves-list"></ol>
         </div>
         <div class="panel-section panel-chat">
-          <h3>聊天</h3>
+          <h3 data-i18n="room.chat">聊天</h3>
           <div id="chat-log" class="chat-log"></div>
           <div class="chat-input-row">
-            <input id="chat-input" maxlength="200" placeholder="输入消息，Enter 发送（最多 200 字）" autocomplete="off">
-            <button id="chat-send" class="btn primary">发送</button>
+            <input id="chat-input" maxlength="200" placeholder="输入消息，Enter 发送（最多 200 字）" data-i18n-ph="room.chatPh" autocomplete="off">
+            <button id="chat-send" class="btn primary" data-i18n="room.send">发送</button>
           </div>
         </div>
       </aside>
@@ -242,9 +243,9 @@
   <!-- ============ 教程 ============ -->
   <section id="view-tutorial" class="view">
     <div class="tut-head">
-      <button id="btn-tut-back" class="btn small">‹ 返回首页</button>
-      <h2>新手教程</h2>
-      <p class="muted">每课都有小互动：在棋盘上点一点试试，答对打勾。</p>
+      <button id="btn-tut-back" class="btn small" data-i18n="tut.back">‹ 返回首页</button>
+      <h2 data-i18n="tut.title">新手教程</h2>
+      <p class="muted" data-i18n="tut.sub">每课都有小互动：在棋盘上点一点试试，答对打勾。</p>
     </div>
     <div id="tut-game-tabs" class="tut-tabs"></div>
     <div class="tut-layout">
@@ -257,6 +258,6 @@
 <div id="modal-root" hidden></div>
 <div id="toast-root" aria-live="polite"></div>
 <script src="mqtt.min.js"></script>
-<script type="module" src="app.js?v=20261219a"></script>
+<script type="module" src="app.js?v=20261219b"></script>
 </body>
 </html>

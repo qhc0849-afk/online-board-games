@@ -1,4 +1,5 @@
 // scenarios.js —— 情景训练（棋局处理）：从预设局面起手，与人机对弈达成目标。
+// 中英双语：每情景 en:{title,intro,goal,hint}，runner 按 i18n.js 的 getLang() 选语言渲染。
 // 每个情景：局面（setup，用 shared 逻辑构造合法 state）、目标提示、完成判定、
 // 对手为人机（调 shared 的 aiMove，难度默认 3 档“人上人”，劫争情景用 4 档“顶级”）。
 // 进度存 localStorage（obg_scenario_done）。入口由 app.js 在教程页旁挂接
@@ -8,9 +9,30 @@
 import { createBoard, ludoPlaneXY } from './boards.js';
 import { sound } from './sound.js';
 import { loadShared } from './tutorial.js';
+import { getLang } from './i18n.js';
 
 const PROGRESS_KEY = 'obg_scenario_done';
 const AI_LEVEL_NAMES = { 1: '拉完了', 2: 'NPC', 3: '人上人', 4: '顶级', 5: '夯' };
+const AI_LEVEL_NAMES_EN = { 1: 'Beginner', 2: 'NPC', 3: 'Strong', 4: 'Expert', 5: 'Master' };
+
+// 当前是否英文界面（getLang 由 i18n.js 提供，返回 'zh' / 'en'）
+function isEn() {
+  try { return getLang() === 'en'; } catch (e) { return false; }
+}
+function T(zh, en) { return isEn() ? en : zh; }
+
+// 取一情景当前语言的文案（列表页标题也可复用）；en 缺失时回退中文
+export function scenarioText(scenario) {
+  if (isEn() && scenario.en) {
+    return {
+      title: scenario.en.title || scenario.title,
+      intro: scenario.en.intro || scenario.intro,
+      goal: scenario.en.goal || scenario.goal,
+      hint: scenario.en.hint || scenario.hint,
+    };
+  }
+  return { title: scenario.title, intro: scenario.intro, goal: scenario.goal, hint: scenario.hint };
+}
 
 // ---------- 进度 ----------
 export function getScenarioProgress() {
@@ -594,6 +616,130 @@ export const SCENARIOS = [
 export function scenariosFor(game) {
   return SCENARIOS.filter((s) => s.game === game);
 }
+// ---------- 英文文案（合并注入，不改动上方情景的 setup/check） ----------
+const SCENARIO_EN = {
+  'gomoku-sc1': {
+    title: 'Block the Closed Four',
+    intro: `<p>White has four in a column; the top end is blocked by Black, leaving one winning point at (7,7) — a <b>closed four</b>.</p>
+      <p>Black to move. <b>A four must be blocked at once</b>; one move late and White makes five. Count the opponent's winning points before attacking.</p>`,
+    goal: "Goal: block White's only winning point (7,7).",
+    hint: 'Hint: play (7,7) to seal the bottom of the four.',
+  },
+  'gomoku-sc2': {
+    title: 'Win with a Four-Three',
+    intro: `<p>Black has two diagonally and three vertically (bottom end blocked); the lines cross at (7,7). Black to move.</p>
+      <p>One stone making a <b>four</b> and a <b>live three</b> is a <b>four-three</b>: the opponent blocks one, the other wins. Find the point.</p>`,
+    goal: 'Goal: make a four-three in one move (or win right after).',
+    hint: 'Hint: (7,7) makes a closed four vertically and a live three diagonally.',
+  },
+  'xiangqi-sc1': {
+    title: 'Mate in One',
+    intro: `<p>Endgame, Red to move. Black has general, two elephants and a horse; Red's chariots guard the wings, the cannon on (1,7) aims at the centre, and the pawn on (4,6) is the screen.</p>
+      <p><b>The kill:</b> cannon to the centre (4,7) checks through the pawn; the general's side squares are covered by the chariots and stepping forward is covered by the cannon — mate.</p>`,
+    goal: 'Goal: checkmate the black general in one move (cannon to the centre).',
+    hint: 'Hint: click the red cannon at (1,7), then the centre (4,7).',
+  },
+  'xiangqi-sc2': {
+    title: 'Get Out of Check',
+    intro: `<p>The red pawn marched up and took the central pawn; the black cannon swung to the centre (4,2) and checks the red general through that pawn. <b>Red is in check</b> and to move.</p>
+      <p>Three defences exist: <b>move</b>, <b>block</b>, or <b>capture</b>. The general cannot sidestep and stepping forward stays in the line — find a block or capture.</p>`,
+    goal: 'Goal: resolve the check (block the cannon line or capture the cannon).',
+    hint: 'Hint: cannon to (4,7), advisor to (4,8), or pawn captures the cannon — all work.',
+  },
+  'xiangqi-sc3': {
+    title: 'Endgame: Chariot vs Advisor',
+    intro: `<p>Endgame, Red to move. Red has general and chariot; Black has general and one advisor — the basic winning endgame <b>chariot vs advisor</b>.</p>
+      <p><b>Plan (forced win in five):</b> chariot to (5,1) seals the general's exits, forcing the advisor to move; your general steps to (4,8) to help; Black's general is driven to (3,0); finally the chariot captures the advisor on (4,1) and Black is stalemated — which also loses.</p>
+      <p>Follow this plan against the level-3 computer. Restart if you go wrong.</p>`,
+    goal: 'Goal: capture the advisor and checkmate or stalemate the black general.',
+    hint: 'Hint: first chariot (3,1) to (5,1); then general (5,8) to (4,8); finally capture the advisor on (4,1).',
+  },
+  'go-sc1': {
+    title: 'Capture the Stone',
+    intro: `<p>The white stone at (4,4) is surrounded on three sides with one liberty left at (4,5). Black to move.</p>
+      <p>Fill the last liberty to <b>capture</b> it. Count liberties first; if White escapes by extending, keep chasing with atari.</p>`,
+    goal: 'Goal: capture the white stone at (4,4).',
+    hint: 'Hint: play the last liberty, (4,5).',
+  },
+  'go-sc2': {
+    title: 'Ko Fight: Find Threats and Recapture',
+    intro: `<p>This is a <b>ko</b> position. The white stone at (4,4) has one liberty at (4,5), and the surrounding white stones mean your capturing stone would also have one liberty — White could recapture at once.</p>
+      <p><b>Ko rule:</b> after a ko capture, the opponent cannot recapture immediately and must play elsewhere (a <b>ko threat</b>). Sequence: (1) you capture at (4,4); (2) White plays elsewhere; (3) you play a threat elsewhere; (4) White recaptures; (5) you play elsewhere again; (6) you recapture from (4,5) and win the ko.</p>
+      <p>The level-4 computer follows the ko rule. Follow the hints and win the ko.</p>`,
+    goal: 'Goal: capture at (4,4), exchange ko threats, then recapture from (4,5).',
+    hint: 'Hint: first play (4,5) to capture; then play threats elsewhere (e.g. (8,8), (0,8)); finally play (4,5) again.',
+  },
+  'go-sc3': {
+    title: 'Life and Death: Make Two Eyes',
+    intro: `<p>This black group has one eye at (4,4); the second eye at (6,4) needs one more stone at (6,5). Black to move.</p>
+      <p><b>Life and death:</b> one eye is false life; <b>two eyes live forever</b> because both cannot be filled at once. Play (6,5).</p>`,
+    goal: 'Goal: play (6,5) to make two eyes and live.',
+    hint: 'Hint: play (6,5) to surround (6,4).',
+  },
+  'tictactoe-sc1': {
+    title: 'Win the Endgame: Make a Fork',
+    intro: `<p>Black holds opposite corners; White has the centre and top-right. Black to move.</p>
+      <p>A <b>fork</b> creates two three-in-a-row threats at once; the opponent blocks one and loses to the other. Find the corner, fork, and finish. The level-3 computer blocks threes but cannot stop a double threat.</p>`,
+    goal: 'Goal: make a fork, then complete three in a row.',
+    hint: 'Hint: play bottom-left — the left column and bottom row both become two.',
+  },
+  'tictactoe-sc2': {
+    title: 'Hold the Draw: Block the Three',
+    intro: `<p>White has two in the top row and needs one more. Black to move.</p>
+      <p><b>Block the three at once</b> or lose. After that the position is stable: scan all eight lines each move, win if you can, block if you must, and hold the draw (winning also counts).</p>`,
+    goal: 'Goal: block the three and draw (or win).',
+    hint: 'Hint: first block the top-right cell; afterwards block any two-in-a-line.',
+  },
+  'chess-sc1': {
+    title: 'Mate in One: Queen Takes f7',
+    intro: `<p>The opening went e4 e5, Bc4 Nc6, Qh5 Nf6. Queen and bishop both aim at the f7 pawn — the weakest square near the black king, defended only by the king itself.</p>
+      <p><b>The kill:</b> queen captures f7 with check, protected by the bishop; the king cannot capture and has no escape. This is the classic beginner's mate ("scholar's mate") — learn it, and learn to defend it.</p>`,
+    goal: 'Goal: checkmate in one (queen takes the f7 pawn).',
+    hint: 'Hint: click the queen on the right edge, then the pawn below-left of the black king (f7).',
+  },
+  'chess-sc2': {
+    title: 'Endgame: Rook Mate',
+    intro: `<p>Endgame, White to move. White has king and rook against a lone king — the basic <b>rook mate</b>. The computer plays at the easiest level.</p>
+      <p><b>Plan:</b> drive the black king to the edge with the rook while your king seals escape squares; check along the edge for mate. Careful not to leave Black with no move and no check — that is <b>stalemate</b> and throws the win away.</p>
+      <p>This position is actually mate in one: your king already seals two exits, and the rook checks from the black king's file. Slow herding also works.</p>`,
+    goal: 'Goal: checkmate the black king (beware stalemate).',
+    hint: 'Hint: move the rook from the bottom-right corner to the far-left file, checking the king.',
+  },
+  'ludo-sc1': {
+    title: 'Race Home',
+    intro: `<p>Endgame race: three of your red planes are home and the last is one cell from the finish; a yellow plane is still chasing on the track.</p>
+      <p><b>Key rule:</b> finishing needs the exact roll — only a 1 gets this plane home, and a bigger roll cannot move it (a six still grants another roll). Dice are rolled for you here; click the plane when you roll a usable number. Beat Yellow home.</p>`,
+    goal: 'Goal: bring the last red plane home (needs a roll of 1) for all four.',
+    hint: 'Hint: on a roll of 1, click the red plane at the end of the stretch.',
+  },
+  'ludo-sc2': {
+    title: 'Capture Comeback',
+    intro: `<p>A yellow plane has run most of the lap and leads by far; your red plane sits exactly three cells behind it, and you rolled a <b>3</b>.</p>
+      <p><b>The comeback:</b> capture that leading plane and it returns to base needing a six to relaunch. Pick the right plane — do not waste the roll elsewhere.</p>`,
+    goal: 'Goal: capture the leading yellow plane and send it back to base.',
+    hint: 'Hint: click the red plane behind the yellow one; three cells captures it.',
+  },
+  'checkers-sc1': {
+    title: 'Chain-Jump Sprint',
+    intro: `<p>Your pieces form a ladder from the bottom black piece all the way into the far camp. White's few pieces are still dawdling in your camp and are no threat yet.</p>
+      <p><b>Key point:</b> a chain jump can hop any number of times in one turn — click the bottom piece, then the landing cell inside the camp. Do not move the ladder pieces; dismantling the ladder ruins it.</p>`,
+    goal: 'Goal: chain-jump the bottom black piece into the white camp in one move.',
+    hint: 'Hint: click the bottom black piece, then the empty cell at the end of the ladder in camp.',
+  },
+  'checkers-sc2': {
+    title: 'Endgame Race',
+    intro: `<p>Endgame race: both sides have six pieces home and four still crossing the middle. You are Black and move first against the level-2 computer.</p>
+      <p><b>Racing keys:</b> first to get all ten home wins. Do not just push the fastest piece — watch your rearmost piece (the tail), bridge for it, and fill the camp deep cells before blocking the entrance.</p>`,
+    goal: 'Goal: get all ten pieces home before White.',
+    hint: 'Hint: advance your rearmost piece first, chain-jumping over teammates and enemies.',
+  },
+};
+
+for (const scenario of SCENARIOS) {
+  const data = SCENARIO_EN[scenario.id];
+  if (data) scenario.en = data;
+}
+
 
 // ---------- 互动执行器 ----------
 export function createScenarioRunner(container) {
@@ -659,7 +805,7 @@ export function createScenarioRunner(container) {
     if (!scenario || !mod || over || scenario.game !== 'ludo') return;
     if (state.turn !== playerColor(scenario)) return;
     if (state.dice !== null) {
-      feedback(`你掷出了 ${state.dice}，点一架可以移动的红飞机。`, null);
+      feedback(T(`你掷出了 ${state.dice}，点一架可以移动的红飞机。`, `You rolled ${state.dice}. Click a red plane that can move.`), null);
       return;
     }
     const result = mod.applyMove(state, { roll: true });
@@ -672,15 +818,15 @@ export function createScenarioRunner(container) {
       syncBoard({ hints: [] });
       if (checkFinishedAfterMove(true)) return;
       if (state.turn === playerColor(scenario)) {
-        feedback(`你掷出了 ${dice}，没有飞机能走，跳过——掷 6 再掷一次。`, null);
+        feedback(T(`你掷出了 ${dice}，没有飞机能走，跳过——掷 6 再掷一次。`, `You rolled ${dice} with no plane able to move; skipped — roll again for the six.`), null);
         maybeAutoRollPlayer();
       } else {
-        feedback(`你掷出了 ${dice}，没有飞机能走，跳过这一回合。`, null);
+        feedback(T(`你掷出了 ${dice}，没有飞机能走，跳过这一回合。`, `You rolled ${dice} with no plane able to move; turn skipped.`), null);
         maybeAiMove();
       }
       return;
     }
-    feedback(`你掷出了 ${state.dice}，点一架可以移动的红飞机。`, null);
+    feedback(T(`你掷出了 ${state.dice}，点一架可以移动的红飞机。`, `You rolled ${state.dice}. Click a red plane that can move.`), null);
   }
 
   function completeScenario(msg) {
@@ -695,7 +841,7 @@ export function createScenarioRunner(container) {
       next.hidden = false;
       const list = scenariosFor(scenario.game);
       const idx = list.findIndex((s) => s.id === scenario.id);
-      next.textContent = idx >= 0 && idx < list.length - 1 ? '下一个情景 →' : '完成，返回列表';
+      next.textContent = idx >= 0 && idx < list.length - 1 ? T('下一个情景 →', 'Next scenario →') : T('完成，返回列表', 'Done, back to list');
     }
     if (typeof runner.onProgress === 'function') runner.onProgress();
   }
@@ -712,11 +858,11 @@ export function createScenarioRunner(container) {
     const st = mod.status(state);
     if (st.phase !== 'finished') return false;
     if (st.winner === playerColor(scenario)) {
-      completeScenario(byPlayer ? '你赢了！目标达成。' : '你赢了！目标达成。');
+      completeScenario(T('你赢了！目标达成。', 'You win! Goal achieved.'));
     } else if (st.winner === 'draw') {
-      failScenario('和棋了，目标没有达成——点“重新开始”再试一次。');
+      failScenario(T('和棋了，目标没有达成——点“重新开始”再试一次。', 'Draw — goal not achieved. Click Restart to try again.'));
     } else {
-      failScenario('电脑赢了，目标没有达成——点“重新开始”再试一次。');
+      failScenario(T('电脑赢了，目标没有达成——点“重新开始”再试一次。', 'The computer wins — goal not achieved. Click Restart to try again.'));
     }
     return true;
   }
@@ -725,8 +871,8 @@ export function createScenarioRunner(container) {
     if (!scenario || typeof fn !== 'function') return false;
     let r = {};
     try { r = fn(ctx) || {}; } catch (e) { r = {}; }
-    if (r.done) { completeScenario(r.msg || '目标达成！'); return true; }
-    if (r.fail) { failScenario(r.msg || '失败了，点“重新开始”再试一次。'); return true; }
+    if (r.done) { completeScenario(r.msg || T('目标达成！', 'Goal achieved!')); return true; }
+    if (r.fail) { failScenario(r.msg || T('失败了，点“重新开始”再试一次。', 'Failed. Click Restart to try again.')); return true; }
     if (r.msg) feedback(r.msg, null);
     return false;
   }
@@ -808,14 +954,14 @@ export function createScenarioRunner(container) {
   function handlePoint(x, y) {
     if (!scenario || !mod || over) return;
     if (state.turn !== playerColor(scenario)) {
-      feedback('还没轮到你，等电脑走完。', 'bad');
+      feedback(T('还没轮到你，等电脑走完。', 'Not your turn yet — wait for the computer.'), 'bad');
       return;
     }
     let move;
     if (scenario.game === 'ludo') {
       // 飞行棋：骰子已由执行器自动掷好，点红飞机移动
       if (state.dice === null) {
-        feedback('正在掷骰子，稍等。', 'bad');
+        feedback(T('正在掷骰子，稍等。', 'Rolling the dice, one moment.'), 'bad');
         return;
       }
       const planes = state.planes.red || [];
@@ -826,7 +972,7 @@ export function createScenarioRunner(container) {
         if (Math.round(pos.x) === x && Math.round(pos.y) === y) { move = m; break; }
       }
       if (!move) {
-        feedback('点一架可以移动的红飞机。', 'bad');
+        feedback(T('点一架可以移动的红飞机。', 'Click a red plane that can move.'), 'bad');
         return;
       }
     } else if (scenario.game === 'xiangqi' || scenario.game === 'chess' || scenario.game === 'checkers') {
@@ -849,7 +995,7 @@ export function createScenarioRunner(container) {
         return;
       }
       if (act.action === 'none') {
-        feedback('先点一枚自己的棋子。', 'bad');
+        feedback(T('先点一枚自己的棋子。', 'Click one of your own pieces first.'), 'bad');
         return;
       }
       move = act.move;
@@ -860,7 +1006,7 @@ export function createScenarioRunner(container) {
     const legal = mod.legalMoves(state);
     if (!moveInList(move, legal)) {
       sound.play('error');
-      feedback('这步不合法，再想想。', 'bad');
+      feedback(T('这步不合法，再想想。', 'Illegal move — try again.'), 'bad');
       return;
     }
     const stateBefore = state;
@@ -888,17 +1034,21 @@ export function createScenarioRunner(container) {
     if (aiTimer) { clearTimeout(aiTimer); aiTimer = null; }
 
     container.innerHTML = '';
+    const txt = scenarioText(scenario);
+    const levelName = isEn()
+      ? (AI_LEVEL_NAMES_EN[scenario.level || 3] || scenario.level)
+      : (AI_LEVEL_NAMES[scenario.level || 3] || scenario.level);
     const wrap = el(`<div class="tut-lesson">
-      <h3>${scenario.title}</h3>
-      <div class="tut-intro">${scenario.intro}</div>
-      <p class="tut-hint"><b>${scenario.goal}</b>（对手：电脑·${AI_LEVEL_NAMES[scenario.level || 3] || scenario.level}档）</p>
+      <h3>${txt.title}</h3>
+      <div class="tut-intro">${txt.intro}</div>
+      <p class="tut-hint"><b>${txt.goal}</b>${T(`（对手：电脑·${levelName}档）`, ` (Opponent: computer, ${levelName})`)}</p>
       <div class="tut-board-wrap"><canvas class="tut-canvas"></canvas></div>
-      <p class="tut-hint">${scenario.hint}</p>
+      <p class="tut-hint">${txt.hint}</p>
       <div class="tut-feedback"></div>
       <div class="tut-actions">
-        <button class="btn scn-show-hint">看提示</button>
-        <button class="btn scn-restart">重新开始</button>
-        <button class="btn primary scn-next" hidden>下一个情景 →</button>
+        <button class="btn scn-show-hint">${T('看提示', 'Show hint')}</button>
+        <button class="btn scn-restart">${T('重新开始', 'Restart')}</button>
+        <button class="btn primary scn-next" hidden>${T('下一个情景 →', 'Next scenario →')}</button>
       </div>
     </div>`);
     container.appendChild(wrap);
@@ -907,7 +1057,7 @@ export function createScenarioRunner(container) {
       mod = await loadShared(game);
     } catch (e) {
       wrap.querySelector('.tut-intro').innerHTML =
-        `<p class="tut-error">棋类逻辑模块尚未就绪（./shared/${game}.js 加载失败），情景暂时无法运行。</p>`;
+        `<p class="tut-error">${T(`棋类逻辑模块尚未就绪（./shared/${game}.js 加载失败），情景暂时无法运行。`, `Game logic module failed to load (./shared/${game}.js); the scenario cannot run yet.`)}</p>`;
       return;
     }
 
@@ -926,7 +1076,7 @@ export function createScenarioRunner(container) {
       resetScenario();
     });
     wrap.querySelector('.scn-show-hint').addEventListener('click', () => {
-      feedback(scenario.hint, null);
+      feedback(scenarioText(scenario).hint, null);
     });
     const nextBtn = wrap.querySelector('.scn-next');
     nextBtn.addEventListener('click', () => {

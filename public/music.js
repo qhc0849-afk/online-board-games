@@ -3,11 +3,18 @@
 // 见 src/music-proxy.ts）：搜索 / 播放直链 / 封面 / 歌词。
 // 播放时顶部灵动岛（封面+歌名+当前歌词行+律动条+控制），面板内歌词滚动高亮。
 // 与 AI 聊天窗互斥（dock.js）。
+// 灵动岛可横向拖动（位置存 localStorage）+ 可缩小为 mini（只剩封面+播放键）；
+// 面板/按钮半透明玻璃底由 dock.js + 本文件注入 style 实现（不改 style.css）。
+// 界面文案走 i18n.js 的 t(key)，语言切换时重渲染（字典由主代理维护）。
 
 import { registerDockPanel, toggleDockPanel, openDockPanel } from './dock.js';
+import { t, onLangChange, getLang } from './i18n.js';
 
-const SOURCES = [['all', '聚合'], ['netease', '网易云'], ['kuwo', '酷我']];
-const SOURCE_LABEL = { netease: '网易云', kuwo: '酷我' };
+// 音源 value 固定，显示名走 i18n：music.sourceAll / sourceNetease / sourceKuwo
+const SOURCES = [['all', 'music.sourceAll'], ['netease', 'music.sourceNetease'], ['kuwo', 'music.sourceKuwo']];
+const SOURCE_LABEL_KEY = { netease: 'music.sourceNetease', kuwo: 'music.sourceKuwo' };
+// 带占位符的文案：字典里写 {name} / {n} / {time}，t(key, vars) 负责替换
+function tf(key, vars) { return t(key, vars); }
 // 各平台爆火搜索词池，每天轮换 6 个不重复
 const HOT_POOL = ['周杰伦', '林俊杰', '邓紫棋', '薛之谦', '陈奕迅', '毛不易',
   '孤勇者', '起风了', '光年之外', '演员', '晴天', '稻香', '夜曲', '告白气球',
@@ -25,6 +32,8 @@ function hotToday() {
 const LS_SEARCH = 'obg_music_search_history';
 const LS_STATE = 'obg_music_state';
 const LS_VOLUME = 'obg_music_volume';
+const LS_ISLAND_X = 'obg_island_x'; // 灵动岛中心点横向位置（占视口宽度的比例 0~1）
+const LS_ISLAND_MINI = 'obg_island_mini'; // 灵动岛是否 mini 模式（boolean）
 function lsGet(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch (e) { return fallback; }
 }
@@ -49,13 +58,13 @@ function renderHistory() {
   els.historyRow.innerHTML = '';
   els.historyRow.hidden = hist.length === 0;
   if (!hist.length) return;
-  els.historyRow.appendChild(el('span', 'music-history-label', '最近搜索'));
+  els.historyRow.appendChild(el('span', 'music-history-label', t('music.recentSearches')));
   for (const kw of hist) {
     const chip = el('button', 'music-chip history', kw);
     chip.addEventListener('click', () => { els.input.value = kw; search(kw); });
     els.historyRow.appendChild(chip);
   }
-  const clear = el('button', 'music-chip clear', '清空');
+  const clear = el('button', 'music-chip clear', t('music.clearHistory'));
   clear.addEventListener('click', () => { lsSet(LS_SEARCH, []); renderHistory(); });
   els.historyRow.appendChild(clear);
 }
@@ -71,7 +80,162 @@ let lyricIdx = -1;
 let failSkips = 0;
 let savedPosition = 0; // 上次离开时的播放进度（秒），恢复后点播放从这里继续
 let lastPosSaveAt = 0;
+let statusState = null; // { key, vars } 当前状态文案，语言切换时按新语言重渲染
+let lyricEmptyKey = 'music.lyricsPlaceholder'; // 歌词区空态文案 key（占位 / 暂无歌词）
+let islandMini = false;
+let suppressIslandClickUntil = 0; // 拖动结束后短暂吞掉 click，防误触按钮/开面板
 const urlCache = new Map(); // source:id -> Promise<url>（预取下一首，切歌秒开）
+
+// ---- 半透明玻璃底 + 灵动岛拖动/mini 样式（注入 style 覆盖 style.css，幂等）----
+const MUSIC_GLASS_STYLE_ID = 'obg-music-glass-style';
+function injectMusicGlassStyle() {
+  if (document.getElementById(MUSIC_GLASS_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = MUSIC_GLASS_STYLE_ID;
+  style.textContent = `
+    body .music-panel .music-head { border-bottom-color: rgba(212, 162, 78, 0.3); }
+    body .music-panel .music-title { color: #f0c268; }
+    body .music-panel .music-input, body .music-panel .music-source {
+      background: rgba(20, 14, 6, 0.5); color: #fff6e0;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+    }
+    body .music-panel .music-input::placeholder { color: #d8c9a3; }
+    body .music-panel .music-source option { background: #2a2013; color: #fff6e0; }
+    body .music-panel .music-chip {
+      background: rgba(28, 21, 10, 0.45); color: #ffe9b8;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+    }
+    body .music-panel .music-item { color: #fff6e0; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9); }
+    body .music-panel .music-item:hover { background: rgba(28, 21, 10, 0.45); }
+    body .music-panel .music-item.active { background: rgba(74, 52, 19, 0.55); }
+    body .music-panel .music-item-artist, body .music-panel .music-status,
+    body .music-panel .music-now-artist, body .music-panel .music-time,
+    body .music-panel .music-history-label, body .music-panel .music-lyric-empty {
+      color: #e8d5ae;
+    }
+    body .music-panel .music-lyrics {
+      background: rgba(0, 0, 0, 0.28); border-color: rgba(216, 178, 106, 0.3);
+    }
+    body .music-panel .music-lyric-line { color: #e8d5ae; }
+    body .music-panel .music-lyric-line.active { color: #f0c268; }
+    body .music-panel .music-now { border-top-color: rgba(212, 162, 78, 0.3); }
+    body .music-panel .music-ctl {
+      background: rgba(36, 26, 5, 0.5); color: #ffe9b8;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+    }
+    body .music-panel .music-ctl.main {
+      background: linear-gradient(180deg, rgba(240, 194, 104, 0.72), rgba(212, 162, 78, 0.66));
+      color: #241a05; text-shadow: none;
+    }
+    /* 灵动岛：位置改由 JS 写 left（px），去掉 style.css 的 translateX(-50%) 居中
+       与 islandIn 动画里的同款 transform，避免拖动/恢复位置时跳位 */
+    body .music-island {
+      transform: none; cursor: grab; user-select: none; -webkit-user-select: none;
+      touch-action: pan-y; -webkit-touch-callout: none;
+    }
+    body .music-island.dragging { cursor: grabbing; }
+    body .music-island .island-cover { -webkit-user-drag: none; }
+    body .music-island.island-in { animation: islandInGlass 0.55s cubic-bezier(0.2, 0.9, 0.3, 1.25); }
+    @keyframes islandInGlass {
+      from { opacity: 0; transform: translateY(-26px) scale(0.7); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    body .music-island .island-ctl { background: rgba(36, 26, 5, 0.5); }
+    body .music-island .island-mini-btn {
+      width: 24px; height: 24px; font-size: 14px; line-height: 1;
+      opacity: 0.85; padding: 0;
+    }
+    /* mini：只剩封面 + 播放键 + 小小的展开键 */
+    body .music-island.mini { gap: 7px; padding: 6px 9px 6px 6px; }
+    body .music-island.mini .island-text,
+    body .music-island.mini .island-eq,
+    body .music-island.mini .island-next { display: none; }
+    body .music-island.mini .island-cover { width: 30px; height: 30px; }
+  `;
+  document.head.appendChild(style);
+}
+
+// ---- 灵动岛位置：存中心点比例，恢复/resize/mini 切换时钳制在可视范围 ----
+function clampIslandLeft(left, width) {
+  const max = Math.max(8, window.innerWidth - width - 8);
+  return Math.min(Math.max(8, left), max);
+}
+function applyIslandPos() {
+  if (!els || els.island.hidden) return;
+  const width = els.island.offsetWidth;
+  if (!width) return;
+  const saved = Number(lsGet(LS_ISLAND_X, NaN));
+  const center = Number.isFinite(saved)
+    ? Math.min(1, Math.max(0, saved)) * window.innerWidth
+    : window.innerWidth / 2;
+  els.island.style.left = clampIslandLeft(center - width / 2, width) + 'px';
+}
+function saveIslandPos() {
+  if (!els || els.island.hidden) return;
+  const rect = els.island.getBoundingClientRect();
+  if (!rect.width) return;
+  const ratio = (rect.left + rect.width / 2) / window.innerWidth;
+  lsSet(LS_ISLAND_X, Math.min(1, Math.max(0, ratio)));
+}
+function setIslandMini(mini) {
+  islandMini = !!mini;
+  lsSet(LS_ISLAND_MINI, islandMini);
+  if (!els) return;
+  // 以当前中心为锚切换宽度，岛不跳位；隐藏时等显示再 applyIslandPos
+  const rect = els.island.hidden ? null : els.island.getBoundingClientRect();
+  const center = rect && rect.width ? rect.left + rect.width / 2 : null;
+  els.island.classList.toggle('mini', islandMini);
+  syncIslandMiniBtn();
+  if (center !== null) {
+    const width = els.island.offsetWidth;
+    els.island.style.left = clampIslandLeft(center - width / 2, width) + 'px';
+    saveIslandPos();
+  } else {
+    applyIslandPos();
+  }
+}
+function syncIslandMiniBtn() {
+  if (!els || !els.islandMiniBtn) return;
+  els.islandMiniBtn.textContent = islandMini ? '+' : '−';
+  const label = t(islandMini ? 'music.islandExpand' : 'music.islandMini');
+  els.islandMiniBtn.title = label;
+  els.islandMiniBtn.setAttribute('aria-label', label);
+}
+function islandClickSuppressed() {
+  return Date.now() < suppressIslandClickUntil;
+}
+// 横向拖动：移动超过 6px 才算拖（区分点击）；拖动中不触发按钮/开面板的 click
+function wireIslandDrag() {
+  const island = els.island;
+  island.addEventListener('pointerdown', (e) => {
+    if (e.button !== undefined && e.button !== 0) return; // 只认主键/触摸/笔
+    const startX = e.clientX;
+    const startLeft = island.getBoundingClientRect().left;
+    let dragging = false;
+    const onMove = (ev) => {
+      const dx = ev.clientX - startX;
+      if (!dragging && Math.abs(dx) <= 6) return;
+      dragging = true;
+      island.classList.add('dragging');
+      island.style.left = clampIslandLeft(startLeft + dx, island.offsetWidth) + 'px';
+      ev.preventDefault();
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      island.classList.remove('dragging');
+      if (dragging) {
+        saveIslandPos();
+        suppressIslandClickUntil = Date.now() + 350;
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  });
+  window.addEventListener('resize', applyIslandPos);
+}
 
 function fetchSongUrl(song) {
   const key = song.source + ':' + song.id;
@@ -109,8 +273,10 @@ function fmtTime(sec) {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-function setStatus(text) {
-  if (els) els.status.textContent = text || '';
+// status 一律传 i18n key（+占位符 vars），空 key 清空；语言切换时可重渲染
+function setStatus(key, vars) {
+  statusState = key ? { key, vars } : null;
+  if (els) els.status.textContent = key ? tf(key, vars) : '';
 }
 
 async function apiJson(path) {
@@ -125,7 +291,7 @@ async function apiJson(path) {
 async function search(keyword) {
   const kw = (keyword || '').trim();
   if (!kw) return;
-  setStatus('搜索中…');
+  setStatus('music.searching');
   pushSearchHistory(kw);
   els.list.innerHTML = '';
   try {
@@ -136,9 +302,10 @@ async function search(keyword) {
     index = -1;
     renderList();
     saveState();
-    setStatus(queue.length ? `找到 ${queue.length} 首，点一首播放` : '没找到，换个关键词试试');
+    if (queue.length) setStatus('music.found', { n: queue.length });
+    else setStatus('music.notFound');
   } catch (err) {
-    setStatus('搜索失败（音源忙或网络问题），稍后再试');
+    setStatus('music.searchFailed');
   }
 }
 
@@ -146,9 +313,9 @@ function renderList() {
   els.list.innerHTML = '';
   queue.forEach((song, i) => {
     const item = el('button', 'music-item' + (i === index ? ' active' : ''));
-    const name = el('span', 'music-item-name', song.name || '未知歌曲');
+    const name = el('span', 'music-item-name', song.name || t('music.unknownSong'));
     const artist = el('span', 'music-item-artist',
-      `${song.artist || ''}${song.source ? ' · ' + (SOURCE_LABEL[song.source] || song.source) : ''}`);
+      `${song.artist || ''}${song.source ? ' · ' + (SOURCE_LABEL_KEY[song.source] ? t(SOURCE_LABEL_KEY[song.source]) : song.source) : ''}`);
     item.append(name, artist);
     item.addEventListener('click', () => { failSkips = 0; playAt(i); });
     els.list.appendChild(item);
@@ -175,7 +342,8 @@ function renderLyrics() {
   els.lyricBox.innerHTML = '';
   lyricIdx = -1;
   if (!lyricLines.length) {
-    els.lyricBox.appendChild(el('div', 'music-lyric-empty', '暂无歌词'));
+    lyricEmptyKey = 'music.noLyrics';
+    els.lyricBox.appendChild(el('div', 'music-lyric-empty', t(lyricEmptyKey)));
     return;
   }
   lyricLines.forEach((l) => {
@@ -209,7 +377,7 @@ async function playAt(i, startAt = 0) {
   const song = queue[i];
   loading = true;
   saveState();
-  setStatus(`加载《${song.name}》…`);
+  setStatus('music.loadingSong', { name: song.name || '' });
   renderList();
   updateNowPlaying(song);
   lyricLines = [];
@@ -254,12 +422,12 @@ async function playAt(i, startAt = 0) {
     syncPlayUI();
     if (failSkips < 3 && queue.length > 1) {
       failSkips += 1;
-      setStatus(`《${song.name}》放不了，自动换下一首…`);
+      setStatus('music.songFailedSkip', { name: song.name || '' });
       loading = false;
       playAt((i + 1) % queue.length);
       return;
     }
-    setStatus('这首放不了，换一首或换个音源试试');
+    setStatus('music.songFailed');
   } finally {
     loading = false;
   }
@@ -275,6 +443,7 @@ function updateNowPlaying(song) {
   els.coverWrap.classList.remove('has-cover');
   els.island.classList.remove('has-cover');
   els.island.hidden = false;
+  applyIslandPos();
   els.island.classList.remove('island-in');
   void els.island.offsetWidth;
   els.island.classList.add('island-in');
@@ -285,7 +454,7 @@ function syncPlayUI() {
   els.islandPlay.textContent = playing ? '⏸' : '▶';
   els.coverWrap.classList.toggle('spinning', playing);
   els.island.classList.toggle('playing', playing);
-  if (index >= 0) els.island.hidden = false;
+  if (index >= 0 && els.island.hidden) { els.island.hidden = false; applyIslandPos(); }
 }
 
 function togglePlay() {
@@ -294,7 +463,7 @@ function togglePlay() {
     if (index >= 0 && queue[index]) { failSkips = 0; playAt(index, savedPosition); }
     return;
   }
-  if (audio.paused) audio.play().catch(() => setStatus('播放失败，换一首试试'));
+  if (audio.paused) audio.play().catch(() => setStatus('music.playFailed'));
   else audio.pause();
 }
 
@@ -304,32 +473,70 @@ function step(delta) {
   playAt((index + delta + queue.length) % queue.length);
 }
 
+// 静态文案统一在这里刷：初始化与语言切换共用（歌名/歌手/歌词/热搜词是数据，不翻译）
+function applyMusicTexts() {
+  if (!els) return;
+  void getLang(); // 当前语言由 i18n 内部决定 t() 结果，这里无需分支
+  els.fab.textContent = t('music.fab');
+  els.fab.title = t('music.fabTitle');
+  els.fab.setAttribute('aria-label', t('music.fabTitle'));
+  els.titleEl.textContent = t('music.title');
+  els.collapseBtn.textContent = t('music.collapse');
+  for (const opt of els.source.options) {
+    const pair = SOURCES.find(([v]) => v === opt.value);
+    if (pair) opt.textContent = t(pair[1]);
+  }
+  els.input.placeholder = t('music.searchPlaceholder');
+  els.searchBtn.textContent = t('music.search');
+  els.volume.title = t('music.volume');
+  els.volume.setAttribute('aria-label', t('music.volume'));
+  els.prevBtn.title = t('music.prev');
+  els.prevBtn.setAttribute('aria-label', t('music.prev'));
+  els.playBtn.title = t('music.playPause');
+  els.playBtn.setAttribute('aria-label', t('music.playPause'));
+  els.nextBtn.title = t('music.next');
+  els.nextBtn.setAttribute('aria-label', t('music.next'));
+  els.islandPlay.title = t('music.playPause');
+  els.islandPlay.setAttribute('aria-label', t('music.playPause'));
+  els.islandNext.title = t('music.next');
+  els.islandNext.setAttribute('aria-label', t('music.next'));
+  syncIslandMiniBtn();
+  if (index < 0 || !queue[index]) els.nowName.textContent = t('music.noSongSelected');
+  if (!lyricLines.length) {
+    const empty = els.lyricBox.querySelector('.music-lyric-empty');
+    if (empty) empty.textContent = t(lyricEmptyKey);
+  }
+  if (statusState) els.status.textContent = tf(statusState.key, statusState.vars);
+}
+
 export function initMusic() {
   if (els) return;
+  injectMusicGlassStyle();
   audio = new Audio();
   audio.preload = 'auto';
 
-  const fab = el('button', 'music-fab', '♫ 音乐');
-  fab.title = '边下棋边听歌';
+  const fab = el('button', 'music-fab', t('music.fab'));
+  fab.title = t('music.fabTitle');
 
   const panel = el('div', 'music-panel dock-panel');
   panel.hidden = true;
   const head = el('div', 'music-head');
-  head.appendChild(el('span', 'music-title', '♫ 音乐'));
-  const collapse = el('button', 'btn small ghost', '收起');
+  const titleEl = el('span', 'music-title', t('music.title'));
+  head.appendChild(titleEl);
+  const collapse = el('button', 'btn small ghost', t('music.collapse'));
   head.appendChild(collapse);
   panel.appendChild(head);
 
   const searchRow = el('div', 'music-search-row');
   const source = el('select', 'music-source');
-  for (const [value, label] of SOURCES) {
-    const opt = el('option', '', label);
+  for (const [value, labelKey] of SOURCES) {
+    const opt = el('option', '', t(labelKey));
     opt.value = value;
     source.appendChild(opt);
   }
   const input = el('input', 'music-input');
-  input.placeholder = '搜歌曲 / 歌手…';
-  const searchBtn = el('button', 'btn small primary', '搜索');
+  input.placeholder = t('music.searchPlaceholder');
+  const searchBtn = el('button', 'btn small primary', t('music.search'));
   searchRow.append(source, input, searchBtn);
   panel.appendChild(searchRow);
 
@@ -347,11 +554,12 @@ export function initMusic() {
 
   const list = el('div', 'music-list');
   panel.appendChild(list);
-  const status = el('div', 'music-status', '搜一首歌，边下棋边听');
+  const status = el('div', 'music-status', t('music.statusIdle'));
+  statusState = { key: 'music.statusIdle' };
   panel.appendChild(status);
 
   const lyricBox = el('div', 'music-lyrics');
-  lyricBox.appendChild(el('div', 'music-lyric-empty', '歌词会显示在这里'));
+  lyricBox.appendChild(el('div', 'music-lyric-empty', t(lyricEmptyKey)));
   panel.appendChild(lyricBox);
 
   const now = el('div', 'music-now');
@@ -360,7 +568,7 @@ export function initMusic() {
   cover.alt = '';
   coverWrap.appendChild(cover);
   const nowText = el('div', 'music-now-text');
-  const nowName = el('div', 'music-now-name', '还没选歌');
+  const nowName = el('div', 'music-now-name', t('music.noSongSelected'));
   const nowArtist = el('div', 'music-now-artist', '');
   nowText.append(nowName, nowArtist);
   const controls = el('div', 'music-controls');
@@ -389,8 +597,8 @@ export function initMusic() {
   volume.min = '0';
   volume.max = '100';
   volume.value = '100';
-  volume.title = '调节音量';
-  volume.setAttribute('aria-label', '调节音量');
+  volume.title = t('music.volume');
+  volume.setAttribute('aria-label', t('music.volume'));
   const volumeLabel = el('span', 'music-time music-volume-label', '100%');
   volumeRow.append(volumeIcon, volume, volumeLabel);
   panel.appendChild(volumeRow);
@@ -399,6 +607,7 @@ export function initMusic() {
   island.hidden = true;
   const islandCover = el('img', 'island-cover');
   islandCover.alt = '';
+  islandCover.draggable = false;
   const islandText = el('div', 'island-text');
   const islandName = el('div', 'island-name', '');
   const islandArtist = el('div', 'island-artist', '');
@@ -406,16 +615,29 @@ export function initMusic() {
   const eq = el('div', 'island-eq');
   eq.innerHTML = '<span></span><span></span><span></span><span></span>';
   const islandPlay = el('button', 'island-ctl', '▶');
-  const islandNext = el('button', 'island-ctl', '⏭');
-  island.append(islandCover, islandText, eq, islandPlay, islandNext);
+  const islandNext = el('button', 'island-ctl island-next', '⏭');
+  const islandMiniBtn = el('button', 'island-ctl island-mini-btn', '−');
+  island.append(islandCover, islandText, eq, islandPlay, islandNext, islandMiniBtn);
 
   document.body.append(fab, panel, island);
   els = {
     fab, panel, source, input, list, status, lyricBox, cover, coverWrap, historyRow,
+    titleEl, collapseBtn: collapse, searchBtn, prevBtn, nextBtn,
     nowName, nowArtist, playBtn, progress, curTime, totalTime, volume, volumeLabel, volumeIcon,
-    island, islandCover, islandName, islandArtist, islandPlay,
+    island, islandCover, islandName, islandArtist, islandPlay, islandNext, islandMiniBtn,
   };
   registerDockPanel('music', panel);
+  // 灵动岛 mini 状态恢复（位置在岛显示时由 applyIslandPos 恢复+钳制）
+  islandMini = lsGet(LS_ISLAND_MINI, false) === true;
+  island.classList.toggle('mini', islandMini);
+  wireIslandDrag();
+  applyMusicTexts();
+  onLangChange(() => {
+    applyMusicTexts();
+    renderHistory();
+    renderList();
+    applyIslandPos();
+  });
   renderHistory();
   // 音量：记住上次设置
   const savedVol = Number(lsGet(LS_VOLUME, 100));
@@ -446,11 +668,14 @@ export function initMusic() {
       els.islandName.textContent = queue[index].name || '';
       els.islandArtist.textContent = queue[index].artist || '';
       els.island.hidden = false;
-      status.textContent = savedPosition > 1
-        ? `已恢复上次的《${queue[index].name}》（${fmtTime(savedPosition)}），点播放继续听`
-        : `已恢复上次的《${queue[index].name}》，点播放继续听`;
+      applyIslandPos();
+      if (savedPosition > 1) {
+        setStatus('music.restoredSongAt', { name: queue[index].name || '', time: fmtTime(savedPosition) });
+      } else {
+        setStatus('music.restoredSong', { name: queue[index].name || '' });
+      }
     } else {
-      status.textContent = `已恢复上次搜索结果（${queue.length} 首）`;
+      setStatus('music.restoredResults', { n: queue.length });
     }
   }
 
@@ -463,15 +688,31 @@ export function initMusic() {
   playBtn.addEventListener('click', togglePlay);
   prevBtn.addEventListener('click', () => step(-1));
   nextBtn.addEventListener('click', () => step(1));
-  islandPlay.addEventListener('click', (e) => { e.stopPropagation(); togglePlay(); });
-  islandNext.addEventListener('click', (e) => { e.stopPropagation(); step(1); });
-  island.addEventListener('click', () => openDockPanel('music'));
+  islandPlay.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (islandClickSuppressed()) return; // 刚拖完，防误触
+    togglePlay();
+  });
+  islandNext.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (islandClickSuppressed()) return;
+    step(1);
+  });
+  islandMiniBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (islandClickSuppressed()) return;
+    setIslandMini(!islandMini);
+  });
+  island.addEventListener('click', () => {
+    if (islandClickSuppressed()) return;
+    openDockPanel('music');
+  });
 
   audio.addEventListener('play', () => { playing = true; syncPlayUI(); });
   audio.addEventListener('pause', () => { playing = false; syncPlayUI(); saveState(); });
   audio.addEventListener('ended', () => step(1));
   audio.addEventListener('error', () => {
-    if (!loading && audio.src) setStatus('播放中断，点下一首试试');
+    if (!loading && audio.src) setStatus('music.playInterrupted');
   });
   audio.addEventListener('timeupdate', () => {
     if (audio.duration) {

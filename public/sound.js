@@ -46,6 +46,9 @@ class SoundManager {
     this._clipModules = {}; // kind -> Promise<map | null>（动态 import 结果缓存）
     this._clipAudios = {}; // 'kind:key' -> HTMLAudioElement（按需创建后复用）
     this._clipFailed = new Set(); // 'kind:key'（data URI 与文件都失败过，直接走合成回退）
+    this._startAudios = []; // 正在播的开局音（losemusic/evillaugh），跳过时快速渐弱用
+    this._startTimer = null;
+    this._startEndedAt = 0; // 开局音结束/渐弱完成时刻，VS 音效据此压音量防叠打
   }
 
   /** 在首次指针/键盘交互时调用一次，解锁音频，并后台预热三组实录片段。 */
@@ -114,14 +117,18 @@ class SoundManager {
     lose.src = map.losemusic;
     lose.currentTime = 0;
     lose.volume = 1;
+    this._startAudios = [lose];
     lose.play().catch(() => this.play('start'));
-    setTimeout(() => {
+    if (this._startTimer) clearTimeout(this._startTimer);
+    this._startTimer = setTimeout(() => {
       if (this.muted || !map.evillaugh) return;
       const laugh = this._getClipAudio('start', 'evillaugh');
       laugh.src = map.evillaugh;
       laugh.currentTime = 0;
       laugh.volume = 1;
+      this._startAudios.push(laugh);
       laugh.play().catch(() => {});
+      laugh.onended = () => { this._startEndedAt = performance.now(); this._startAudios = []; };
       // 第二个音效响起时第一个渐弱（2026-12-19 用户要求）：losemusic
       // 在约 1.2 秒内淡出到 0 后停掉，不再满音量和邪笑叠着响。
       const t0 = performance.now();
@@ -138,6 +145,33 @@ class SoundManager {
       };
       requestAnimationFrame(fade);
     }, 2000);
+  }
+
+  /**
+   * 跳过开局仪式时调用：开局音（losemusic/evillaugh）约 450ms 快速渐弱后停，
+   * 不和紧接着的 VS 音效满音量叠打。未播/已结束则无操作。
+   */
+  fadeOutStart(ms = 450) {
+    if (this._startTimer) { clearTimeout(this._startTimer); this._startTimer = null; }
+    const audios = this._startAudios.filter((a) => a && !a.paused);
+    this._startAudios = [];
+    this._startEndedAt = performance.now();
+    if (!audios.length) return;
+    const from = audios.map((a) => a.volume);
+    const t0 = performance.now();
+    const step = () => {
+      const k = Math.min(1, (performance.now() - t0) / ms);
+      audios.forEach((a, i) => { a.volume = Math.max(0, from[i] * (1 - k)); });
+      if (k < 1) requestAnimationFrame(step);
+      else audios.forEach((a) => { try { a.pause(); } catch (e) {} a.volume = 1; a.onended = null; });
+    };
+    requestAnimationFrame(step);
+  }
+
+  /** 开局音是否刚结束/正在渐弱（VS 音效压音量判断）。 */
+  startSoundRecent(windowMs = 1600) {
+    return this._startAudios.some((a) => a && !a.paused)
+      || (this._startEndedAt && performance.now() - this._startEndedAt < windowMs);
   }
 
   /**
@@ -160,11 +194,11 @@ class SoundManager {
    * 播一组实录片段（kind: 'pk' | 'win' | 'lose' | 'check'），每次随机挑一个。
    * 遵守静音开关；内嵌 data URI / mp3 文件都失败时回退到 WebAudio 合成版。
    */
-  playClip(kind) {
-    void this._playClip(kind);
+  playClip(kind, volume = 1) {
+    void this._playClip(kind, volume);
   }
 
-  async _playClip(kind) {
+  async _playClip(kind, volume = 1) {
     if (this.muted) return;
     const keys = CLIP_CATEGORIES[kind];
     if (!keys || keys.length === 0) return;
@@ -208,6 +242,7 @@ class SoundManager {
     }
     try {
       audio.currentTime = 0;
+      audio.volume = Math.min(1, Math.max(0, volume));
       const p = audio.play();
       if (p && typeof p.catch === 'function') {
         p.catch(() => this._playClipFallback(kind));

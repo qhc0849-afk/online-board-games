@@ -77,6 +77,72 @@ test('未知 mode 回落 chat', async () => {
   assert.equal(calls[0].body.max_tokens, 800);
 });
 
+test('lang=en chat：英文人设、参数不变', async () => {
+  const calls = mockUpstream('Nice move!');
+  const res = await handleAiChat(
+    req({ lang: 'en', messages: [{ role: 'user', content: 'hello' }] }), ENV);
+  assert.equal(res.status, 200);
+  assert.equal(calls[0].body.temperature, 0.9);
+  assert.equal(calls[0].body.max_tokens, 800);
+  const system = calls[0].body.messages[0].content;
+  assert.match(system, /in English/);
+  assert.match(system, /short and lively/);
+  assert.match(system, /xiangqi/);
+  assert.doesNotMatch(system, /用中文/);
+});
+
+test('lang=en analyze：英文复盘、约 60 words、点名关键手、末尾建议', async () => {
+  const calls = mockUpstream('Lost by missing the open four.');
+  const res = await handleAiChat(
+    req({ lang: 'en', mode: 'analyze', messages: [{ role: 'user', content: 'record…' }] }), ENV);
+  assert.equal(res.status, 200);
+  assert.equal(calls[0].body.temperature, 0.7);
+  assert.equal(calls[0].body.max_tokens, 240);
+  const system = calls[0].body.messages[0].content;
+  assert.match(system, /review in English/);
+  assert.match(system, /60 words/);
+  assert.match(system, /name the key move/);
+  assert.match(system, /end with one practical suggestion/);
+  assert.doesNotMatch(system, /90字/);
+});
+
+test('lang=en guide：仍只输出 JSON，reason 英文短句约 12 words', async () => {
+  const calls = mockUpstream('{"move":"H8","reason":"Take the center"}');
+  const res = await handleAiChat(
+    req({ lang: 'en', mode: 'guide', messages: [{ role: 'user', content: 'position…' }] }), ENV);
+  assert.equal(res.status, 200);
+  assert.equal(calls[0].body.temperature, 0.3);
+  assert.equal(calls[0].body.max_tokens, 180);
+  const system = calls[0].body.messages[0].content;
+  assert.match(system, /only a single JSON object/);
+  assert.match(system, /\{"move":"move","reason":/);
+  assert.match(system, /12 words/);
+  assert.match(system, /short sentence in English/);
+  assert.doesNotMatch(system, /不超过30字/);
+});
+
+test('lang 缺省/非法回落中文', async () => {
+  for (const lang of [undefined, 'zh', 'fr', 'EN', 123, null]) {
+    const calls = mockUpstream('嘿');
+    const body = { messages: [{ role: 'user', content: '你好' }] };
+    if (lang !== undefined) body.lang = lang;
+    const res = await handleAiChat(req(body), ENV);
+    assert.equal(res.status, 200, `lang=${String(lang)}`);
+    const system = calls[0].body.messages[0].content;
+    assert.match(system, /你用中文和棋友聊天/, `lang=${String(lang)}`);
+    assert.doesNotMatch(system, /in English/, `lang=${String(lang)}`);
+  }
+  // 非法 lang 下 analyze/guide 也回落中文版
+  const callsA = mockUpstream('复盘');
+  await handleAiChat(
+    req({ lang: 'xx', mode: 'analyze', messages: [{ role: 'user', content: '棋谱…' }] }), ENV);
+  assert.match(callsA[0].body.messages[0].content, /用中文写一段简短复盘/);
+  const callsG = mockUpstream('{"move":"H8","reason":"占天元"}');
+  await handleAiChat(
+    req({ lang: 'xx', mode: 'guide', messages: [{ role: 'user', content: '局面…' }] }), ENV);
+  assert.match(callsG[0].body.messages[0].content, /一句话理由，不超过30字/);
+});
+
 test('上游非 200 返回 502', async () => {
   globalThis.fetch = async () => new Response('boom', { status: 500 });
   const res = await handleAiChat(req({ messages: [{ role: 'user', content: 'hi' }] }), ENV);

@@ -4,11 +4,12 @@
 import { sound } from './sound.js';
 import { createBoard, ludoPlaneXY } from './boards.js';
 import { initAiChat } from './ai-chat.js';
-import { initMusic } from './music.js?v=20261219a';
+import { initMusic } from './music.js?v=20261219b';
 import { initDailyQuote } from './quotes.js';
 import { showGameOverSplash, preloadGameOverImg } from './gameover-splash.js';
-import { startHomeFx, stopHomeFx, getAiStone, clearAiStone } from './home-fx.js?v=20261219a';
-import { coverReveal, coverThen, startFlash, revealOnly } from './transition.js?v=20261219a';
+import { startHomeFx, stopHomeFx, getAiStone, clearAiStone } from './home-fx.js?v=20261219b';
+import { coverReveal, coverThen, startFlash, revealOnly, whenRevealed } from './transition.js?v=20261219b';
+import { t, getLang, setLang, applyI18n, onLangChange, gameName, randomNameForLang } from './i18n.js';
 import { RoomChannel, MQTT_BROKER_CN } from './mqtt-room.js';
 import { createHostEngine } from './room-host.js';
 import {
@@ -23,21 +24,21 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
 const NAME_KEY = 'obg_name';
-const COLOR_LABEL = { black: '黑方', white: '白方', red: '红方', yellow: '黄方', draw: '和棋' };
+const COLOR_LABEL = new Proxy({}, { get: (_, k) => t('color.' + String(k)) });
 
 // AI 难度 5 档（从易到难，名字固定，见 .contract-frontend.md）
-const AI_LEVEL_NAMES = { 1: '拉完了', 2: 'NPC', 3: '人上人', 4: '顶级', 5: '夯' };
+const AI_LEVEL_NAMES = new Proxy({}, { get: (_, k) => t('level.' + String(k)) });
 // 棋盘大小“小 / 中 / 大”映射；象棋固定标准棋盘，不提供选择
 const BOARD_SIZE_OPTIONS = {
-  go: [['小', 9], ['中', 13], ['大', 19]],
-  gomoku: [['小', 9], ['中', 13], ['大', 15]],
+  go: [['size.small', 9], ['size.medium', 13], ['size.large', 19]],
+  gomoku: [['size.small', 9], ['size.medium', 13], ['size.large', 15]],
   xiangqi: null, tictactoe: null, chess: null, checkers: null, ludo: null,
 };
 const DEFAULT_AI_SIZE = { go: 13, gomoku: 15, xiangqi: 9, tictactoe: 3, chess: 8, checkers: 8, ludo: 15 };
 const DEFAULT_MATCH_SIZE = { go: 9, gomoku: 15, xiangqi: 9, tictactoe: 3, chess: 8, checkers: 8, ludo: 15 };
 function sizeLabel(game, size) {
-  if (game === 'go' || game === 'gomoku') return size ? `${size} 路` : '';
-  return '标准棋盘';
+  if (game === 'go' || game === 'gomoku') return size ? t('size.lines', { size }) : '';
+  return t('size.standard');
 }
 function playersCount(room) {
   // 后端列表里的 players 可能是数组也可能是人数数字，两边都兼容
@@ -47,18 +48,14 @@ function playersCount(room) {
 }
 
 // ---------- 昵称 ----------
-const RANDOM_NAME_WORDS = ['老叟戏顽童', '老鼠洗完头', '我就炸鱼你气不气', '张雪峰老师', '棋吧'];
-function randomName() {
-  const word = RANDOM_NAME_WORDS[Math.floor(Math.random() * RANDOM_NAME_WORDS.length)];
-  return word + String(Math.floor(1000 + Math.random() * 9000));
-}
+function randomName() { return randomNameForLang(); }
 function getNickname() {
   try { return localStorage.getItem(NAME_KEY) || ''; } catch (e) { return ''; }
 }
 function setNickname(name) {
   try { localStorage.setItem(NAME_KEY, name); } catch (e) {}
   const el = $('#nickname-display');
-  if (el) el.textContent = '你好，' + name;
+  if (el) el.textContent = t('nav.hello', { name });
 }
 
 // ---------- 提示 ----------
@@ -79,7 +76,19 @@ function toast(msg, ms = 2600) {
 // ---------- 视图切换 ----------
 const VIEWS = ['home', 'room', 'tutorial'];
 let currentView = null;
+let pendingView = null;
 function showView(name) {
+  // 所有转场先盖幕布、盖稳后再出现页面（2026-12-19 用户要求）。
+  // 同步初始化（enterRoomView 等）照常先跑，只有视图视觉切换延到盖稳后，
+  // 不破坏房间/MQTT 时序。首次加载与同视图刷新直接切。
+  if (currentView && currentView !== name && pendingView !== name) {
+    pendingView = name;
+    coverThen(() => { pendingView = null; applyView(name); });
+    return;
+  }
+  applyView(name);
+}
+function applyView(name) {
   const prev = currentView;
   currentView = name;
   for (const v of VIEWS) {
@@ -126,13 +135,15 @@ function closeModal() {
 function askNickname() {
   const current = getNickname();
   const modal = showModal(`
-    <h3>给自己起个昵称</h3>
-    <p class="muted">昵称会显示给对手和聊天栏里，保存在本机浏览器。</p>
-    <input id="input-nickname" maxlength="16" placeholder="例如：老叟戏顽童9527" value="${current.replace(/"/g, '&quot;')}">
+    <h3>${t('nick.title')}</h3>
+    <p class="muted">${t('nick.note')}</p>
+    <input id="input-nickname" maxlength="16" placeholder="${t('nick.ph')}" value="${current.replace(/"/g, '&quot;')}">
     <div class="modal-actions">
-      <button class="btn" id="btn-random-name">随机一个</button>
-      <button class="btn primary" id="btn-save-name">确定</button>
+      <button class="btn" id="btn-random-name">${t('common.random')}</button>
+      <button class="btn" id="btn-cancel-name">${t('common.cancel')}</button>
+      <button class="btn primary" id="btn-save-name">${t('common.confirm')}</button>
     </div>`);
+  modal.querySelector('#btn-cancel-name').addEventListener('click', closeModal); // 取消：不改昵称直接关
   const input = modal.querySelector('#input-nickname');
   input.focus();
   input.select();
@@ -299,7 +310,7 @@ function syncBoard(meta = {}) {
     // AI 指点推荐点随 session 走，清除时置 null 即可。
     suggest: session.suggest || null,
     movable: ludoMovablePoints(),
-    winLine: session.state.winLine || null,
+    winLine: session.winLine || session.state.winLine || null,
     ...meta,
   });
 }
@@ -332,7 +343,7 @@ function moveLabel(move) {
   try {
     if (session.mod && session.mod.moveToString) return session.mod.moveToString(move);
   } catch (e) {}
-  if (move.pass) return '停一手';
+  if (move.pass) return t('history.pass');
   if (move.from) return `(${move.from[0]},${move.from[1]})→(${move.to[0]},${move.to[1]})`;
   return `(${move.x},${move.y})`;
 }
@@ -344,10 +355,10 @@ function renderHistory() {
     `<li class="${i === session.history.length - 1 ? 'latest' : ''}">
       <span class="move-no">${i + 1}</span>
       <span class="move-text">${escapeHtml(moveLabel(m))}</span>
-    </li>`).join('') || '<li class="empty">暂无着法</li>';
+    </li>`).join('') || `<li class="empty">${t('history.empty')}</li>`;
   list.scrollTop = list.scrollHeight;
   const count = $('#moves-count');
-  if (count) count.textContent = `共 ${session.history.length} 手`;
+  if (count) count.textContent = t('history.count', { n: session.history.length });
 }
 
 // ---------- 双方信息 ----------
@@ -360,16 +371,16 @@ function renderPlayers() {
     const color = p ? p.color : null;
     const isMe = p && p.name === (session.myName || getNickname()) && !session.spectating;
     const isTurn = color && turn === color && !session.over;
-    const conn = p ? (p.connected === false ? '已断线' : '在线') : '等待加入';
+    const conn = p ? (p.connected === false ? t('players.offline') : t('players.online')) : t('players.waiting');
     return `<div class="player ${isTurn ? 'turn' : ''} ${isMe ? 'me' : ''}">
       <span class="piece-dot ${color || 'empty'}"></span>
-      <span class="player-name">${escapeHtml(name)}${isMe ? '（你）' : ''}</span>
+      <span class="player-name">${escapeHtml(name)}${isMe ? t('common.you') : ''}</span>
       <span class="player-meta">${color ? COLOR_LABEL[color] + ' · ' : ''}${conn}</span>
     </div>`;
   };
   if (session.mode === 'ai') {
     const human = { name: session.myName || getNickname(), color: session.ai.humanColor, connected: true };
-    const aiName = '电脑·' + (AI_LEVEL_NAMES[session.ai.level] || '');
+    const aiName = t('ai.computer', { level: AI_LEVEL_NAMES[session.ai.level] || '' });
     const ai = { name: aiName, color: session.ai.aiColor, connected: true };
     const first = session.ai.humanColor === firstColor(session.game) ? human : ai;
     const second = first === human ? ai : human;
@@ -377,7 +388,7 @@ function renderPlayers() {
   } else {
     const first = session.players[0];
     const second = session.players[1];
-    box.innerHTML = mk(first, '等待对手…') + mk(second, '等待对手…');
+    box.innerHTML = mk(first, t('players.waitOpp')) + mk(second, t('players.waitOpp'));
   }
 }
 
@@ -412,7 +423,7 @@ function addChatMsg({ name, text, ts, system }) {
     session.chatUnread += 1;
     renderChatBadge();
   }
-  const time = ts ? new Date(ts).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) : '';
+  const time = ts ? new Date(ts).toLocaleTimeString(getLang() === 'en' ? 'en-US' : 'zh-CN', { hour: '2-digit', minute: '2-digit' }) : '';
   const div = document.createElement('div');
   div.className = 'chat-msg' + (system ? ' system' : '') + (name === (session.myName || getNickname()) ? ' mine' : '');
   div.innerHTML = system
@@ -427,10 +438,10 @@ function sendChat() {
   const input = $('#chat-input');
   const text = input.value.trim();
   if (!text) return;
-  if (text.length > 200) { toast('聊天消息最多 200 字'); return; }
-  if (session.mode === 'ai') { toast('人机对战暂不支持聊天'); return; }
+  if (text.length > 200) { toast(t('chat.tooLong')); return; }
+  if (session.mode === 'ai') { toast(t('chat.aiNo')); return; }
   if (!publishRoom({ t: 'chat', name: session.myName, text: text.slice(0, 200) })) {
-    toast('未连接到房间，消息发不出去');
+    toast(t('chat.notConnected'));
     return;
   }
   input.value = '';
@@ -478,12 +489,12 @@ function renderDiceBtn() {
   const btn = $('#btn-dice');
   if (!btn || session.game !== 'ludo') return;
   const st = session.state;
-  if (!st || session.over) { btn.textContent = '🎲 掷骰'; btn.disabled = true; return; }
+  if (!st || session.over) { btn.textContent = t('dice.roll'); btn.disabled = true; return; }
   if (st.dice != null) {
-    btn.textContent = `🎲 ${st.dice} 点`;
+    btn.textContent = t('dice.points', { dice: st.dice });
     btn.disabled = true;
   } else {
-    btn.textContent = '🎲 掷骰';
+    btn.textContent = t('dice.roll');
     btn.disabled = !isMyTurn() || session.spectating
       || (session.mode === 'ai' && session.ai && session.ai.thinking);
   }
@@ -499,7 +510,7 @@ function maybeAutoPass() {
   const key = session.history.length + ':' + session.state.dice + ':' + session.myColor;
   if (autoPassKey === key) return;
   autoPassKey = key;
-  toast(`掷出 ${session.state.dice} 点，没有飞机可走，自动跳过`);
+  toast(t('dice.noMove', { dice: session.state.dice }));
   setTimeout(() => {
     if (session.game !== 'ludo' || session.over || !isMyTurn()) return;
     if (session.state.dice == null) return;
@@ -525,27 +536,27 @@ function renderTurnBanner() {
     banner.classList.remove('your-turn');
     const prop = session.rematchProposal;
     if (prop && prop.by && prop.by !== (session.myName || getNickname())) {
-      banner.textContent = '对方想再来一局，点「再来一局」同意';
+      banner.textContent = t('banner.rematchOther');
     } else if (prop) {
-      banner.textContent = '已发送重开请求，等对方确认';
+      banner.textContent = t('banner.rematchSent');
     } else {
-      banner.textContent = '对局已结束，点「再来一局」重开一局';
+      banner.textContent = t('banner.over');
     }
     renderRematchButtons();
     return;
   }
   if (session.mode === 'ai' && session.ai && session.ai.thinking) {
     banner.hidden = false;
-    banner.textContent = '电脑思考中…';
+    banner.textContent = t('ai.thinking');
     return;
   }
   if (!session.state) { banner.hidden = true; return; }
-  if (session.spectating) { banner.hidden = false; banner.textContent = '观战中'; return; }
+  if (session.spectating) { banner.hidden = false; banner.textContent = t('banner.spectating'); return; }
   if (isMyTurn()) {
     banner.hidden = false;
     banner.textContent = session.game === 'ludo'
-      ? (session.state.dice == null ? '轮到你了，点「掷骰」' : `掷出 ${session.state.dice} 点，点一架发光的飞机`)
-      : '轮到你了';
+      ? (session.state.dice == null ? t('banner.ludoRoll') : t('banner.ludoPick', { dice: session.state.dice }))
+      : t('banner.yourTurn');
     banner.classList.add('your-turn');
     if (!myTurnNotified) {
       myTurnNotified = true;
@@ -553,7 +564,7 @@ function renderTurnBanner() {
     }
   } else {
     banner.hidden = false;
-    banner.textContent = '对方思考中…';
+    banner.textContent = t('banner.oppThinking');
     banner.classList.remove('your-turn');
     myTurnNotified = false;
   }
@@ -566,9 +577,9 @@ function renderWaitingOverlay() {
     overlay.hidden = false;
     overlay.innerHTML = `<div class="waiting-box">
       <div class="spinner"></div>
-      <p>等待对手加入…</p>
-      <p class="room-code-big">房间码：<b>${escapeHtml(session.code || '')}</b></p>
-      <button class="btn" id="btn-copy-code-2">复制房间码</button>
+      <p>${t('waiting.opponent')}</p>
+      <p class="room-code-big">${t('waiting.code')}<b>${escapeHtml(session.code || '')}</b></p>
+      <button class="btn" id="btn-copy-code-2">${t('room.copyCode')}</button>
     </div>`;
     const btn = overlay.querySelector('#btn-copy-code-2');
     if (btn) btn.addEventListener('click', copyRoomCode);
@@ -581,21 +592,22 @@ function renderWaitingOverlay() {
 // ---------- 房间视图 ----------
 function enterRoomView() {
   showView('room');
-  $('#room-title').textContent = GAME_NAMES[session.game] +
-    (session.game === 'go' || session.game === 'gomoku' ? `（${session.size} 路）` : '');
+  $('#room-title').textContent = gameName(session.game) +
+    (session.game === 'go' || session.game === 'gomoku' ? t('room.sizeSuffix', { size: session.size }) : '');
   const nameEl = $('#room-name');
   if (nameEl) nameEl.textContent = session.roomName || '';
-  $('#room-code').textContent = session.code ? `房间码 ${session.code}` : '人机对战';
+  $('#room-code').textContent = session.code ? t('room.code', { code: session.code }) : t('room.aiMode');
   $('#btn-copy-code').style.display = session.code ? '' : 'none';
   $('#btn-undo').style.display = session.mode === 'ai' ? '' : 'none';
   // AI 指点只在人机对战出现（真人对战不加，免得不公平）
   $('#btn-guide').style.display = session.mode === 'ai' ? '' : 'none';
   session.suggest = null;
+  session.winLine = null;
   preloadGameOverImg(); // 终局动画图后台预热，结算时不用等下载
   $('#btn-pass').style.display = session.game === 'go' ? '' : 'none';
   $('#btn-dice').style.display = session.game === 'ludo' ? '' : 'none';
   $('#chat-input').disabled = session.mode === 'ai';
-  $('#chat-input').placeholder = session.mode === 'ai' ? '人机模式暂不支持聊天' : '输入消息，Enter 发送（最多 200 字）';
+  $('#chat-input').placeholder = session.mode === 'ai' ? t('room.chatPhAi') : t('room.chatPh');
   $('#chat-log').innerHTML = '';
   session.history = [];
   renderHistory();
@@ -634,6 +646,10 @@ function setRoomTab(tab) {
 // ---------- PK splash（开局 VS 动效，1.5s 内，可点击跳过，每局只播一次） ----------
 let pkSplashTimer = null;
 function showPkSplash(nameA, nameB, gameLabel) {
+  // 幕布还没揭开时等揭开再播 VS（声音/画面都不在幕布下白播）
+  whenRevealed(() => showPkSplashNow(nameA, nameB, gameLabel));
+}
+function showPkSplashNow(nameA, nameB, gameLabel) {
   let splash = $('#pk-splash');
   if (!splash) {
     splash = document.createElement('div');
@@ -649,18 +665,27 @@ function showPkSplash(nameA, nameB, gameLabel) {
     <div class="pk-names">${escapeHtml(nameA)} ⚔ ${escapeHtml(nameB)}</div>
     <div class="pk-vs">VS</div>
     <div class="pk-game">${escapeHtml(gameLabel)}</div>
-    <div class="pk-skip">点击跳过</div>
+    <div class="pk-skip">${t('pk.skip')}</div>
   </div>`;
   splash.hidden = false;
-  sound.playClip('pk');
+  splash.classList.remove('fading');
+  // 开局音刚跳过/渐弱时 VS 音效压到六成，避免两声满音量叠打
+  sound.playClip('pk', sound.startSoundRecent() ? 0.6 : 1);
+  let fading = false;
   const hide = () => {
-    splash.hidden = true;
-    delete splash.dataset.showing;
-    splash.removeEventListener('click', hide);
+    if (fading) return;
+    fading = true;
     if (pkSplashTimer) { clearTimeout(pkSplashTimer); pkSplashTimer = null; }
+    splash.classList.add('fading'); // 逐渐消失，但不要太慢（约 0.35 秒）
+    setTimeout(() => {
+      splash.hidden = true;
+      splash.classList.remove('fading');
+      delete splash.dataset.showing;
+      splash.removeEventListener('click', hide);
+    }, 360);
   };
   splash.addEventListener('click', hide);
-  pkSplashTimer = setTimeout(hide, 1500);
+  pkSplashTimer = setTimeout(hide, 1150);
 }
 
 /** 真人对局：两人到齐、phase playing 且还没落子时播一次；人机：开局直接播。
@@ -672,16 +697,16 @@ function maybePkSplash() {
   const players = session.players || [];
   if (players.length < 2) return;
   session.pkShown = true;
-  const gameLabel = GAME_NAMES[session.game]
-    + (session.game === 'go' || session.game === 'gomoku' ? ` · ${session.size} 路` : '');
+  const gameLabel = gameName(session.game)
+    + (session.game === 'go' || session.game === 'gomoku' ? ` · ${t('size.lines', { size: session.size })}` : '');
   showPkSplash(players[0].name, players[1].name, gameLabel);
 }
 
 // ---------- 棋盘点按 ----------
 function handleBoardPoint(x, y) {
   if (!session.state || session.over) return;
-  if (session.spectating) { toast('观战中不能落子'); return; }
-  if (!isMyTurn()) { toast('还没轮到你'); return; }
+  if (session.spectating) { toast(t('err.spectating')); return; }
+  if (!isMyTurn()) { toast(t('err.notYourTurn')); return; }
 
   if (session.game === 'xiangqi' || session.game === 'chess' || session.game === 'checkers') {
     handleSelectPoint(x, y);
@@ -699,7 +724,7 @@ function handleBoardPoint(x, y) {
       const legal = session.mod.legalMoves(session.state);
       if (!legal.some((m) => JSON.stringify(m) === JSON.stringify(move))) {
         sound.play('error');
-        toast('这步不合法');
+        toast(t('err.illegal'));
         return;
       }
     }
@@ -737,7 +762,7 @@ function submitMove(move) {
       const legal = session.mod.legalMoves(session.state);
       if (!legal.some((m) => JSON.stringify(m) === JSON.stringify(move))) {
         sound.play('error');
-        toast('这步不合法');
+        toast(t('err.illegal'));
         syncBoard();
         return;
       }
@@ -770,7 +795,7 @@ function handleSelectPoint(x, y) {
         && m.path[m.path.length - 1][0] === x && m.path[m.path.length - 1][1] === y);
       if (!paths.length) {
         sound.play('error');
-        toast('这步不合法');
+        toast(t('err.illegal'));
         session.selected = null;
         syncBoard();
         return;
@@ -788,7 +813,7 @@ function handleSelectPoint(x, y) {
       }
       if (variants.length === 1) { submitMove(variants[0]); return; }
       sound.play('error');
-      toast('这步不合法');
+      toast(t('err.illegal'));
       session.selected = null;
       syncBoard();
       return;
@@ -806,8 +831,8 @@ function handleSelectPoint(x, y) {
 function showPromotionModal(variants) {
   const names = { q: '后 ♛', r: '车 ♜', b: '象 ♝', n: '马 ♞' };
   const modal = showModal(`
-    <h3>兵升变</h3>
-    <p>选择升变成什么棋子：</p>
+    <h3>${t('promo.title')}</h3>
+    <p>${t('promo.note')}</p>
     <div class="modal-actions">
       ${variants.map((m) => `<button class="btn" data-promo="${m.promotion}">${names[m.promotion] || m.promotion}</button>`).join('')}
     </div>`);
@@ -824,7 +849,7 @@ function showPromotionModal(variants) {
 function handleLudoPoint(x, y) {
   const st = session.state;
   if (st.dice === null || st.dice === undefined) {
-    toast('先点「掷骰」');
+    toast(t('toast.rollFirst'));
     return;
   }
   const legal = session.mod.legalMoves(st);
@@ -864,10 +889,10 @@ function legalTargetsFrom(x, y) {
 
 function sendMove(move) {
   if (!publishRoomReady()) {
-    toast('未连接到房间');
+    toast(t('toast.notConnected'));
     return;
   }
-  if (!session.mod) { toast('棋类逻辑尚未就绪'); return; }
+  if (!session.mod) { toast(t('toast.logicUnready')); return; }
   // 乐观落子：先在本地应用这步、立即画出来并标 pending，
   // 再把 { t:'move', move, seq } 发给服务端等确认。
   let nextState = null;
@@ -875,14 +900,14 @@ function sendMove(move) {
     const legal = session.mod.legalMoves(session.state);
     if (!legal.some((m) => JSON.stringify(m) === JSON.stringify(move))) {
       sound.play('error');
-      toast('这步不合法');
+      toast(t('err.illegal'));
       syncBoard();
       return;
     }
     nextState = session.mod.applyMove(session.state, move).state;
   } catch (e) {
     sound.play('error');
-    toast('这步不合法');
+    toast(t('err.illegal'));
     return;
   }
   session.moveSeq += 1;
@@ -959,7 +984,7 @@ async function startAiGame(game, level, side, size) {
   try {
     mod = await loadShared(game);
   } catch (e) {
-    toast('棋类逻辑模块尚未就绪（./shared/' + game + '.js 加载失败）');
+    toast(t('ai.moduleFail', { game }));
     return;
   }
   session.mode = 'ai';
@@ -1000,11 +1025,11 @@ async function startAiGame(game, level, side, size) {
   myTurnNotified = false;
   enterRoomView();
   // 人机模式不走 WebSocket，右上角不要显示“未连接”误导人
-  setConn('offline', '人机模式');
-  addChatMsg({ system: true, text: `人机对战开始，你执${COLOR_LABEL[humanColor]}，难度${AI_LEVEL_NAMES[level] || level}。悔棋仅人机可用。` });
+  setConn('offline', t('conn.ai'));
+  addChatMsg({ system: true, text: t('ai.started', { color: COLOR_LABEL[humanColor], level: AI_LEVEL_NAMES[level] || level }) });
   // 人机直接播 PK splash（真人要等双方都进入棋盘，见 maybePkSplash）
   session.pkShown = true;
-  showPkSplash(session.myName || getNickname(), '电脑·' + (AI_LEVEL_NAMES[level] || level), GAME_NAMES[game]);
+  showPkSplash(session.myName || getNickname(), t('ai.computer', { level: AI_LEVEL_NAMES[level] || level }), gameName(game));
   maybeAiMove();
 }
 
@@ -1013,7 +1038,7 @@ function applyLocalMove(move) {
   const legal = mod.legalMoves(session.state);
   if (!legal.some((m) => JSON.stringify(m) === JSON.stringify(move))) {
     sound.play('error');
-    toast('这步不合法');
+    toast(t('err.illegal'));
     return;
   }
   const result = mod.applyMove(session.state, move);
@@ -1083,9 +1108,9 @@ function checkLocalGameOver(result) {
 
 function undoAiMove() {
   if (session.mode !== 'ai' || !session.ai) return;
-  if (session.ai.thinking) { toast('电脑思考中，稍等一下'); return; }
+  if (session.ai.thinking) { toast(t('ai.thinkingWait')); return; }
   const n = session.ai.states.length;
-  if (n <= 1) { toast('没有可悔的棋'); return; }
+  if (n <= 1) { toast(t('ai.noUndo')); return; }
   // 退回两手（自己 + 电脑），若电脑还没走则退一手
   const steps = n >= 3 ? 2 : 1;
   for (let i = 0; i < steps; i++) {
@@ -1102,7 +1127,7 @@ function undoAiMove() {
   renderPlayers();
   syncBoard();
   renderTurnBanner();
-  toast('已悔棋');
+  toast(t('ai.undone'));
 }
 
 // ---------- 胜负结算 ----------
@@ -1111,6 +1136,61 @@ function undoAiMove() {
 // 复盘填进框里。和棋不播动画（胜负未分）但照常复盘；作废直接弹框、无复盘。
 let settlementPending = false; // 终局动画播放中：重开提议框先让位，横幅+结算框按钮已能同意
 let gameOverSeq = 0; // 防旧局的异步回调盖掉新局结算框
+
+/** 五子棋获胜五连坐标（从最后一手向四方向扫描）；非五子棋/找不到返回 null。 */
+function gomokuWinLine() {
+  const st = session.state;
+  if (!st || !Array.isArray(st.board) || !st.winner || st.winner === 'draw') return null;
+  const size = st.size || session.size || 15;
+  const val = st.winner === 'black' ? 1 : 2;
+  const last = session.history[session.history.length - 1];
+  const seeds = last && typeof last.x === 'number' ? [[last.x, last.y]] : [];
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) seeds.push([x, y]);
+  for (const [sx, sy] of seeds) {
+    if (st.board[sy * size + sx] !== val) continue;
+    for (const [dx, dy] of [[1, 0], [0, 1], [1, 1], [1, -1]]) {
+      const line = [];
+      for (let i = -4; i <= 4; i++) {
+        const x = sx + dx * i; const y = sy + dy * i;
+        if (x < 0 || y < 0 || x >= size || y >= size) continue;
+        if (st.board[y * size + x] === val) line.push([x, y]);
+        else if (i < 0) line.length = 0;
+        else break;
+      }
+      if (line.length >= 5) return line.slice(0, 5);
+    }
+  }
+  return null;
+}
+
+function currentWinLine() {
+  if (session.game === 'tictactoe') {
+    const wl = session.state && session.state.winLine;
+    return Array.isArray(wl) && wl.length ? wl : null;
+  }
+  if (session.game === 'gomoku') return gomokuWinLine();
+  return null;
+}
+
+/** 播连线轨迹后回调；无连线（其他棋）直接回调。点棋盘跳过。 */
+function playWinLineThen(done) {
+  const line = currentWinLine();
+  if (!line || !board) { done(); return; }
+  session.winLine = line;
+  syncBoard({ winLine: line });
+  let finished = false;
+  const canvas = $('#board-canvas');
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    if (canvas) canvas.removeEventListener('pointerdown', finish);
+    done();
+  };
+  if (canvas) canvas.addEventListener('pointerdown', finish);
+  const anim = board.animateWinLine ? board.animateWinLine(line) : null;
+  if (anim && typeof anim.then === 'function') anim.then(finish);
+  setTimeout(finish, 1150); // 兜底：动画约 0.9 秒，超时也继续结算顺序
+}
 
 function showGameOver(winner, reason) {
   session.over = true;
@@ -1124,35 +1204,35 @@ function showGameOver(winner, reason) {
   // 作废（winner 为 null 且原因为离开）不是和棋：标题与正文都写“对局作废”，
   // 不能写“双方握手言和”——对方是走了，不是握手。
   const abandoned = winner === null && /离开|作废/.test(reason || '');
-  let title = '对局结束';
-  if (abandoned) title = '对局作废';
-  else if (winner === 'draw') title = '和棋！';
-  else if (winner && me && winner === me) { title = '你赢了！'; sound.playClip('win'); }
-  else if (winner && me) { title = '你输了'; sound.playClip('lose'); }
-  else if (winner) title = (COLOR_LABEL[winner] || winner) + '获胜'; // 观战
+  let title = t('over.title');
+  if (abandoned) title = t('over.abandoned');
+  else if (winner === 'draw') title = t('over.draw');
+  else if (winner && me && winner === me) { title = t('over.youWin'); sound.playClip('win'); }
+  else if (winner && me) { title = t('over.youLose'); sound.playClip('lose'); }
+  else if (winner) title = t('over.colorWin', { color: COLOR_LABEL[winner] || winner }); // 观战
   // 赛后评价（纯前端按本方结果算）：赢了“算你牛逼！”，输了“菜就多练”，和棋“平分秋色，再接再厉”。
   // 观战者（me 为空）不显示评价。
   let evalLine = '';
   if (me) {
-    if (winner === 'draw') evalLine = '平分秋色，再接再厉';
-    else if (winner === me) evalLine = '算你牛逼！';
-    else if (winner) evalLine = '菜就多练';
+    if (winner === 'draw') evalLine = t('over.evalDraw');
+    else if (winner === me) evalLine = t('over.evalWin');
+    else if (winner) evalLine = t('over.evalLose');
   }
   const seq = ++gameOverSeq;
 
   const showSettlement = (analysisPromise) => {
     const modal = showModal(`
     <h3>${escapeHtml(title)}</h3>
-    <p>${abandoned ? '对局作废' : (winner && winner !== 'draw' ? escapeHtml(COLOR_LABEL[winner] || winner) + '获胜' : '双方握手言和')}</p>
+    <p>${abandoned ? t('over.abandoned') : (winner && winner !== 'draw' ? escapeHtml(t('over.colorWin', { color: COLOR_LABEL[winner] || winner })) : t('over.handshake'))}</p>
     ${reason ? `<p class="muted">${escapeHtml(reason)}</p>` : ''}
     ${evalLine ? `<p class="game-eval">${escapeHtml(evalLine)}</p>` : ''}
     ${analysisPromise ? `<div class="game-analysis">
-      <div class="ga-head">棋天大圣复盘</div>
-      <p class="ga-text ga-loading">正在复盘这局棋…</p>
+      <div class="ga-head">${t('over.analysisHead')}</div>
+      <p class="ga-text ga-loading">${t('over.analysisLoading')}</p>
     </div>` : ''}
     <div class="modal-actions">
-      <button class="btn" id="btn-over-home">返回首页</button>
-      <button class="btn primary" id="btn-over-rematch">再来一局</button>
+      <button class="btn" id="btn-over-home">${t('over.home')}</button>
+      <button class="btn primary" id="btn-over-rematch">${t('room.rematch')}</button>
     </div>`);
     modal.querySelector('#btn-over-home').addEventListener('click', () => { closeModal(); leaveRoom(); });
     modal.querySelector('#btn-over-rematch').addEventListener('click', () => { closeModal(); rematch(); });
@@ -1162,7 +1242,7 @@ function showGameOver(winner, reason) {
         const head = modal.querySelector('.ga-head');
         const body = modal.querySelector('.ga-text');
         if (!body) return;
-        if (!ai && head) head.textContent = '本局复盘'; // AI 没答上来时的本地复盘，不冒充
+        if (!ai && head) head.textContent = t('over.analysisLocal'); // AI 没答上来时的本地复盘，不冒充
         body.textContent = text;
         body.classList.remove('ga-loading');
       });
@@ -1182,10 +1262,16 @@ function showGameOver(winner, reason) {
 
   settlementPending = true;
   const win = me ? winner === me : null;
-  const caption = me ? (win ? '你 赢 了' : '你 输 了') : (COLOR_LABEL[winner] || winner) + '获胜';
-  showGameOverSplash({ win, caption }).then(() => {
-    settlementPending = false;
-    if (seq === gameOverSeq) showSettlement(analysisPromise);
+  const caption = me ? (win ? t('over.captionWin') : t('over.captionLose'))
+    : t('over.colorWin', { color: COLOR_LABEL[winner] || winner });
+  // 五子棋/井字棋：双方停手（session.over 已锁落子与 AI），先播连线轨迹，
+  // 再弹「胜负已分」，最后结算框——顺序不能乱；点棋盘可跳过连线。
+  playWinLineThen(() => {
+    if (seq !== gameOverSeq) { settlementPending = false; return; }
+    showGameOverSplash({ win, caption }).then(() => {
+      settlementPending = false;
+      if (seq === gameOverSeq) showSettlement(analysisPromise);
+    });
   });
 }
 
@@ -1197,7 +1283,7 @@ async function fetchAi(mode, prompt, timeoutMs = 20000) {
     const res = await fetch('/api/ai/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode, messages: [{ role: 'user', content: prompt }] }),
+      body: JSON.stringify({ mode, lang: getLang(), messages: [{ role: 'user', content: prompt }] }),
       signal: controller.signal,
     });
     if (!res.ok) return null;
@@ -1350,8 +1436,8 @@ function renderGuideBtn() {
 
 async function askGuide() {
   if (session.mode !== 'ai' || !session.ai || session.over || guidePending) return;
-  if (session.ai.thinking) { toast('电脑思考中，稍等一下'); return; }
-  if (!isMyTurn()) { toast('还没轮到你'); return; }
+  if (session.ai.thinking) { toast(t('ai.thinkingWait')); return; }
+  if (!isMyTurn()) { toast(t('err.notYourTurn')); return; }
   guidePending = true;
   renderGuideBtn();
   const stateAtAsk = session.state;
@@ -1378,7 +1464,7 @@ async function askGuide() {
       move = session.mod.aiMove(session.state, 5);
       reason = reply ? '大圣这步走不通，换这步试试' : '大圣暂时联系不上，先按这步走';
     }
-    if (!move) { toast('这局没什么好指点的了'); return; }
+    if (!move) { toast(t('toast.noGuide')); return; }
     session.suggest = move.pass ? null : suggestPoints(move);
     syncBoard();
     addChatMsg({
@@ -1533,31 +1619,31 @@ function proposeRematch() {
   // 对方已提议在等我：点“再来一局”就是同意（重进房间只看到横幅、没看到弹窗时也一样）。
   if (session.rematchProposal && session.rematchProposal.by !== session.myName) {
     if (!publishRoom({ t: 'rematch_accept', name: session.myName })) {
-      toast('未连接到房间');
+      toast(t('toast.notConnected'));
       return;
     }
     return;
   }
-  if (!session.over && !isHost()) { toast('只有房主可以提议重开'); return; }
-  if (session.rematchProposal) { toast('已有重开请求在等待对方确认'); return; }
+  if (!session.over && !isHost()) { toast(t('rematch.onlyHost')); return; }
+  if (session.rematchProposal) { toast(t('rematch.pending')); return; }
   if (!publishRoom({ t: 'rematch_propose', name: session.myName })) {
-    toast('未连接到房间');
+    toast(t('toast.notConnected'));
     return;
   }
   session.rematchProposal = { by: session.myName, kind: session.over ? 'postgame' : 'midgame' };
   renderTurnBanner();
-  toast('已发送重开请求，等对方确认');
+  toast(t('rematch.sent'));
 }
 
 /** 收到对方的重开提议：弹同意 / 取消框。 */
 function showRematchProposalModal(by, kind) {
   const label = kind === 'midgame' ? '想中途重开一局' : '想再来一局';
   const modal = showModal(`
-    <h3>对方请求重开</h3>
-    <p>${escapeHtml(by)} ${label}，同意吗？${kind === 'postgame' ? '（新局由赢者先行）' : ''}</p>
+    <h3>${t('rematch.reqTitle')}</h3>
+    <p>${escapeHtml(by)} ${label}，同意吗？${kind === 'postgame' ? t('rematch.winnerFirst') : ''}</p>
     <div class="modal-actions">
-      <button class="btn" id="btn-rematch-decline">取消</button>
-      <button class="btn primary" id="btn-rematch-accept">同意</button>
+      <button class="btn" id="btn-rematch-decline">${t('common.cancel')}</button>
+      <button class="btn primary" id="btn-rematch-accept">${t('rematch.agree')}</button>
     </div>`);
   modal.querySelector('#btn-rematch-accept').addEventListener('click', () => {
     closeModal();
@@ -1761,7 +1847,7 @@ function onChannelConnect() {
 function onChannelDisconnect() {
   if (session.mode !== 'online' || !session.channel) return;
   if (!session.shouldReconnect) {
-    setConn('offline', '未连接');
+    setConn('offline', t('conn.offline'));
     return;
   }
   setConn('reconnecting', '重连中…');
@@ -1781,7 +1867,7 @@ function scheduleReconnect() {
       try { session.channel.end(); } catch (e) { /* ignore */ }
     }
     setConn('offline', '连接断开');
-    toast('连接断开，请点击“重新连接”');
+    toast(t('toast.disconnected'));
     showReconnectButton();
     return;
   }
@@ -2058,11 +2144,11 @@ function startEngineTick() {
 
 function showOpponentLeftModal(name) {
   const modal = showModal(`
-    <h3>对手已离开房间</h3>
-    <p>${escapeHtml(name)} 离开了房间。你可以留下来等新对手加入，也可以离开房间。</p>
+    <h3>${t('oppLeft.title')}</h3>
+    <p>${escapeHtml(t('oppLeft.note', { name }))}</p>
     <div class="modal-actions">
-      <button class="btn" id="btn-wait-opponent">等待</button>
-      <button class="btn primary" id="btn-leave-after-opponent-left">离开房间</button>
+      <button class="btn" id="btn-wait-opponent">${t('oppLeft.wait')}</button>
+      <button class="btn primary" id="btn-leave-after-opponent-left">${t('room.leave')}</button>
     </div>`);
   modal.querySelector('#btn-wait-opponent').addEventListener('click', closeModal);
   modal.querySelector('#btn-leave-after-opponent-left').addEventListener('click', () => {
@@ -2092,7 +2178,7 @@ function handleServerMessage(msg) {
         const wasSpectating = session.spectating;
         session.myColor = mySeat.color;
         session.spectating = mySeat.color === null;
-        if (session.spectating && !wasSpectating) toast('房间已满，你以观战身份加入');
+        if (session.spectating && !wasSpectating) toast(t('toast.spectateFull'));
       }
       // 房主引擎运行者（接管判断用；本端是房主时就是自己）。
       if (room.runner) {
@@ -2141,7 +2227,7 @@ function handleServerMessage(msg) {
         myTurnNotified = false;
         // 终局后重开：赢者先行（服务端定先手，前端只展示提示）；中途重开不提示。
         if (wasPostgame && wasRematchAccepted && session.lastWinner) {
-          toast('新局开始，赢者先行');
+          toast(t('rematch.newGame'));
         }
         session.lastWinner = null;
       }
@@ -2164,7 +2250,7 @@ function handleServerMessage(msg) {
     case 'joined': {
       session.myColor = msg.color;
       session.spectating = !!msg.spectating;
-      if (msg.spectating) toast('房间已满，你以观战身份加入');
+      if (msg.spectating) toast(t('toast.spectateFull'));
       renderPlayers();
       syncBoard();
       renderTurnBanner();
@@ -2263,7 +2349,7 @@ function handleServerMessage(msg) {
         // 横幅已提示，结算框的「再来一局」点下去即同意。
         if (!settlementPending) showRematchProposalModal(msg.by, msg.kind || 'postgame');
       } else {
-        toast('已发送重开请求，等对方确认');
+        toast(t('rematch.sent'));
       }
       break;
     }
@@ -2271,7 +2357,7 @@ function handleServerMessage(msg) {
       // 对方同意：等服务端广播全新全量 state 才开新局（见 'state' 的 freshGame 分支）。
       session.rematchAccepted = true;
       renderTurnBanner();
-      toast('对方同意重开，新局马上开始');
+      toast(t('rematch.accepted'));
       break;
     }
     case 'rematch_declined': {
@@ -2286,7 +2372,7 @@ function handleServerMessage(msg) {
       session.rematchProposal = null;
       session.rematchAccepted = false;
       renderTurnBanner();
-      toast('重开请求已过期，可以再提一次');
+      toast(t('rematch.expired'));
       break;
     }
     case 'error': {
@@ -2309,41 +2395,41 @@ function openAiSettingsModal(game) {
   const sizeOpts = BOARD_SIZE_OPTIONS[game];
   const defaultSide = firstColor(game);
   const SIDE_LABELS = {
-    xiangqi: [['red', '执红'], ['black', '执黑'], ['random', '随机']],
-    chess: [['white', '执白（先行）'], ['black', '执黑'], ['random', '随机']],
-    ludo: [['red', '红方（先行）'], ['yellow', '黄方'], ['random', '随机']],
-    tictactoe: [['black', '执×（先行）'], ['white', '执○'], ['random', '随机']],
+    xiangqi: [['red', 'side.red'], ['black', 'side.black'], ['random', 'side.random']],
+    chess: [['white', 'side.whiteFirst'], ['black', 'side.black'], ['random', 'side.random']],
+    ludo: [['red', 'side.redFirst'], ['yellow', 'side.yellow'], ['random', 'side.random']],
+    tictactoe: [['black', 'side.xFirst'], ['white', 'side.o'], ['random', 'side.random']],
   };
   const sideLabels = SIDE_LABELS[game]
-    || [['black', '执黑'], ['white', '执白'], ['random', '随机']];
+    || [['black', 'side.black'], ['white', 'side.white'], ['random', 'side.random']];
   const defaultSize = DEFAULT_AI_SIZE[game];
   const modal = showModal(`
-    <h3>人机对战 · ${GAME_NAMES[game]}</h3>
+    <h3>${t('ai.title', { game: gameName(game) })}</h3>
     ${sizeOpts ? `
     <div class="form-group">
-      <span class="form-label">棋盘大小</span>
+      <span class="form-label">${t('ai.boardSize')}</span>
       <div class="radio-row">
         ${sizeOpts.map(([label, size], i) => `
-          <label class="radio-pill"><input type="radio" name="ai-size" value="${size}" ${size === defaultSize ? 'checked' : ''}><span>${label}（${size} 路）</span></label>`).join('')}
+          <label class="radio-pill"><input type="radio" name="ai-size" value="${size}" ${size === defaultSize ? 'checked' : ''}><span>${t(label)}（${t('size.lines', { size })}）</span></label>`).join('')}
       </div>
-    </div>` : `<p class="form-note">${GAME_NAMES[game]}为标准棋盘，不用选大小。</p>`}
+    </div>` : `<p class="form-note">${t('ai.standardNote', { game: gameName(game) })}</p>`}
     <div class="form-group">
-      <span class="form-label">难度（从易到难）</span>
+      <span class="form-label">${t('ai.level')}</span>
       <div class="radio-row">
         ${[1, 2, 3, 4, 5].map((lv) => `
           <label class="radio-pill"><input type="radio" name="ai-level" value="${lv}" ${lv === 2 ? 'checked' : ''}><span>${AI_LEVEL_NAMES[lv]}</span></label>`).join('')}
       </div>
     </div>
     <div class="form-group">
-      <span class="form-label">执子</span>
+      <span class="form-label">${t('ai.side')}</span>
       <div class="radio-row">
         ${sideLabels.map(([value, label], i) => `
-          <label class="radio-pill"><input type="radio" name="ai-side" value="${value}" ${i === 0 ? 'checked' : ''}><span>${label}</span></label>`).join('')}
+          <label class="radio-pill"><input type="radio" name="ai-side" value="${value}" ${i === 0 ? 'checked' : ''}><span>${t(label)}</span></label>`).join('')}
       </div>
     </div>
     <div class="modal-actions">
-      <button class="btn" id="btn-ai-cancel">取消</button>
-      <button class="btn primary" id="btn-ai-start">开始对弈</button>
+      <button class="btn" id="btn-ai-cancel">${t('common.cancel')}</button>
+      <button class="btn primary" id="btn-ai-start">${t('ai.start')}</button>
     </div>`);
   modal.querySelector('#btn-ai-cancel').addEventListener('click', () => { clearAiStone({ fade: true }); closeModal(); });
   let starting = false;
@@ -2361,43 +2447,46 @@ function openAiSettingsModal(game) {
     const dur = sound.playStartOriginal();
     const stone = getAiStone();
     startFlash(() => {
-      clearAiStone(); // 转场消失，棋子随之消失
+      clearAiStone(); // 幕布盖稳后棋子已消失在幕布下，进对局前清掉
       void startAiGame(game, level, side, size);
-    }, dur, stone ? { x: stone.x, y: stone.y } : null);
+    }, dur, stone ? { x: stone.x, y: stone.y } : null, {
+      // 等不及点任意处跳过：开局音快速渐弱，VS 音效随后压低音量不叠打
+      onSkip: () => sound.fadeOutStart(450),
+    });
   });
 }
 
 // ---------- 建房弹窗 ----------
 function openCreateRoomModal(game) {
   const sizeOpts = BOARD_SIZE_OPTIONS[game];
-  const defaultName = (getNickname() || '棋友') + '的房间';
+  const defaultName = t('create.defaultName', { name: getNickname() || t('players.waitOpp') });
   const defaultSize = DEFAULT_AI_SIZE[game] || 9;
   const modal = showModal(`
-    <h3>创建房间 · ${GAME_NAMES[game]}</h3>
+    <h3>${t('create.title', { game: gameName(game) })}</h3>
     ${sizeOpts ? `
     <div class="form-group">
-      <span class="form-label">棋盘大小</span>
+      <span class="form-label">${t('ai.boardSize')}</span>
       <div class="radio-row">
         ${sizeOpts.map(([label, size]) => `
-          <label class="radio-pill"><input type="radio" name="room-size" value="${size}" ${size === defaultSize ? 'checked' : ''}><span>${label}（${size} 路）</span></label>`).join('')}
+          <label class="radio-pill"><input type="radio" name="room-size" value="${size}" ${size === defaultSize ? 'checked' : ''}><span>${t(label)}（${t('size.lines', { size })}）</span></label>`).join('')}
       </div>
-    </div>` : `<p class="form-note">${GAME_NAMES[game]}为标准棋盘，不用选大小。</p>`}
+    </div>` : `<p class="form-note">${t('ai.standardNote', { game: gameName(game) })}</p>`}
     <div class="form-group">
-      <label class="form-label" for="input-room-name">房间名</label>
+      <label class="form-label" for="input-room-name">${t('create.roomName')}</label>
       <input id="input-room-name" maxlength="30" value="${escapeHtml(defaultName)}">
     </div>
     <div class="form-group">
-      <label class="form-label" for="input-room-code">6 位房间码（可自定义，留空自动生成）</label>
-      <input id="input-room-code" inputmode="numeric" maxlength="6" placeholder="例如：227533">
+      <label class="form-label" for="input-room-code">${t('create.codeLabel')}</label>
+      <input id="input-room-code" inputmode="numeric" maxlength="6" placeholder="${t('create.codePh')}">
     </div>
     <div class="form-group">
-      <label class="form-label" for="input-room-password">密码（可选，不填就是不设密码）</label>
-      <input id="input-room-password" type="password" maxlength="32" placeholder="留空表示公开进入">
+      <label class="form-label" for="input-room-password">${t('create.pwLabel')}</label>
+      <input id="input-room-password" type="password" maxlength="32" placeholder="${t('create.pwPh')}">
     </div>
-    <label class="check-row"><input type="checkbox" id="input-room-public" checked> 公开房间（出现在“在线服务器区”）</label>
+    <label class="check-row"><input type="checkbox" id="input-room-public" checked> ${t('create.public')}</label>
     <div class="modal-actions">
-      <button class="btn" id="btn-create-cancel">取消</button>
-      <button class="btn primary" id="btn-create-confirm">创建房间</button>
+      <button class="btn" id="btn-create-cancel">${t('common.cancel')}</button>
+      <button class="btn primary" id="btn-create-confirm">${t('create.confirm')}</button>
     </div>`);
   modal.querySelector('#btn-create-cancel').addEventListener('click', closeModal);
   modal.querySelector('#btn-create-confirm').addEventListener('click', () => {
@@ -2407,7 +2496,7 @@ function openCreateRoomModal(game) {
     const code = modal.querySelector('#input-room-code').value.trim();
     const password = modal.querySelector('#input-room-password').value;
     const isPublic = modal.querySelector('#input-room-public').checked;
-    if (code && !/^\d{6}$/.test(code)) { toast('房间码是 6 位数字，不填则自动生成'); return; }
+    if (code && !/^\d{6}$/.test(code)) { toast(t('err.code6Auto')); return; }
     closeModal();
     void createRoom(game, size, { name, code: code || undefined, password: password || undefined, public: isPublic });
   });
@@ -2430,10 +2519,10 @@ async function createRoom(game, size, opts = {}) {
   } catch (e) {
     session.mode = null;
     if (e.status === 400 && e.body && e.body.error === 'code_taken') {
-      toast('房间码已被占用，换一个');
+      toast(t('err.codeTaken'));
     } else {
-      toast('服务器未就绪：创建房间失败，请稍后再试，或先试试人机对战');
-      setConn('offline', '未连接');
+      toast(t('err.createFail'));
+      setConn('offline', t('conn.offline'));
     }
   }
 }
@@ -2442,11 +2531,11 @@ async function createRoom(game, size, opts = {}) {
 function askRoomPassword({ title, onSubmit }) {
   const modal = showModal(`
     <h3>${escapeHtml(title)}</h3>
-    <p class="muted">这个房间设置了密码，请输入密码加入。</p>
-    <input id="input-join-password" type="password" maxlength="32" placeholder="房间密码" autocomplete="off">
+    <p class="muted">${t('join.pwNote')}</p>
+    <input id="input-join-password" type="password" maxlength="32" placeholder="${t('join.pwPh')}" autocomplete="off">
     <div class="modal-actions">
-      <button class="btn" id="btn-join-pw-cancel">取消</button>
-      <button class="btn primary" id="btn-join-pw-confirm">加入</button>
+      <button class="btn" id="btn-join-pw-cancel">${t('common.cancel')}</button>
+      <button class="btn primary" id="btn-join-pw-confirm">${t('card.join')}</button>
     </div>`);
   const input = modal.querySelector('#input-join-password');
   input.focus();
@@ -2474,23 +2563,23 @@ async function joinRoomById(room, password) {
   } catch (e) {
     session.mode = null;
     if (e.status === 403) {
-      toast('密码不对，请重试');
+      toast(t('err.wrongPw'));
       askRoomPassword({
-        title: '加入房间 · ' + (room.name || ''),
+        title: t('join.titleName', { name: room.name || '' }),
         onSubmit: (pw) => { void joinRoomById(room, pw); },
       });
     } else if (e.status === 404) {
-      toast('房间已经没了，刷新列表试试');
+      toast(t('err.roomGone'));
       void refreshLobby(true);
     } else {
-      toast('加入失败：服务器未就绪');
+      toast(t('err.joinFail'));
     }
     return false;
   }
 }
 
 async function joinRoomByCode(game, code, password) {
-  if (!/^\d{6}$/.test(code)) { toast('房间码是 6 位数字'); return; }
+  if (!/^\d{6}$/.test(code)) { toast(t('err.code6')); return; }
   setOnlineMode(game, 9);
   try {
     const res = await apiPost('/api/rooms/join', { code, ...(password ? { password } : {}) });
@@ -2503,15 +2592,15 @@ async function joinRoomByCode(game, code, password) {
     if (e.status === 403 && !password) {
       // 该房间设了密码：弹密码框再试一次
       askRoomPassword({
-        title: '加入房间 · 房间码 ' + code,
+        title: t('join.titleCode', { code }),
         onSubmit: (pw) => { void joinRoomByCode(game, code, pw); },
       });
     } else if (e.status === 403) {
-      toast('密码不对，请重试');
+      toast(t('err.wrongPw'));
     } else if (e.status === 404) {
-      toast('加入失败：房间码不存在');
+      toast(t('err.codeNotFound'));
     } else {
-      toast('加入失败：服务器未就绪');
+      toast(t('err.joinFail'));
     }
   }
 }
@@ -2526,7 +2615,7 @@ function setLobbyStatus(state, text) {
 }
 
 function fmtTime(d) {
-  return d.toLocaleTimeString('zh-CN', { hour12: false });
+  return d.toLocaleTimeString(getLang() === 'en' ? 'en-US' : 'zh-CN', { hour12: false });
 }
 
 // ---------- 在线服务器区 ----------
@@ -2536,7 +2625,7 @@ async function refreshLobby(manual) {
   const listEl = $('#room-list');
   const countEl = $('#server-count');
   lobbyLoading = true;
-  setLobbyStatus('loading', '刷新中…');
+  setLobbyStatus('loading', t('server.refreshing'));
   try {
     // 刷新请求用 no-store；失败自动重试一次（不再静默吞错，状态栏会显示失败）。
     let data;
@@ -2547,11 +2636,11 @@ async function refreshLobby(manual) {
       data = await apiGet('/api/rooms');
     }
     const rooms = (data && data.rooms) || [];
-    setLobbyStatus('ok', '上次更新 ' + fmtTime(new Date()));
-    if (countEl) countEl.textContent = rooms.length ? `共 ${rooms.length} 个公开房间` : '暂无公开房间';
+    setLobbyStatus('ok', t('server.updated', { time: fmtTime(new Date()) }));
+    if (countEl) countEl.textContent = rooms.length ? t('server.count', { n: rooms.length }) : t('server.none');
     if (!listEl) return;
     if (!rooms.length) {
-      listEl.innerHTML = '<p class="muted">暂无公开房间，你可以创建一个房间，等别人来加入。</p>';
+      listEl.innerHTML = `<p class="muted">${t('server.noneNote')}</p>`;
       return;
     }
     listEl.innerHTML = '';
@@ -2559,16 +2648,16 @@ async function refreshLobby(manual) {
       const row = document.createElement('div');
       row.className = 'room-row';
       row.innerHTML = `
-        <span class="room-game">${escapeHtml(GAME_NAMES[room.game] || room.game || '')}</span>
-        <span class="room-row-name">${escapeHtml(room.name || '未命名房间')}</span>
-        <span class="room-row-meta">${escapeHtml(sizeLabel(room.game, room.size))}${room.code ? ` · 码 ${escapeHtml(room.code)}` : ''} · ${playersCount(room)}/2 人</span>
-        ${room.hasPassword ? '<span class="room-lock" title="有密码">🔒</span>' : ''}
-        <button class="btn small primary">加入</button>`;
+        <span class="room-game">${escapeHtml(gameName(room.game) || room.game || '')}</span>
+        <span class="room-row-name">${escapeHtml(room.name || t('server.unnamed'))}</span>
+        <span class="room-row-meta">${escapeHtml(sizeLabel(room.game, room.size))}${room.code ? t('server.codeMeta', { code: escapeHtml(room.code) }) : ''} · ${t('server.players', { n: playersCount(room) })}</span>
+        ${room.hasPassword ? `<span class="room-lock" title="${t('server.hasPw')}">🔒</span>` : ''}
+        <button class="btn small primary">${t('card.join')}</button>`;
       row.querySelector('button').addEventListener('click', () => {
         sound.play('select');
         if (room.hasPassword) {
           askRoomPassword({
-            title: '加入房间 · ' + (room.name || ''),
+            title: t('join.titleName', { name: room.name || '' }),
             onSubmit: (pw) => { void joinRoomById(room, pw); },
           });
         } else {
@@ -2580,11 +2669,11 @@ async function refreshLobby(manual) {
   } catch (e) {
     // 后端未就绪时不刷屏：自动刷新失败不弹 toast，只在状态栏显示“刷新失败，点我重试”；
     // 手动刷新失败才 toast。
-    setLobbyStatus('error', '刷新失败，点我重试');
+    setLobbyStatus('error', t('server.refreshFail'));
     if (listEl && (!listEl.querySelector('.room-row'))) {
-      listEl.innerHTML = '<p class="muted">服务器区暂不可用（后端未就绪），可以先试试人机对战或房间码加入。</p>';
+      listEl.innerHTML = `<p class="muted">${t('server.unavailable')}</p>`;
     }
-    if (manual) toast('刷新失败：服务器未就绪');
+    if (manual) toast(t('server.refreshFailToast'));
   } finally {
     lobbyLoading = false;
   }
@@ -2608,8 +2697,8 @@ async function joinMatchedRoom(roomId) {
     connectRoom(res);
   } catch (e) {
     session.mode = null;
-    toast('匹配成功但加入房间失败，请重试');
-    setConn('offline', '未连接');
+    toast(t('match.joinFail'));
+    setConn('offline', t('conn.offline'));
     showView('home');
   }
 }
@@ -2621,32 +2710,32 @@ function startMatch(game, size) {
   const params = new URLSearchParams({ game, name });
   if (game !== 'xiangqi') params.set('size', String(size));
   const url = `${wsBase()}/ws/match?${params.toString()}`;
-  setConn('connecting', '匹配中…');
+  setConn('connecting', t('match.ing'));
   const ws = new WebSocket(url);
   session.matchWs = ws;
 
   const modal = showModal(`
-    <h3>正在匹配…</h3>
-    <p class="muted">已进入${GAME_NAMES[game]}匹配队列，配对成功后自动进入房间。</p>
-    <p id="match-position">排队中…</p>
+    <h3>${t('match.title')}</h3>
+    <p class="muted">${t('match.note', { game: gameName(game) })}</p>
+    <p id="match-position">${t('match.queued')}</p>
     <div class="modal-actions">
-      <button class="btn" id="btn-cancel-match">取消匹配</button>
+      <button class="btn" id="btn-cancel-match">${t('match.cancel')}</button>
     </div>`);
   modal.querySelector('#btn-cancel-match').addEventListener('click', () => {
     try { ws.close(); } catch (e) {}
     session.matchWs = null;
-    setConn('offline', '未连接');
+    setConn('offline', t('conn.offline'));
     closeModal();
   });
 
-  ws.addEventListener('open', () => setConn('connecting', '匹配中…'));
+  ws.addEventListener('open', () => setConn('connecting', t('match.ing')));
   ws.addEventListener('message', (ev) => {
     if (session.matchWs !== ws) return; // 已取消匹配或已离开，旧匹配消息直接忽略
     let msg;
     try { msg = JSON.parse(ev.data); } catch (e) { return; }
     if (msg.t === 'waiting') {
       const p = modal.querySelector('#match-position');
-      if (p) p.textContent = `排队中，前面还有 ${msg.position} 人`;
+      if (p) p.textContent = t('match.ahead', { n: msg.position });
     } else if (msg.t === 'matched') {
       try { ws.close(); } catch (e) {}
       session.matchWs = null;
@@ -2657,19 +2746,19 @@ function startMatch(game, size) {
       // 匹配成功后先调 join 拿 MQTT 接入信息（broker/topic/secret/预留座位），再连房间主题。
       void joinMatchedRoom(msg.roomId);
     } else if (msg.t === 'error') {
-      toast(msg.msg || '匹配失败');
+      toast(msg.msg || t('match.fail'));
       closeModal();
     }
   });
   ws.addEventListener('close', () => {
     if (session.matchWs === ws) {
       session.matchWs = null;
-      setConn('offline', '未连接');
+      setConn('offline', t('conn.offline'));
       closeModal();
     }
   });
   ws.addEventListener('error', () => {
-    toast('匹配服务未就绪，请稍后再试，或先试试人机对战');
+    toast(t('match.unready'));
     closeModal();
   });
 }
@@ -2678,11 +2767,11 @@ function startMatch(game, size) {
 function askLeaveConfirm() {
   if (!session.mode || session.over) { leaveRoom(); return; }
   const modal = showModal(`
-    <h3>确定要离开对局吗？</h3>
-    <p class="muted">离开后本局作废，对方会收到你已离开的提示。</p>
+    <h3>${t('leave.title')}</h3>
+    <p class="muted">${t('leave.note')}</p>
     <div class="modal-actions">
-      <button class="btn" id="btn-stay-room">取消，继续下</button>
-      <button class="btn primary" id="btn-confirm-leave">确认离开</button>
+      <button class="btn" id="btn-stay-room">${t('leave.stay')}</button>
+      <button class="btn primary" id="btn-confirm-leave">${t('leave.confirm')}</button>
     </div>`);
   modal.querySelector('#btn-stay-room').addEventListener('click', closeModal);
   modal.querySelector('#btn-confirm-leave').addEventListener('click', () => {
@@ -2765,7 +2854,7 @@ function leaveRoom() {
   myTurnNotified = false;
   if (board) board.destroy();
   board = null;
-  setConn('offline', '未连接');
+  setConn('offline', t('conn.offline'));
   showView('home');
   // 回到首页后刷新一次服务器区
   void refreshLobby(false);
@@ -2774,18 +2863,18 @@ function leaveRoom() {
 function resign() {
   if (session.over) return;
   const modal = showModal(`
-    <h3>认输？</h3>
-    <p class="muted">认输后本局直接判负。</p>
+    <h3>${t('resign.title')}</h3>
+    <p class="muted">${t('resign.note')}</p>
     <div class="modal-actions">
-      <button class="btn" id="btn-cancel-resign">取消</button>
-      <button class="btn primary" id="btn-confirm-resign">确认认输</button>
+      <button class="btn" id="btn-cancel-resign">${t('common.cancel')}</button>
+      <button class="btn primary" id="btn-confirm-resign">${t('resign.confirm')}</button>
     </div>`);
   modal.querySelector('#btn-cancel-resign').addEventListener('click', closeModal);
   modal.querySelector('#btn-confirm-resign').addEventListener('click', () => {
     closeModal();
     if (session.mode === 'ai') {
       session.over = true;
-      showGameOver(session.ai.aiColor, '你认输了');
+      showGameOver(session.ai.aiColor, t('over.resigned'));
     } else if (session.mode === 'online') {
       publishRoom({ t: 'resign', name: session.myName });
     }
@@ -2794,11 +2883,11 @@ function resign() {
 
 function copyRoomCode() {
   if (!session.code) return;
-  const done = () => toast('房间码已复制：' + session.code);
+  const done = () => toast(t('copy.doneCode', { code: session.code }));
   if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(session.code).then(done, () => toast('复制失败，房间码是 ' + session.code));
+    navigator.clipboard.writeText(session.code).then(done, () => toast(t('copy.manual', { code: session.code })));
   } else {
-    toast('房间码是 ' + session.code);
+    toast(t('copy.codeIs', { code: session.code }));
   }
 }
 
@@ -2994,8 +3083,9 @@ function wireRoom() {
 function wireHeader() {
   const soundBtn = $('#btn-sound');
   const updateSoundBtn = () => {
-    soundBtn.textContent = sound.isMuted() ? '音效：关' : '音效：开';
+    soundBtn.textContent = sound.isMuted() ? t('nav.soundOff') : t('nav.soundOn');
   };
+  onLangChange(updateSoundBtn);
   soundBtn.addEventListener('click', () => {
     sound.setMuted(!sound.isMuted());
     updateSoundBtn();
@@ -3004,6 +3094,13 @@ function wireHeader() {
   updateSoundBtn();
   const nickEl = $('#nickname-display');
   nickEl.addEventListener('click', askNickname);
+  // 语言切换：幕布落下覆盖 -> 盖稳后切换语言 -> 揭开（中英双向都有转场）
+  const langBtn = $('#btn-lang');
+  if (langBtn) langBtn.addEventListener('click', () => {
+    sound.play('select');
+    const next = getLang() === 'en' ? 'zh' : 'en';
+    coverThen(() => setLang(next));
+  });
   $('#btn-tutorial-home').addEventListener('click', () => renderTutorial());
   const tutBack = $('#btn-tut-back');
   if (tutBack) tutBack.addEventListener('click', () => showView('home'));
@@ -3022,7 +3119,46 @@ function wireHeader() {
 }
 
 // ---------- 启动 ----------
+function refreshLangUI() {
+  applyI18n();
+  document.title = getLang() === 'en' ? 'Qiyouhui · Online Board Games' : '棋友汇 · 在线棋类对战';
+  $$('[data-game-name]').forEach((el) => { el.textContent = gameName(el.dataset.gameName); });
+  const nick = getNickname();
+  if (nick) setNickname(nick);
+  if (currentView === 'room') {
+    $('#room-title').textContent = gameName(session.game) +
+      (session.game === 'go' || session.game === 'gomoku' ? t('room.sizeSuffix', { size: session.size }) : '');
+    $('#room-code').textContent = session.code ? t('room.code', { code: session.code }) : t('room.aiMode');
+    renderPlayers(); renderHistory(); renderTurnBanner(); renderWaitingOverlay();
+  }
+  if (currentView === 'tutorial') renderTutorial();
+  void refreshLobby(false);
+}
+
+/** 主标题大些、随滚动逐渐变小（rAF 插值，流畅不抖）。 */
+function initHeroShrink() {
+  const hero = document.querySelector('.hero');
+  if (!hero) return;
+  let target = 1; let cur = 1; let raf = 0;
+  const loop = () => {
+    cur += (target - cur) * 0.16;
+    if (Math.abs(target - cur) < 0.002) cur = target;
+    hero.style.setProperty('--hero-scale', cur.toFixed(3));
+    if (cur !== target) raf = requestAnimationFrame(loop); else raf = 0;
+  };
+  const onScroll = () => {
+    target = 1 - Math.min(1, Math.max(0, window.scrollY / 260)) * 0.38;
+    if (!raf) raf = requestAnimationFrame(loop);
+  };
+  window.addEventListener('scroll', onScroll, { passive: true });
+  onScroll();
+}
+
 function init() {
+  applyI18n();
+  $$('[data-game-name]').forEach((el) => { el.textContent = gameName(el.dataset.gameName); });
+  onLangChange(refreshLangUI);
+  initHeroShrink();
   sound.bindFirstGesture();
   initAiChat(); // AI 悬浮窗：主界面与对局中右下角都有按钮
   initMusic(); // 音乐窗口（聊天按钮左边）+ 灵动岛，与聊天窗互斥
@@ -3044,7 +3180,7 @@ function init() {
       revealOnly();
     }
   } catch (err) {}
-  setConn('offline', '未连接');
+  setConn('offline', t('conn.offline'));
   startLobbyRefresh();
   window.addEventListener('beforeunload', () => {
     try {
