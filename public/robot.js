@@ -1,12 +1,23 @@
-// robot.js —— 站内陪下棋的火柴人「小弈」（2026-12-26 改版：橙色粗线条火柴人）。
+// robot.js —— 站内陪下棋的火柴人「小弈」（2026-12-26 改版：橙色粗线条火柴人；
+// 同日流畅度升级：固定步长物理 + 渲染插值 + 脊柱链 + 脚掌锚定）。
 // 造型与全部代码均为原创：大号空心圆头（无五官）、纯橙色粗圆头线条躯干与
 // 带肘/膝关节的两段式四肢，只借鉴「橙色粗线条火柴人」这一通用风格与经典
-// 火柴人动画的流畅感（弹簧惯性、关节延迟跟随、拉伸挤压、落地缓冲、重心
-// 转移），不复制任何现有角色的造型、素材或逐帧动作。
-// 实现：Canvas + requestAnimationFrame 逐帧物理——每个姿态参数（重心、躯干
-// 倾角、头、手/脚目标点、表情）都是带速度的弹簧，朝当前状态的目标姿态运动，
-// 手脚弹簧更软所以天然滞后于躯干；肘/膝由两段骨骼 IK 解算；跳跃是重力
-// 弹道 + 落地挤压冲量。状态切换因此自动平滑过渡，不瞬切、不跳变。
+// 火柴人动画的动作语言（预备蓄力、跟随过冲、次级运动、拉伸挤压、落地缓冲、
+// 重心转移），不复制任何现有角色的造型、素材或逐帧动作。
+// 实现要点：
+//   - 240Hz 固定步长物理 + 累加器，渲染在最近两个物理快照间插值，任意刷新率
+//     下动作都连续，帧间隔抖动不传导到关节轨迹；
+//   - 手与头是世界坐标弹簧（目标点随肩/颈移动），躯干一动它们天然滞后、
+//     停下时过冲回正——次级运动与头部惯性由此而来；
+//   - 脊柱三节链（骨盆-胸-颈）逐节弹簧滞后，躯干会弯曲；肩线扭转弹簧让
+//     左右肩此起彼伏；
+//   - 脚掌锚定地面：重心转移时脚不滑，站位需要变时迈步（弧线抬脚-落脚），
+//     跳跃落地脚掌贴地、屈膝下蹲缓冲；
+//   - 两段骨骼 IK：极向连续化（肘/膝滚过骨骼线时偏移平滑收至零再展开，
+//     不翻折弹跳）+ 伸展/屈曲软限位（关节不锁死、不反折）；
+//   - 跳跃有预备动作（下蹲+摆臂蓄力）与 follow-through（落地手臂/头惯性
+//     摆过再回）；拉伸挤压与竖直速度成比例；
+//   - 状态切换时目标姿态交叉淡化 + 弹簧过渡，姿态混合不硬切。
 // 位置：左下角，不挡棋盘与右下角音乐/聊天按钮；移动端缩小并抬高避开底部页签。
 // 状态（优先级高→低）：win 庆祝 / lose 沮丧（app.js robotEvent 触发）>
 //   happy 点击开心 > thinking 落子思考 > talk 打开 AI 聊天 > groove 音乐律动 >
@@ -23,8 +34,9 @@ let bubble = null;
 let canvas = null;
 let ctx = null;
 let state = 'idle';
-let stateStart = 0;      // 进入当前状态的时刻（performance.now）
-let stateUntil = 0;      // 临时状态（happy/thinking/win/lose）到期时间
+let simNow = 0;          // 物理时钟（ms），固定步长推进；暂停时冻结
+let stateStart = 0;      // 进入当前状态的物理时刻
+let stateUntil = 0;      // 临时状态（happy/thinking/win/lose）到期时间（墙钟）
 let lastAction = Date.now();
 let musicPlaying = false;
 let chatOpen = false;
@@ -67,10 +79,12 @@ function setState(next, holdMs = 0, showTip = true) {
   const changed = next !== state;
   state = next;
   if (changed) {
-    stateStart = performance.now();
+    stateStart = simNow || performance.now();
     // 进入开心/庆祝：先蓄力下蹲一小会儿再起跳（anticipation）
-    if (next === 'happy' || next === 'win') nextJumpAt = stateStart + 170;
+    if (next === 'happy' || next === 'win') nextJumpAt = stateStart + 240;
     if (next === 'lose') sighAt = stateStart + 650;
+    // 姿态混合：记住切换瞬间的目标姿态，之后 240ms 内交叉淡化到新状态
+    if (lastTargets) { blendFrom = { ...lastTargets }; blendStart = stateStart; blendDur = BLEND_MS; blendArc = null; }
   }
   stateUntil = holdMs ? Date.now() + holdMs : 0;
   root.dataset.state = next;
@@ -111,52 +125,66 @@ export function robotEvent(name) {
 }
 
 // ---------------------------------------------------------------------------
-// 火柴人物理：姿态参数弹簧 + 两段骨骼 IK + 跳跃弹道 + 粒子
+// 火柴人物理：固定步长弹簧 + 脊柱链 + 世界坐标手/头 + 脚掌锚定 + 两段 IK。
 // 逻辑坐标系 100 x 130，地面 y=118，中心 x=50；绘制时按容器尺寸与 DPR 缩放。
 // ---------------------------------------------------------------------------
 const W = 100;
 const H = 130;
 const GROUND = 118;
 const CX = 50;
-const TORSO = 24;          // 髋到肩
+const SPINE_LOW = 12;      // 骨盆到胸
+const SPINE_HIGH = 12;     // 胸到肩线
 const HEAD_R = 13;
 const UPPER_ARM = 16;
 const FORE_ARM = 15;
 const THIGH = 20;
 const SHIN = 20;
 const GRAVITY = 2400;      // 逻辑像素 / 秒^2
+const SIM_DT = 1 / 240;    // 物理固定步长（秒）
+const BLEND_MS = 240;      // 状态切换目标姿态交叉淡化时长
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, k) => a + (b - a) * k;
+const smoothstep = (k) => { k = clamp(k, 0, 1); return k * k * (3 - 2 * k); };
 
 // 弹簧参数：value/velocity，stiffness 越小越滞后、zeta<1 会过冲回弹。
-// 躯干硬、手脚软、头最软——关节延迟跟随就是这么来的。
+// 躯干硬、脊柱逐节变软、手/头最软——关节延迟跟随就是这么来的。
 function spring(v, k, zeta) { return { v, vel: 0, k, zeta }; }
 const P = {
-  hipX: spring(0, 70, 0.72),
-  lean: spring(0, 80, 0.7),          // 躯干倾角（弧度，正 = 向右倾）
-  headTilt: spring(0, 55, 0.5),
-  headDrop: spring(0, 60, 0.65),     // 垂头程度 0..1
-  handLx: spring(-13, 95, 0.55), handLy: spring(27, 95, 0.55),
-  handRx: spring(13, 95, 0.55), handRy: spring(27, 95, 0.55),
-  footLx: spring(-10, 150, 0.75), footLy: spring(36, 150, 0.75),
-  footRx: spring(10, 150, 0.75), footRy: spring(36, 150, 0.75),
-  armPoleY: spring(0.35, 80, 0.8),   // 肘部朝外/朝下的极向
-  legPoleY: spring(0.25, 80, 0.8),   // 膝盖极向（坐下时朝上）
-  smile: spring(0.3, 110, 0.8),      // -1 沮丧 .. 1 大笑
-  mouth: spring(0, 160, 0.9),        // 张嘴程度
-  eyelid: spring(0, 220, 1),         // 0 睁眼 .. 1 闭眼
-  brow: spring(0, 110, 0.8),         // -1 八字眉 .. 1 挑眉
+  hipX: spring(0, 72, 0.7),          // 重心横移（相对 CX）
+  hipH: spring(37.6, 115, 0.6),      // 髋离地高度（下蹲/坐下/弹跳都走它）
+  hipSusp: spring(0, 210, 0.8),     // 髋悬挂：吸收起跳/落地竖直速度台阶
+  lean: spring(0, 78, 0.66),         // 骨盆倾角（弧度，正 = 向右倾）
+  spineLow: spring(0, 65, 0.58),     // 腰弯（相对骨盆的附加角，滞后一节）
+  spineHigh: spring(0, 48, 0.5),     // 胸弯（再滞后一节）
+  twist: spring(0, 55, 0.55),        // 肩线扭转（左右肩高低差）
+  headTilt: spring(0, 52, 0.48),
+  headDrop: spring(0, 58, 0.62),     // 垂头程度 0..1
+  headX: spring(CX, 78, 0.46),       // 头心世界坐标（惯性滞后+过冲）
+  headY: spring(38.9, 78, 0.46),
+  handLx: spring(CX - 14.1, 125, 0.5), handLy: spring(84.4, 125, 0.5),
+  handRx: spring(CX + 14.1, 125, 0.5), handRy: spring(84.4, 125, 0.5),
+  footLx: spring(CX - 10.5, 520, 1), footLy: spring(GROUND, 520, 1),
+  footRx: spring(CX + 10.5, 520, 1), footRy: spring(GROUND, 520, 1),
+  armPoleY: spring(0.55, 130, 0.85), // 肘极向的竖直分量（正 = 肘朝下）
+  legPoleY: spring(0.55, 130, 0.85), // 膝极向（坐下时为负，膝朝上）
+  smile: spring(0.3, 110, 0.8),      // -1 沮丧 .. 1 大笑（无五官，仅保留状态量）
+  mouth: spring(0, 160, 0.9),
+  eyelid: spring(0, 220, 1),
+  brow: spring(0, 110, 0.8),
   lookX: spring(0, 170, 0.9), lookY: spring(0, 170, 0.9),
-  squash: spring(0, 260, 0.42),      // 拉伸挤压（正 = 纵向拉长）
+  squash: spring(0, 210, 0.42),      // 拉伸挤压（正 = 纵向拉长）
 };
 let stiffnessScale = 1;              // lose 时整体变慢变沉，win 时更弹
 let jumpH = 0;                       // 离地高度
 let jumpV = 0;                       // 竖直速度（正 = 上升）
 let airborne = false;
 let nextJumpAt = 0;
+let landAt = -1e9;
+let pendingSuspVel = 0;              // 待分摊的悬挂速度冲量（40ms 内均匀注入）                   // 上次落地时刻（落地缓冲姿态计时）
 let sighAt = 0;
-let lookTarget = { x: 0, y: 0 };     // 鼠标方向（归一化）
+let lookTarget = { x: 0, y: 0 };     // 鼠标方向（归一化，已平滑）
+let lookGoal = { x: 0, y: 0 };
 let blinkUntil = 0;
 let idleTilt = 0;
 let idleTiltAt = 0;
@@ -164,34 +192,52 @@ let idleLook = { x: 0, y: 0 };
 let idleLookAt = 0;
 let particles = [];
 let spawnAcc = 0;
-let joints = null;                   // 最近一帧关节坐标（调试/采样用）
+let joints = null;                   // 最近一帧关节坐标（绘制/调试/采样用）
 let frameTimes = [];                 // 最近帧间隔（ms），调试统计用
 let workTimes = [];                  // 最近每帧 update+draw 自耗时（ms）
 let sampling = null;                 // 调试采样缓冲
+let lastTargets = null;              // 上一步的目标姿态（状态混合用）
+let blendFrom = null;
+let blendStart = 0;
+let blendDur = BLEND_MS;
+let blendArc = null;                 // 混合时手路径的弧线绕行量（避开肩点）
+function triggerBlend(ms) {
+  if (lastTargets) {
+    blendFrom = { ...lastTargets }; blendStart = simNow; blendDur = ms; blendArc = null;
+  }
+}
+// 脚掌锚点：接触地面时锚点不动（不滑脚），站位变化时迈步弧线移动锚点
+const feet = {
+  L: { ax: CX - 10.5, ay: GROUND, step: null },
+  R: { ax: CX + 10.5, ay: GROUND, step: null },
+};
 
-/** 当前状态的目标姿态。t = 全局秒，ts = 进入状态后秒。手/脚目标点为
- *  相对肩/髋的身体坐标（x 右、y 下）。 */
+/** 当前状态的目标姿态。t = 全局秒，ts = 进入状态后秒，now = 物理时刻 ms。
+ *  手目标为相对肩点的偏移，脚为站位偏移/抬脚高度，hipH 为髋离地高度。 */
 function poseTargets(t, ts, now) {
   const g = {
-    hipX: 0, lean: 0, headTilt: 0, headDrop: 0,
-    handLx: -13, handLy: 27, handRx: 13, handRy: 27,
-    footLx: -10, footLy: 36, footRx: 10, footRy: 36,
-    armPoleY: 0.35, legPoleY: 0.25,
+    hipX: 0, hipH: 37.6, lean: 0, curve: 0, twist: 0,
+    headTilt: 0, headDrop: 0,
+    handLx: -10.5, handLy: 28, handRx: 10.5, handRy: 28,
+    footLx: -10.5, footRx: 10.5, footLiftL: 0, footLiftR: 0,
+    footDropL: 26, footDropR: 26,
+    armPoleY: 0.55, legPoleY: 0.55,
     smile: 0.3, mouth: 0, eyelid: 0, brow: 0,
     lookX: 0, lookY: 0, squash: 0,
   };
   const breath = Math.sin(t * (Math.PI * 2 / 3.4));
   if (state === 'idle') {
-    // 呼吸起伏 + 重心左右微移（承重腿更直）+ 偶尔歪头/环顾 + 手端小动作
+    // 呼吸起伏 + 重心在两脚之间转移（脚掌锚定不滑）+ 偶尔歪头/环顾
     const sway = Math.sin(t * (Math.PI * 2 / 6.5));
-    g.hipX = 2.6 * sway;
-    g.lean = 0.03 * Math.sin(t * (Math.PI * 2 / 6.5) + 0.6);
-    g.footLy = 35.4 + 0.9 * sway;
-    g.footRy = 35.4 - 0.9 * sway;
-    g.handLy = 27 + 1.3 * breath;
-    g.handRy = 27 + 1.3 * breath;
-    g.handLx = -13 - 0.7 * breath;
-    g.handRx = 13 + 0.7 * breath;
+    g.hipX = 2.4 * sway;
+    g.lean = 0.025 * Math.sin(t * (Math.PI * 2 / 6.5) + 0.6);
+    g.curve = 0.02 * breath;
+    g.twist = 0.03 * Math.sin(t * (Math.PI * 2 / 6.5) + 1.2);
+    g.hipH = 37.6 + 0.35 * breath;
+    g.handLy = 28 + 1.1 * breath;
+    g.handRy = 28 + 1.1 * breath;
+    g.handLx = -10.5 - 0.5 * breath;
+    g.handRx = 10.5 + 0.5 * breath;
     const micro = Math.pow(Math.max(0, Math.sin(t * 0.23 + 1)), 8);
     g.handRx += 0.9 * Math.sin(t * 7.3) * micro;
     g.handRy += 0.7 * Math.cos(t * 6.1) * micro;
@@ -208,71 +254,101 @@ function poseTargets(t, ts, now) {
     g.lookY = idleLook.y;
     g.smile = 0.32;
   } else if (state === 'gaze') {
-    // 头+躯干朝鼠标倾，眼睛盯住鼠标
-    g.hipX = lookTarget.x * 3.2;
-    g.lean = lookTarget.x * 0.17;
-    g.headTilt = lookTarget.x * 0.24 - lookTarget.y * 0.04;
-    g.headDrop = clamp(lookTarget.y, 0, 1) * 0.18;
+    // 头+躯干朝鼠标倾，肩线随之扭转，脚掌不动
+    g.hipX = lookTarget.x * 3;
+    g.lean = lookTarget.x * 0.15;
+    g.curve = 0.05 + lookTarget.y * 0.06;
+    g.twist = lookTarget.x * 0.18;
+    g.headTilt = lookTarget.x * 0.22 - lookTarget.y * 0.03;
+    g.headDrop = clamp(lookTarget.y, 0, 1) * 0.16;
     g.lookX = lookTarget.x;
     g.lookY = lookTarget.y;
-    g.handLx = -15; g.handRx = 15;
-    g.handLy = 24 + breath; g.handRy = 24 + breath;
-    g.footLy = 35.2; g.footRy = 35.2;
+    g.handLx = -12.5; g.handRx = 12.5;
+    g.handLy = 25.5 + breath; g.handRy = 25.5 + breath;
+    g.footLx = -11; g.footRx = 11;
+    g.hipH = 37.2;
     g.smile = 0.48;
     g.brow = 0.35;
   } else if (state === 'happy' || state === 'win') {
     const win = state === 'win';
-    const wave = Math.sin(t * (win ? 17 : 15));
-    g.handLx = -20; g.handRx = 20;
-    g.handLy = (win ? -30 : -26) + 3.2 * wave;
-    g.handRy = (win ? -30 : -26) - 3.2 * wave;
-    g.armPoleY = 0.1;
+    const wave = Math.sin(t * (win ? 13.5 : 12));
     g.smile = 1;
     g.mouth = win ? 0.85 : 0.65;
     g.brow = 0.5;
-    g.lean = 0.06 * Math.sin(t * 9);
-    g.headTilt = 0.1 * Math.sin(t * 9 + 0.8);
+    g.armPoleY = 2.0;
     if (airborne) {
-      // 腾空：身体拉伸、腿收起/劈开，手脚滞后由弹簧负责
-      g.squash = clamp(jumpV / 2600, -0.1, 0.14);
-      g.footLx = -14; g.footLy = 27;
-      g.footRx = 14; g.footRy = win ? 21 : 24;
-      g.legPoleY = 0.5;
+      // 腾空：身体拉伸（与上升速度成比例）、腿收起/劈开、双手高举挥动
+      g.squash = clamp(jumpV / 2400, -0.1, 0.15);
+      g.hipH = 36;
+      g.curve = -0.05;
+      g.lean = 0.05 * Math.sin(t * 9);
+      g.twist = 0.09 * Math.sin(t * 9 + 0.6);
+      g.headTilt = 0.1 * Math.sin(t * 9 + 0.8);
+      g.handLx = -20; g.handRx = 20;
+      g.handLy = (win ? -31 : -28) + 3 * wave;
+      g.handRy = (win ? -31 : -28) - 3 * wave;
+      // 下落时伸脚找地、手开始下放，落地瞬间脚掌已贴近地面
+      const fallK = clamp(-jumpV / 320, 0, 1);
+      const fall2 = fallK * fallK;
+      g.handLy += fallK * 7;
+      g.handRy += fallK * 7;
+      g.footLx = lerp(-11.5, -13, fallK); g.footRx = lerp(11.5, 13, fallK);
+      g.footDropL = lerp(26, 35.5, fall2);
+      g.footDropR = lerp(win ? 20 : 24, 35.5, fall2);
+      g.legPoleY = 0.35;
     } else {
-      // 蓄力/落地：下蹲挤压
+      // 蓄力/落地缓冲：depth 0=直立高举，1=深蹲摆臂向下蓄力。
+      // 预备动作在起跳前 240ms 渐深，落地后 200ms 内渐浅（follow-through）。
+      const toJump = nextJumpAt - now;
+      const anticipation = Number.isFinite(nextJumpAt)
+        ? (toJump > 70 ? clamp(1 - (toJump - 70) / 170, 0, 1)
+          : lerp(0.25, 1, clamp(toJump / 70, 0, 1))) : 0;
+      const recover = clamp(1 - (now - landAt) / 200, 0, 1);
+      const d = smoothstep(Math.max(anticipation, recover));
+      g.hipH = lerp(34.8, 27.4, d);
+      g.curve = lerp(-0.02, 0.2, d);
+      g.lean = lerp(0.03 * Math.sin(t * 9), 0.1, d);
+      g.headTilt = 0.08 * Math.sin(t * 9 + 0.8) * (1 - d) + 0.06 * d;
+      g.headDrop = 0.12 * d;
+      g.handLx = lerp(-19, -14, d);
+      g.handRx = lerp(19, 14, d);
+      g.handLy = lerp(-26, 17, d) + 2.4 * wave * (1 - d);
+      g.handRy = lerp(-26, 17, d) - 2.4 * wave * (1 - d);
       g.footLx = -13; g.footRx = 13;
-      g.footLy = 30; g.footRy = 30;
-      g.squash = -0.07;
-      g.handLy += 7; g.handRy += 7;
+      g.squash = -0.075 * d;
     }
   } else if (state === 'thinking') {
-    // 右手摸下巴、左手托右肘、歪头、右脚尖点地
-    g.handRx = 6; g.handRy = -6;
-    g.handLx = 15; g.handLy = 19;
-    g.armPoleY = 0.75;
-    g.headTilt = 0.2 + 0.03 * Math.sin(t * 2.2);
-    g.headDrop = 0.12;
-    g.lean = 0.06;
-    g.hipX = -1.6;
+    // 右手摸下巴、左手托右肘、歪头、右脚尖点地（抬脚高度走 footLift）
+    g.handRx = 4; g.handRy = -2.5;
+    g.handLx = 15; g.handLy = 13;
+    g.armPoleY = 0.95;
+    g.headTilt = 0.19 + 0.03 * Math.sin(t * 2.2);
+    g.headDrop = 0.1;
+    g.lean = 0.05;
+    g.curve = 0.09;
+    g.twist = 0.1;
+    g.hipX = -1.4;
+    g.hipH = 36.9;
     g.lookX = 0.65; g.lookY = -0.75;
     g.smile = 0.05;
     g.brow = 0.65;
     g.mouth = 0.14;
     const tap = Math.pow(Math.max(0, Math.sin(t * Math.PI * 2 * 2.1)), 3);
-    g.footRx = 11 + 2.2 * tap;
-    g.footRy = 36 - 4.2 * tap;
-    g.footLy = 35.6;
+    g.footRx = 11 + 1.6 * tap;
+    g.footLiftR = 4.4 * tap;
+    g.footLx = -10.5;
   } else if (state === 'lose') {
     // 耷肩垂头，慢慢坐到地上，手撑地，膝盖支起
-    g.footLx = -17; g.footLy = 12;
-    g.footRx = 17; g.footRy = 14;
-    g.legPoleY = -0.45;
-    g.lean = 0.13;
+    g.footLx = -17; g.footRx = 17;
+    g.legPoleY = -0.5;
+    g.hipH = 12.5;
+    g.lean = 0.1;
+    g.curve = 0.34;
     g.headDrop = 1;
-    g.headTilt = 0.3 + 0.05 * Math.sin(t * 1.1);
-    g.handLx = -19; g.handLy = 31;
-    g.handRx = 19; g.handRy = 31;
-    g.armPoleY = 0.55;
+    g.headTilt = 0.26 + 0.04 * Math.sin(t * 1.1);
+    g.handLx = -16.5; g.handLy = 27;
+    g.handRx = 16.5; g.handRy = 27;
+    g.armPoleY = 0.35;
     g.smile = -0.85;
     g.eyelid = 0.55;
     g.brow = -1;
@@ -283,53 +359,62 @@ function poseTargets(t, ts, now) {
     const beat = t * 116 / 60;
     const sway = Math.sin(beat * Math.PI);
     const bounce = Math.abs(Math.sin(beat * Math.PI));
-    g.hipX = 5 * sway;
-    g.lean = 0.15 * sway;
-    g.headTilt = 0.2 * Math.sin(beat * Math.PI - 0.7);
-    g.headDrop = 0.16 * bounce;
-    g.footLy = 36 - 5.5 * Math.max(0, sway);
-    g.footRy = 36 - 5.5 * Math.max(0, -sway);
-    g.footLx = -11; g.footRx = 11;
+    g.hipX = 4.6 * sway;
+    g.lean = 0.13 * sway;
+    g.curve = 0.05 + 0.05 * bounce;
+    g.twist = 0.16 * Math.sin(beat * Math.PI + 0.5);
+    g.headTilt = 0.18 * Math.sin(beat * Math.PI - 0.7);
+    g.headDrop = 0.14 * bounce;
+    g.hipH = 36.4 - 2 * bounce;
+    g.footLiftL = 5.5 * Math.max(0, sway);
+    g.footLiftR = 5.5 * Math.max(0, -sway);
+    g.footLx = -11.5; g.footRx = 11.5;
     const armSwing = Math.sin(beat * Math.PI + 0.9);
-    g.handLx = -18; g.handLy = 9 + 15 * armSwing;
-    g.handRx = 18; g.handRy = 9 - 15 * armSwing;
-    g.armPoleY = 0.2;
+    g.handLx = -17.5; g.handLy = 8 + 14 * armSwing;
+    g.handRx = 17.5; g.handRy = 8 - 14 * armSwing;
+    g.armPoleY = 2.6;
     g.smile = 0.82;
     g.mouth = 0.3 + 0.25 * bounce;
     g.lookX = 0.5 * sway;
-    g.squash = -0.035 * bounce;
+    g.squash = -0.03 * bounce;
   } else if (state === 'talk') {
-    // 双手比划 + 嘴开合（带说话包络）+ 点头
+    // 双手比划 + 嘴开合（带说话包络）+ 点头，肩线随手势扭转
     g.handLx = -17 + 2.5 * Math.sin(t * 2.3);
     g.handLy = 13 + 6.5 * Math.sin(t * 3.1);
     g.handRx = 17 + 2.5 * Math.cos(t * 2.7);
     g.handRy = 11 + 6.5 * Math.sin(t * 3.7 + 1.3);
-    g.armPoleY = 0.45;
+    g.armPoleY = 2.4;
     const env = clamp(0.55 + 0.45 * Math.sin(t * 0.9) * Math.sin(t * 0.37 + 2), 0.08, 1);
     g.mouth = Math.abs(Math.sin(t * 8.5)) * env;
-    g.lean = 0.05 + 0.045 * Math.sin(t * 5.2);
-    g.headTilt = 0.09 * Math.sin(t * 1.7);
-    g.hipX = 1.6 * Math.sin(t * 1.3);
+    g.lean = 0.045 + 0.04 * Math.sin(t * 5.2);
+    g.curve = 0.04 + 0.02 * Math.sin(t * 5.2 + 0.7);
+    g.twist = 0.07 * Math.sin(t * 2.1);
+    g.headTilt = 0.08 * Math.sin(t * 1.7);
+    g.hipX = 1.5 * Math.sin(t * 1.3);
+    g.hipH = 37.2 + 0.4 * Math.sin(t * 5.2);
     g.smile = 0.42;
     g.brow = 0.3 + 0.25 * Math.sin(t * 2.9);
     g.lookX = 0.35 * Math.sin(t * 0.8);
   } else if (state === 'sleep') {
-    // 站着点头打盹：头慢慢垂下、猛地一抬，循环往复
+    // 站着点头打盹：头慢慢垂下、猛地一抬，循环往复；脊柱随之弯曲回正
     const c = (t % 2.8) / 2.8;
     let drop;
     if (c < 0.72) { const k = c / 0.72; drop = k * k; }
     else { const k = (c - 0.72) / 0.28; drop = 1 - (1 - Math.pow(1 - k, 3)) * 1.12; }
     drop = clamp(drop, -0.12, 1);
-    g.headDrop = 0.22 + 0.78 * Math.max(0, drop);
-    g.headTilt = 0.32 * drop;
-    g.lean = 0.1 * Math.max(0, drop);
+    const dPos = Math.max(0, drop);
+    g.headDrop = 0.22 + 0.78 * dPos;
+    g.headTilt = 0.3 * drop;
+    g.lean = 0.08 * dPos;
+    g.curve = 0.16 * dPos;
+    g.hipH = 36.9 - 0.7 * dPos;
     g.eyelid = 1;
     g.smile = 0.12;
-    g.mouth = 0.12 + 0.14 * Math.max(0, drop);
-    g.handLx = -12; g.handRx = 12;
-    g.handLy = 29; g.handRy = 29;
-    g.footLy = 34.6; g.footRy = 34.6;
-    g.hipX = 2.1 * Math.sin(t * 0.8);
+    g.mouth = 0.12 + 0.14 * dPos;
+    g.handLx = -11; g.handRx = 11;
+    g.handLy = 29.5; g.handRy = 29.5;
+    g.footLx = -10; g.footRx = 10;
+    g.hipX = 2 * Math.sin(t * 0.8);
   }
   // 眨眼（睡觉/沮丧的闭眼由各自 eyelid 目标负责，不叠加）
   if (now < blinkUntil && state !== 'sleep' && state !== 'lose') g.eyelid = 1;
@@ -342,20 +427,118 @@ function stepSpring(s, target, dt, scale) {
   s.vel += (k * (target - s.v) - c * s.vel) * dt;
   s.v += s.vel * dt;
 }
+function stepSpringK(s, target, dt, k, zeta) {
+  const c = 2 * zeta * Math.sqrt(k);
+  s.vel += (k * (target - s.v) - c * s.vel) * dt;
+  s.v += s.vel * dt;
+}
 
-function update(dt, now) {
-  const t = now / 1000;
-  const ts = (now - stateStart) / 1000;
+/** 由一组姿态数值算躯干关键点：骨盆-胸-肩线-颈，脊柱逐节弯曲、肩线扭转。 */
+function torsoPoints(v) {
+  const hipX = CX + v.hipX;
+  let hipY = GROUND - v.jumpH - v.hipH + v.hipSusp;
+  // 脚掌贴地时腿长是硬约束：髋不能高过腿能撑住的高度（平滑钳制，不瞬切）
+  if (!airborne) {
+    for (const [fx, fy] of [[v.footLx, v.footLy], [v.footRx, v.footRy]]) {
+      if (fy > GROUND - 7) {
+        const dx = fx - hipX;
+        const reach = THIGH + SHIN - 0.7;
+        const maxDy = Math.sqrt(Math.max(0, reach * reach - dx * dx));
+        hipY = Math.max(hipY, fy - maxDy);
+      }
+    }
+  }
+  const a1 = v.lean + v.spineLow;
+  const a2 = a1 + v.spineHigh;
+  const chest = { x: hipX + Math.sin(a1) * SPINE_LOW, y: hipY - Math.cos(a1) * SPINE_LOW };
+  const shoulder = { x: chest.x + Math.sin(a2) * SPINE_HIGH, y: chest.y - Math.cos(a2) * SPINE_HIGH };
+  const neck = { x: shoulder.x + Math.sin(a2) * 3, y: shoulder.y - Math.cos(a2) * 3 };
+  const ax = Math.cos(a2 + v.twist);
+  const ay = Math.sin(a2 + v.twist);
+  return {
+    hip: { x: hipX, y: hipY }, chest, shoulder, neck, a2,
+    shoulderL: { x: shoulder.x - ax * 3.6, y: shoulder.y - ay * 3.6 },
+    shoulderR: { x: shoulder.x + ax * 3.6, y: shoulder.y + ay * 3.6 },
+  };
+}
+
+function values() {
+  const v = { jumpH };
+  for (const key in P) v[key] = P[key].v;
+  return v;
+}
+
+/** 脚掌锚点更新：接触时锚点钉死（不滑），站位差太多时迈步，抬脚/腾空时跟随目标。 */
+function updateFoot(f, footSpringX, footSpringY, desiredX, lift, drop, hip, dt) {
+  let k = 520;
+  let zeta = 1;
+  if (airborne) {
+    // 锚点从当前位置平滑滑向收腿/伸脚目标，起跳瞬间不瞬移
+    const glide = 1 - Math.exp(-dt * 9);
+    f.ax = lerp(f.ax, hip.x + (desiredX - CX), glide);
+    f.ay = lerp(f.ay, hip.y + drop, glide);
+    f.step = null;
+    k = 95; zeta = 0.55;              // 腾空脚滞后摆动
+  } else if (lift > 0.7) {
+    f.ax = desiredX;
+    f.ay = GROUND - lift;
+    f.step = null;
+    k = 170; zeta = 0.7;              // 点脚/律动抬脚
+  } else if (f.step) {
+    const s = f.step;
+    s.t += dt;
+    if (Math.abs(desiredX - s.toX) > 2.2) s.toX = desiredX; // 迈步中改落点
+    const u = clamp(s.t / s.dur, 0, 1);
+    f.ax = lerp(s.fromX, s.toX, smoothstep(u));
+    f.ay = GROUND - Math.sin(Math.PI * u) * s.arcH;
+    if (u >= 1) { f.ax = s.toX; f.ay = GROUND; f.step = null; }
+    k = 420; zeta = 0.95;
+  } else if (Math.abs(desiredX - f.ax) > 3.4 && P.hipH.v > 20) {
+    const dist = Math.abs(desiredX - f.ax);
+    f.step = {
+      fromX: f.ax, toX: desiredX, t: 0,
+      dur: clamp(dist / 60, 0.15, 0.32), arcH: 2.2 + dist * 0.22,
+    };
+    k = 420; zeta = 0.95;
+  } else if (P.hipH.v <= 20) {
+    // 坐下时脚掌贴地缓慢蹭到位（不迈步）
+    f.ax += clamp(desiredX - f.ax, -20 * dt, 20 * dt);
+    f.ay = GROUND - lift;
+  } else {
+    f.ay = lerp(f.ay, GROUND - lift, 1 - Math.exp(-dt * 25)); // 接触：x 锚定不滑，y 平滑贴地
+  }
+  // 刚度平滑过渡：模式切换（腾空/接触）不产生加速度台阶
+  const kk = 1 - Math.exp(-dt * 14);
+  f.kCur = lerp(f.kCur ?? k, k, kk);
+  f.zCur = lerp(f.zCur ?? zeta, zeta, kk);
+  stepSpringK(footSpringX, f.ax, dt, f.kCur, f.zCur);
+  stepSpringK(footSpringY, f.ay, dt, f.kCur, f.zCur);
+}
+
+/** 一个物理步（固定 SIM_DT）。 */
+function stepPhysics(dt) {
+  simNow += dt * 1000;
+  const t = simNow / 1000;
+  const ts = (simNow - stateStart) / 1000;
   // 状态气质：沮丧沉重缓慢、庆祝轻快弹跳，其余正常（平滑切换）
-  const wantScale = state === 'lose' ? 0.38 : state === 'win' ? 1.35
-    : state === 'sleep' ? 0.55 : 1;
+  const wantScale = state === 'lose' ? 0.42 : state === 'win' ? 1.3
+    : state === 'sleep' ? 0.6 : 1;
   stiffnessScale = lerp(stiffnessScale, wantScale, 1 - Math.exp(-dt * 3.5));
+  // 注视方向平滑（鼠标抖动不传导到头）
+  const lookK = 1 - Math.exp(-dt * 9);
+  lookTarget.x = lerp(lookTarget.x, lookGoal.x, lookK);
+  lookTarget.y = lerp(lookTarget.y, lookGoal.y, lookK);
 
   // 跳跃调度与弹道
-  if ((state === 'happy' || state === 'win') && !airborne && now >= nextJumpAt) {
+  if ((state === 'happy' || state === 'win') && !airborne && simNow >= nextJumpAt) {
     airborne = true;
-    jumpV = state === 'win' ? 352 + Math.random() * 28 : 338;
-    P.squash.vel += 1.6; // 起跳拉伸冲量
+    jumpV = state === 'win' ? 355 + Math.random() * 24 : 340;
+    P.squash.vel += 1.5;              // 起跳拉伸冲量
+    P.handLy.vel -= 28;               // 摆臂上甩（follow-through 的起点）
+    P.handRy.vel -= 28;
+    P.headY.vel -= 14;                // 头被身体带起、略滞后
+    pendingSuspVel += jumpV * 0.82;     // 悬挂吸收起跳速度台阶（腿伸展过程）
+    triggerBlend(170);                // 手/髋目标从蓄力姿态淡化到腾空姿态
   }
   if (airborne) {
     jumpV -= GRAVITY * dt;
@@ -363,82 +546,179 @@ function update(dt, now) {
     if (jumpH <= 0) {
       jumpH = 0;
       airborne = false;
+      landAt = simNow;
       const impact = Math.abs(jumpV);
       jumpV = 0;
-      P.squash.vel -= clamp(impact / 1500, 0.12, 0.34); // 落地挤压
-      P.headTilt.vel += (Math.random() - 0.5) * 0.9;     // 头被震得一晃
+      P.squash.vel -= clamp(impact / 1700, 0.1, 0.26); // 落地挤压
+      triggerBlend(190);              // 腾空姿态淡化到落地缓冲姿态
+      P.handLy.vel += 34;             // 手臂惯性下摆过头再回（follow-through）
+      P.handRy.vel += 34;
+      P.headY.vel += 18;              // 头惯性点头
+      P.headTilt.vel += (Math.random() - 0.5) * 0.7;
+      P.spineLow.vel += 1.1;          // 脊柱受压弯曲再弹回
+      pendingSuspVel -= impact * 0.82;  // 悬挂吸收落地速度台阶（屈膝缓冲）
+      // 落地脚掌立刻贴地锚定，缓冲靠屈膝下蹲（hipH 目标姿态负责）
+      feet.L.ax = clamp(P.footLx.v, CX - 16, CX - 10); feet.L.step = null;
+      feet.R.ax = clamp(P.footRx.v, CX + 10, CX + 16); feet.R.step = null;
       spawnDust();
-      // 庆祝连跳；开心跳两次（第二次矮一点）
-      if (state === 'win') nextJumpAt = now + 210;
-      else if (state === 'happy' && ts < 0.75) nextJumpAt = now + 190;
+      // 庆祝连跳；开心跳两次（第二次矮一点由状态时长自然截断）
+      if (state === 'win') nextJumpAt = simNow + 320;
+      else if (state === 'happy' && ts < 0.8) nextJumpAt = simNow + 300;
       else nextJumpAt = Infinity;
     }
   }
 
-  const g = poseTargets(t, ts, now);
-  // 子步积分，保证大帧间隔下弹簧稳定
-  const steps = Math.max(1, Math.ceil(dt / (1 / 240)));
-  const h = dt / steps;
-  for (let i = 0; i < steps; i++) {
-    for (const key in P) stepSpring(P[key], g[key] ?? 0, h, stiffnessScale);
+  // 目标姿态 + 状态切换交叉淡化（blend 不硬切）
+  let g = poseTargets(t, ts, simNow);
+  if (blendFrom) {
+    const k = (simNow - blendStart) / blendDur;
+    if (k >= 1) blendFrom = null;
+    else {
+      const m = smoothstep(k);
+      const mixed = {};
+      for (const key in g) mixed[key] = lerp(blendFrom[key] ?? g[key], g[key], m);
+      // 手路径弧线绕行：直线插值可能穿过肩点使肘部奇异甩动，途中向外鼓出
+      if (!blendArc) {
+        const arc = (x0, y0, x1, y1) => {
+          let px = -(y1 - y0);
+          let py = x1 - x0;
+          const mx = (x0 + x1) / 2;
+          const my = (y0 + y1) / 2;
+          if (px * mx + py * my < 0) { px = -px; py = -py; }
+          return { x: px * 0.34, y: py * 0.34 };
+        };
+        blendArc = {
+          L: arc(blendFrom.handLx, blendFrom.handLy, g.handLx, g.handLy),
+          R: arc(blendFrom.handRx, blendFrom.handRy, g.handRx, g.handRy),
+        };
+      }
+      const bulge = Math.sin(Math.PI * k);
+      mixed.handLx += blendArc.L.x * bulge;
+      mixed.handLy += blendArc.L.y * bulge;
+      mixed.handRx += blendArc.R.x * bulge;
+      mixed.handRy += blendArc.R.y * bulge;
+      g = mixed;
+    }
   }
+  lastTargets = g;
+  const sc = stiffnessScale;
+
+  // 躯干与脊柱链：骨盆先动、腰滞后、胸再滞后，弯曲自然传导
+  stepSpring(P.hipX, g.hipX, dt, sc);
+  stepSpring(P.hipH, g.hipH, dt, sc);
+  if (pendingSuspVel) {
+    const chunk = pendingSuspVel * clamp(dt / 0.04, 0, 1);
+    P.hipSusp.vel += chunk;
+    pendingSuspVel -= chunk;
+    if (Math.abs(pendingSuspVel) < 0.5) pendingSuspVel = 0;
+  }
+  stepSpring(P.hipSusp, 0, dt, 1);
+  stepSpring(P.lean, g.lean, dt, sc);
+  stepSpring(P.spineLow, g.curve * 0.55 + P.lean.v * 0.22, dt, sc);
+  stepSpring(P.spineHigh, g.curve * 0.45 + P.lean.v * 0.18 + P.headDrop.v * 0.1, dt, sc);
+  stepSpring(P.twist, g.twist + (P.handRy.v - P.handLy.v) * 0.0012, dt, sc);
+  stepSpring(P.headTilt, g.headTilt, dt, sc);
+  stepSpring(P.headDrop, g.headDrop, dt, sc);
+  stepSpring(P.armPoleY, g.armPoleY, dt, 1);
+  stepSpring(P.legPoleY, g.legPoleY, dt, 1);
+  for (const key of ['smile', 'mouth', 'eyelid', 'brow', 'lookX', 'lookY']) {
+    stepSpring(P[key], g[key], dt, sc);
+  }
+  // 拉伸挤压：姿态目标 + 与竖直速度成比例（升得快拉得长、落得快压得扁）
+  const hipVelY = -jumpV - P.hipH.vel;
+  const squashTarget = g.squash + clamp(-hipVelY * 0.0003, -0.06, 0.06);
+  stepSpring(P.squash, squashTarget, dt, 1);
   P.eyelid.v = clamp(P.eyelid.v, 0, 1);
   P.mouth.v = clamp(P.mouth.v, 0, 1);
 
-  updateParticles(dt, now, ts);
-  joints = computeJoints();
+  // 手/头：世界坐标弹簧追随肩/颈锚点，躯干运动时天然滞后、停下过冲
+  const tp = torsoPoints(values());
+  // 手目标离肩太近时沿径向推出（摸下巴可以贴脸，但不能穿过肩点使 IK 奇异）
+  const handTarget = (sh, ox, oy) => {
+    const len = Math.hypot(ox, oy) || 0.001;
+    const minLen = 9;
+    const eff = len < minLen + 2.5
+      ? minLen + 2.5 - 2.5 * Math.exp(-(len - minLen) / 2.5) : len;
+    return { x: sh.x + ox / len * eff, y: sh.y + oy / len * eff };
+  };
+  const htL = handTarget(tp.shoulderL, g.handLx, g.handLy);
+  const htR = handTarget(tp.shoulderR, g.handRx, g.handRy);
+  stepSpring(P.handLx, htL.x, dt, sc);
+  stepSpring(P.handLy, htL.y, dt, sc);
+  stepSpring(P.handRx, htR.x, dt, sc);
+  stepSpring(P.handRy, htR.y, dt, sc);
+  // 手的实际位置也被肩点排斥，摆动路径绕开奇异点
+  for (const [sh, hx, hy] of [[tp.shoulderL, P.handLx, P.handLy], [tp.shoulderR, P.handRx, P.handRy]]) {
+    const dx = hx.v - sh.x;
+    const dy = hy.v - sh.y;
+    const d = Math.hypot(dx, dy) || 0.001;
+    if (d < 10.5) {
+      const push = (10.5 - d) * 2600 * dt;
+      hx.vel += dx / d * push;
+      hy.vel += dy / d * push;
+    }
+  }
+  const headAng = tp.a2 + P.headTilt.v * 0.7;
+  const drop = P.headDrop.v;
+  const headAnchorX = tp.neck.x + Math.sin(headAng) * (HEAD_R + 1.5) + drop * 3.5;
+  const headAnchorY = tp.neck.y - Math.cos(headAng) * (HEAD_R + 1.5) + drop * 6;
+  const headFactor = state === 'gaze' ? 1.7 : state === 'thinking' ? 1.2
+    : state === 'sleep' ? 0.7 : state === 'lose' ? 0.6 : 1;
+  stepSpring(P.headX, headAnchorX, dt, sc * headFactor);
+  stepSpring(P.headY, headAnchorY, dt, sc * headFactor);
+
+  // 脚掌锚定/迈步
+  updateFoot(feet.L, P.footLx, P.footLy, CX + g.footLx, g.footLiftL, g.footDropL, tp.hip, dt);
+  updateFoot(feet.R, P.footRx, P.footRy, CX + g.footRx, g.footLiftR, g.footDropR, tp.hip, dt);
 }
 
-// 两段骨骼 IK：root 关节、target 末端目标、l1/l2 骨长、pole 极向（肘/膝朝向）
+// 两段骨骼 IK：root 关节、target 末端、l1/l2 骨长、pole 极向（肘/膝朝向）。
+// 极向连续化：关节偏移取极向在骨骼垂线上的分量，骨骼转过极向时偏移平滑
+// 收至零再向另一侧展开（肘滚过骨骼线），不翻折弹跳；伸展/屈曲软限位，
+// 关节不锁死、不反折。
 function solveIK(rx, ry, tx, ty, l1, l2, poleX, poleY) {
   let dx = tx - rx;
   let dy = ty - ry;
-  let d = Math.hypot(dx, dy) || 0.001;
-  const maxD = l1 + l2 - 0.01;
-  if (d > maxD) { dx *= maxD / d; dy *= maxD / d; d = maxD; }
-  const ux = dx / d;
-  const uy = dy / d;
-  const a = (l1 * l1 - l2 * l2 + d * d) / (2 * d);
+  const dRaw = Math.hypot(dx, dy) || 0.001;
+  const ux = dx / dRaw;
+  const uy = dy / dRaw;
+  // 末端距离软钳制：接近伸直时渐近上限，保留一点弯曲，不锁死
+  const maxD = l1 + l2;
+  let d = dRaw;
+  if (d > maxD - 1.8) d = maxD - 1.8 * Math.exp(-(d - (maxD - 1.8)) / 1.8);
+  // 屈曲软限位：目标太近时按最小距离解算，肘/膝不反折
+  const minD = Math.abs(l1 - l2) + 4;
+  const dSolve = d < minD + 2 ? minD + 2 - 2 * Math.exp(-(d - minD) / 2) : d;
+  const a = (l1 * l1 - l2 * l2 + dSolve * dSolve) / (2 * dSolve);
   const h = Math.sqrt(Math.max(0, l1 * l1 - a * a));
-  // 极向在垂直于骨骼方向上的分量
-  let px = poleX - (poleX * ux + poleY * uy) * ux;
-  let py = poleY - (poleX * ux + poleY * uy) * uy;
-  const pl = Math.hypot(px, py) || 1;
-  px /= pl; py /= pl;
+  const pl = Math.hypot(poleX, poleY) || 1;
+  const px = poleX / pl;
+  const py = poleY / pl;
+  const dot = px * ux + py * uy;
+  const perpX = px - dot * ux;
+  const perpY = py - dot * uy;
+  const perpLen = Math.hypot(perpX, perpY); // = |sin(骨骼与极向夹角)|
+  const scale = h / Math.sqrt(perpLen * perpLen + 0.16); // 平滑收放，无拐点
   return {
-    joint: { x: rx + ux * a + px * h, y: ry + uy * a + py * h },
-    end: { x: rx + dx, y: ry + dy },
+    joint: { x: rx + ux * a + perpX * scale, y: ry + uy * a + perpY * scale },
+    end: { x: rx + ux * d, y: ry + uy * d },
   };
 }
 
-function computeJoints() {
-  const hipX = CX + P.hipX.v;
-  // 脚锚定地面：髋高由较低的那只脚决定，屈膝/坐下自动降低重心
-  const anchor = Math.max(P.footLy.v, P.footRy.v);
-  const hipY = GROUND - jumpH - anchor;
-  const lean = P.lean.v;
-  const upX = Math.sin(lean);
-  const upY = -Math.cos(lean);
-  const shoulder = { x: hipX + upX * TORSO, y: hipY + upY * TORSO };
-  const neck = { x: shoulder.x + upX * 3, y: shoulder.y + upY * 3 };
-  // 头：垂头时向前下方坠
-  const drop = P.headDrop.v;
-  const head = {
-    x: neck.x + upX * (HEAD_R + 2) + Math.sin(lean + P.headTilt.v) * 3 + drop * 3.5,
-    y: neck.y + upY * (HEAD_R + 2) + drop * 6.5,
-  };
-  const armL = solveIK(shoulder.x, shoulder.y,
-    shoulder.x + P.handLx.v, shoulder.y + P.handLy.v,
-    UPPER_ARM, FORE_ARM, -1, P.armPoleY.v);
-  const armR = solveIK(shoulder.x, shoulder.y,
-    shoulder.x + P.handRx.v, shoulder.y + P.handRy.v,
-    UPPER_ARM, FORE_ARM, 1, P.armPoleY.v);
-  const legL = solveIK(hipX, hipY, hipX + P.footLx.v, hipY + P.footLy.v,
-    THIGH, SHIN, -1, P.legPoleY.v);
-  const legR = solveIK(hipX, hipY, hipX + P.footRx.v, hipY + P.footRy.v,
-    THIGH, SHIN, 1, P.legPoleY.v);
+function computeJoints(v) {
+  const tp = torsoPoints(v);
+  const armL = solveIK(tp.shoulderL.x, tp.shoulderL.y, v.handLx, v.handLy,
+    UPPER_ARM, FORE_ARM, -0.8, v.armPoleY);
+  const armR = solveIK(tp.shoulderR.x, tp.shoulderR.y, v.handRx, v.handRy,
+    UPPER_ARM, FORE_ARM, 0.8, v.armPoleY);
+  const legL = solveIK(tp.hip.x, tp.hip.y, v.footLx, v.footLy,
+    THIGH, SHIN, -0.5, v.legPoleY);
+  const legR = solveIK(tp.hip.x, tp.hip.y, v.footRx, v.footRy,
+    THIGH, SHIN, 0.5, v.legPoleY);
   return {
-    hip: { x: hipX, y: hipY }, shoulder, neck, head,
+    hip: tp.hip, chest: tp.chest, shoulder: tp.shoulder, neck: tp.neck,
+    shoulderL: tp.shoulderL, shoulderR: tp.shoulderR,
+    head: { x: v.headX, y: v.headY },
     elbowL: armL.joint, handL: armL.end,
     elbowR: armR.joint, handR: armR.end,
     kneeL: legL.joint, footL: legL.end,
@@ -460,7 +740,7 @@ function spawnDust() {
       (Math.random() - 0.5) * 34, -4 - Math.random() * 12, 0.55, 2 + Math.random() * 2.4);
   }
 }
-function updateParticles(dt, now, ts) {
+function updateParticles(dt) {
   spawnAcc += dt;
   const head = joints ? joints.head : { x: CX, y: 40 };
   if (state === 'win' && spawnAcc > 0.09) {
@@ -476,8 +756,8 @@ function updateParticles(dt, now, ts) {
     spawnAcc = 0;
     spawn('zzz', head.x + 12, head.y - 8, 6.5, -13, 2.1, 10, 'Z');
   }
-  if (state === 'lose' && now >= sighAt) {
-    sighAt = now + 3400;
+  if (state === 'lose' && simNow >= sighAt) {
+    sighAt = simNow + 3400;
     for (let i = 0; i < 4; i++) {
       spawn('sigh', head.x + 8 + i * 3.4, head.y + 7 + i * 1.6,
         13 + i * 4, 3.5, 1.25, 2.6 + i * 1.5);
@@ -509,7 +789,20 @@ function limb(a, b, c, width) {
     ctx.stroke();
   }
 }
+function bar(a, b, width) {
+  for (const [style, w] of [['rgba(20,10,2,0.38)', width + 1.8], [ORANGE, width]]) {
+    ctx.strokeStyle = style;
+    ctx.lineWidth = w;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+  }
+}
 
+let renderSquash = 0;   // 插值后的拉伸挤压（绘制用）
+let renderHipX = 0;
+let renderTilt = 0;
 function draw() {
   if (!ctx || !joints) return;
   const cw = canvas.clientWidth;
@@ -538,12 +831,12 @@ function draw() {
   ctx.stroke();
   const shadowK = clamp(1 - jumpH / 70, 0.42, 1);
   ctx.beginPath();
-  ctx.ellipse(CX + P.hipX.v, GROUND + 2.5, 21 * shadowK, 4.2 * shadowK, 0, 0, Math.PI * 2);
+  ctx.ellipse(CX + renderHipX, GROUND + 2.5, 21 * shadowK, 4.2 * shadowK, 0, 0, Math.PI * 2);
   ctx.fillStyle = `rgba(0,0,0,${0.42 * shadowK})`;
   ctx.fill();
 
   // 拉伸挤压：绕地面缩放，横向反向补偿
-  const sy = 1 + clamp(P.squash.v, -0.22, 0.2);
+  const sy = 1 + clamp(renderSquash, -0.16, 0.14);
   const sx = 1 / Math.sqrt(sy);
   ctx.translate(CX, GROUND);
   ctx.scale(sx, sy);
@@ -554,28 +847,30 @@ function draw() {
   limb(j.hip, j.kneeL, j.footL, 6.2);
   ctx.globalAlpha = 1;
   limb(j.hip, j.kneeR, j.footR, 6.2);
-  // 躯干
-  limb(j.hip, { x: (j.hip.x + j.shoulder.x) / 2, y: (j.hip.y + j.shoulder.y) / 2 },
-    j.shoulder, 6.8);
+  // 躯干：骨盆-胸-肩线三节链，脊柱弯曲直接画出来
+  limb(j.hip, j.chest, j.shoulder, 6.8);
+  // 肩线（扭转时左右肩高低错开）
+  bar(j.shoulderL, j.shoulderR, 6);
 
-  // 手臂 + 手（小圆点）
+  // 手臂（远侧略暗）
   ctx.globalAlpha = 0.9;
-  limb(j.shoulder, j.elbowL, j.handL, 5.8);
+  limb(j.shoulderL, j.elbowL, j.handL, 5.8);
   ctx.globalAlpha = 1;
-  limb(j.shoulder, j.elbowR, j.handR, 5.8);
+  limb(j.shoulderR, j.elbowR, j.handR, 5.8);
 
   // 头：大号空心圆，纯橙色粗描边、无五官（表情靠头倾角与肢体动作传达）
-  const tilt = P.lean.v * 0.55 + P.headTilt.v;
+  const tilt = renderTilt;
   ctx.save();
   ctx.translate(j.head.x, j.head.y);
   ctx.rotate(tilt);
-  // 脖子（粗线，与躯干同色）
+  // 脖子（粗线，与躯干同色；头滞后时脖子自然拉长/倾斜）
+  const nx = (j.neck.x - j.head.x) * Math.cos(-tilt) - (j.neck.y - j.head.y) * Math.sin(-tilt);
+  const ny = (j.neck.x - j.head.x) * Math.sin(-tilt) + (j.neck.y - j.head.y) * Math.cos(-tilt);
   ctx.strokeStyle = 'rgba(20,10,2,0.38)';
   ctx.lineWidth = 8.4;
   ctx.beginPath();
   ctx.moveTo(0, HEAD_R - 3);
-  ctx.lineTo((j.neck.x - j.head.x) * Math.cos(-tilt) - (j.neck.y - j.head.y) * Math.sin(-tilt),
-    (j.neck.x - j.head.x) * Math.sin(-tilt) + (j.neck.y - j.head.y) * Math.cos(-tilt));
+  ctx.lineTo(nx, ny);
   ctx.stroke();
   ctx.strokeStyle = ORANGE;
   ctx.lineWidth = 6.6;
@@ -641,10 +936,13 @@ function drawParticles() {
 }
 
 // ---------------------------------------------------------------------------
-// 主循环 / 静态帧
+// 主循环：240Hz 固定步长累加器 + 快照插值渲染 / 静态帧
 // ---------------------------------------------------------------------------
 let rafId = 0;
 let lastFrameAt = 0;
+let accumulator = 0;
+let prevSnap = null;
+let currSnap = null;
 function loop(now) {
   rafId = requestAnimationFrame(loop);
   if (document.hidden) { lastFrameAt = now; return; }
@@ -652,9 +950,28 @@ function loop(now) {
   lastFrameAt = now;
   frameTimes.push(dtMs);
   if (frameTimes.length > 360) frameTimes.shift();
-  const dt = clamp(dtMs / 1000, 0.001, 0.05);
   const workT0 = performance.now();
-  update(dt, now);
+  // 累加器：帧间隔再抖，物理步长恒定；积压过多时丢弃多余时间防螺旋
+  accumulator += clamp(dtMs / 1000, 0, 0.06);
+  let guard = 0;
+  while (accumulator >= SIM_DT && guard < 16) {
+    prevSnap = currSnap;
+    stepPhysics(SIM_DT);
+    currSnap = values();
+    accumulator -= SIM_DT;
+    guard++;
+  }
+  if (guard >= 16) accumulator = 0;
+  if (!prevSnap) prevSnap = currSnap;
+  // 渲染插值：在最近两个物理快照之间按余量取姿态
+  const alpha = clamp(accumulator / SIM_DT, 0, 1);
+  const v = {};
+  for (const key in currSnap) v[key] = lerp(prevSnap[key], currSnap[key], alpha);
+  joints = computeJoints(v);
+  renderSquash = v.squash;
+  renderHipX = v.hipX;
+  renderTilt = (v.lean + v.spineLow + v.spineHigh) * 0.55 + v.headTilt;
+  updateParticles(clamp(dtMs / 1000, 0.001, 0.05));
   draw();
   workTimes.push(performance.now() - workT0);
   if (workTimes.length > 360) workTimes.shift();
@@ -663,8 +980,13 @@ function loop(now) {
       t: Math.round(now - sampling.t0),
       state,
       hipY: +joints.hip.y.toFixed(2),
+      headX: +joints.head.x.toFixed(2),
       headY: +joints.head.y.toFixed(2),
       handRy: +joints.handR.y.toFixed(2),
+      elbowRx: +joints.elbowR.x.toFixed(2),
+      elbowRy: +joints.elbowR.y.toFixed(2),
+      footLy: +joints.footL.y.toFixed(2),
+      footRy: +joints.footR.y.toFixed(2),
       jumpH: +jumpH.toFixed(2),
       squash: +P.squash.v.toFixed(3),
     });
@@ -674,6 +996,8 @@ function loop(now) {
 function startLoop() {
   if (REDUCED || rafId) return;
   lastFrameAt = 0;
+  accumulator = 0;
+  prevSnap = currSnap = values();
   rafId = requestAnimationFrame(loop);
 }
 function stopLoop() {
@@ -684,12 +1008,37 @@ function stopLoop() {
 function drawStatic() {
   // reduced-motion：把弹簧直接吸附到当前状态 t=0.6s 的姿态，只画一帧
   if (!ctx) return;
-  const g = poseTargets(0.6, 0.6, performance.now());
-  for (const key in P) { if (g[key] !== undefined) { P[key].v = g[key]; P[key].vel = 0; } }
+  nextJumpAt = Infinity; // 静态帧不做蓄力深蹲
+  const g = poseTargets(0.6, 0.6, simNow || performance.now());
   jumpH = 0;
+  jumpV = 0;
   airborne = false;
+  P.hipX.v = g.hipX; P.hipH.v = g.hipH; P.lean.v = g.lean;
+  P.spineLow.v = g.curve * 0.55 + g.lean * 0.22;
+  P.spineHigh.v = g.curve * 0.45 + g.lean * 0.18 + g.headDrop * 0.1;
+  P.twist.v = g.twist;
+  P.headTilt.v = g.headTilt; P.headDrop.v = g.headDrop;
+  P.armPoleY.v = g.armPoleY; P.legPoleY.v = g.legPoleY;
+  P.squash.v = g.squash;
+  for (const key of ['smile', 'mouth', 'eyelid', 'brow', 'lookX', 'lookY']) P[key].v = g[key];
+  P.footLx.v = CX + g.footLx; P.footLy.v = GROUND - g.footLiftL;
+  P.footRx.v = CX + g.footRx; P.footRy.v = GROUND - g.footLiftR;
+  feet.L.ax = P.footLx.v; feet.L.ay = P.footLy.v; feet.L.step = null;
+  feet.R.ax = P.footRx.v; feet.R.ay = P.footRy.v; feet.R.step = null;
+  const tp = torsoPoints(values());
+  P.handLx.v = tp.shoulderL.x + g.handLx; P.handLy.v = tp.shoulderL.y + g.handLy;
+  P.handRx.v = tp.shoulderR.x + g.handRx; P.handRy.v = tp.shoulderR.y + g.handRy;
+  const headAng = tp.a2 + P.headTilt.v * 0.7;
+  P.headX.v = tp.neck.x + Math.sin(headAng) * (HEAD_R + 1.5) + g.headDrop * 3.5;
+  P.headY.v = tp.neck.y - Math.cos(headAng) * (HEAD_R + 1.5) + g.headDrop * 6;
+  for (const key in P) P[key].vel = 0;
   particles = [];
-  joints = computeJoints();
+  const v = values();
+  joints = computeJoints(v);
+  renderSquash = v.squash;
+  renderHipX = v.hipX;
+  renderTilt = (v.lean + v.spineLow + v.spineHigh) * 0.55 + v.headTilt;
+  prevSnap = currSnap = v;
   draw();
 }
 
@@ -738,8 +1087,11 @@ export function initRobot() {
   bubble = root.querySelector('.rb-bubble');
   canvas = root.querySelector('canvas');
   ctx = canvas.getContext('2d');
-  stateStart = performance.now();
-  joints = computeJoints();
+  simNow = performance.now();
+  stateStart = simNow;
+  idleTiltAt = simNow + 2000;
+  idleLookAt = simNow + 1500;
+  joints = computeJoints(values());
 
   root.addEventListener('click', () => robotEvent('happy'));
 
@@ -753,7 +1105,7 @@ export function initRobot() {
     const dist = Math.hypot(dx, dy) || 1;
     gazeNear = dist < 340;
     const k = Math.min(1, dist / 200);
-    lookTarget = { x: dx / dist * k, y: dy / dist * k };
+    lookGoal = { x: dx / dist * k, y: dy / dist * k };
     refresh();
   }, { passive: true });
   window.addEventListener('pointerdown', () => { lastAction = Date.now(); refresh(); }, { passive: true });
@@ -800,7 +1152,7 @@ export function initRobot() {
   const blink = () => {
     if (!root || document.hidden || REDUCED) return;
     if (state === 'idle' || state === 'gaze' || state === 'groove' || state === 'talk') {
-      blinkUntil = performance.now() + (Math.random() < 0.16 ? 300 : 135);
+      blinkUntil = simNow + (Math.random() < 0.16 ? 300 : 135);
     }
   };
   blinkTimer = setInterval(blink, 3400);
@@ -815,15 +1167,17 @@ export function initRobot() {
 
   // 无害调试钩子：供本地验证逐状态截图/采样帧率与关节轨迹，不影响正常游玩
   window.__stickmanDebug = {
-    version: 'stickman-orange-1',
+    version: 'stickman-orange-2',
     setState: (name, holdMs = 6000) => setState(name, holdMs),
     clear: () => { stateUntil = 0; lastAction = Date.now(); refresh(); },
     forceSleep: () => { stateUntil = 0; lastAction = Date.now() - 61000; refresh(); },
-    setLook: (x, y) => { lookTarget = { x, y }; gazeNear = true; refresh(); },
+    setLook: (x, y) => { lookGoal = { x, y }; gazeNear = true; refresh(); },
     snapshot: () => ({
       state,
       jumpH: +jumpH.toFixed(2),
       squash: +P.squash.v.toFixed(3),
+      hipH: +P.hipH.v.toFixed(2),
+      airborne,
       joints: joints && JSON.parse(JSON.stringify(joints)),
     }),
     resetFrameStats: () => { frameTimes = []; workTimes = []; },

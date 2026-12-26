@@ -9,6 +9,10 @@ import {
   TECH_COST, TECH_MAX, BATTLE_THRESHOLD,
   createWorldGame, applyAction, reinforce, attack, endTurn, worldStatus,
   incomeFor, territoriesOf, settle, canTrade, tradeGain, truceActive,
+  PERSONALITIES, CAPITALIST_FACTIONS, tickWorld, advanceMonths, switchPlayer,
+  startSpectating, triggerDepression, triggerUprising, forceWorldWar,
+  factionInfo, allFactions, isCoastal, terrDistance, TRUCE_MONTHS,
+  AIR_COST, NAVY_COST, NUKE_COST, NUKE_TECH_REQ,
 } from '../shared/world.js';
 
 test('地图规模 71 块与相邻对称、全图连通', () => {
@@ -116,7 +120,7 @@ test('贸易：接壤未交战可通商，双方得益、扣筹备费、冷却�
   // 交战后两年内不可贸易
   const war = { ...s, hostility: { 'china|india': s.year } };
   assert.equal(canTrade(war, 'china', 'india'), false);
-  const cooled = { ...s, tradeCd: { 'china|india': s.year + TRADE_COOLDOWN } };
+  const cooled = { ...s, tradeCd: { 'china|india': s.tick + TRADE_COOLDOWN } };
   assert.equal(canTrade(cooled, 'china', 'india'), false);
 });
 
@@ -126,9 +130,11 @@ test('基建投资：花预备队永久 +收入，满级与无钱拒绝', () => 
   const incomeBefore = incomeFor(s, 'china');
   const r = applyAction(s, { type: 'invest', actor: 'china', to: 'china_east' });
   assert.equal(r.ok, true);
-  assert.equal(r.state.infra.china_east, 1);
+  assert.equal(r.state.infra.china_east, 0, '建造中未完工');
   assert.equal(r.state.reserves.china, 100 - INVEST_COST);
-  assert.ok(incomeFor(r.state, 'china') > incomeBefore, '收入提升');
+  const done = advanceMonths(r.state, 3).state;
+  assert.equal(done.infra.china_east, 1, '3 个月后完工');
+  assert.ok(incomeFor(done, 'china') > incomeBefore, '收入提升');
   assert.equal(applyAction(s, { type: 'invest', actor: 'china', to: 'usa_east' }).ok, false, '非己方拒绝');
   const maxed = { ...s, infra: { ...s.infra, china_east: INVEST_MAX } };
   assert.equal(applyAction(maxed, { type: 'invest', actor: 'china', to: 'china_east' }).ok, false);
@@ -141,8 +147,9 @@ test('科技投资：升级扣费、满级拒绝', () => {
   s = { ...s, reserves: { ...s.reserves, china: 100 } };
   const r = applyAction(s, { type: 'tech', actor: 'china' });
   assert.equal(r.ok, true);
-  assert.equal(r.state.tech.china, 1);
+  assert.equal(r.state.tech.china, 0, '研究中未完成');
   assert.equal(r.state.reserves.china, 100 - TECH_COST);
+  assert.equal(advanceMonths(r.state, 4).state.tech.china, 1, '4 个月后完成');
   const maxed = { ...s, tech: { ...s.tech, china: TECH_MAX } };
   assert.equal(applyAction(maxed, { type: 'tech', actor: 'china' }).ok, false);
 });
@@ -173,7 +180,7 @@ test('停战：达成后互不侵犯、命名事件入史；被拒退一半', ()
   assert.equal(r2.event.accepted, false);
   assert.equal(r2.state.reserves.china, 50 - Math.ceil(TRUCE_COST / 2));
   // 停战到期后可进攻
-  const expired = { ...r.state, year: s.year + TRUCE_YEARS };
+  const expired = { ...r.state, tick: s.tick + TRUCE_MONTHS };
   assert.equal(truceActive(expired, 'china', 'india'), false);
 });
 
@@ -201,7 +208,7 @@ test('重大事件命名：会战/首都陷落/枢纽易主/势力灭亡', () =>
     ...cap, owners: { ...cap.owners, japan_north: 'china' },
   };
   const r4 = applyAction(elim, { type: 'attack', actor: 'china', from: 'korea', to: 'japan_south', amount: 60 });
-  assert.ok(r4.event.eventNames.some((e) => e.kind === 'elimination' && e.zh === '日本灭亡'));
+  assert.ok(r4.event.eventNames.some((e) => e.kind === 'defeat' && e.zh === '日本战败（被中国所灭）'));
   assert.ok(r4.state.eventHistory.length >= 2, '事件入史');
 });
 
@@ -239,8 +246,10 @@ test('胜负判定：占 60% 获胜、全失判负、年限结算', () => {
   assert.equal(worldStatus({ ...s, owners }).winner, 'china');
   const none = { ...s.owners };
   for (const k of Object.keys(none)) if (none[k] === 'china') none[k] = 'usa';
-  assert.equal(worldStatus({ ...s, owners: none }).phase, 'finished');
-  const late = settle({ ...s, year: 2046 });
+  const fallen = worldStatus({ ...s, owners: none });
+  assert.equal(fallen.phase, 'playing', '玩家战败不直接终局，可旁观/换势力');
+  assert.equal(fallen.playerDefeated, true);
+  const late = settle({ ...s, year: 2046, tick: 240 });
   assert.equal(late.phase, 'finished');
   assert.ok(late.winner);
 });
@@ -262,5 +271,236 @@ test('整局模拟：玩家用新动作 + AI 对推 20 年不崩、终局可达'
     s = endTurn(s).state;
   }
   assert.ok(s.year > 2026);
+  for (const t of TERRITORIES) assert.ok(s.troops[t.id] >= 1, `${t.id} 驻军为 0`);
+});
+
+test('实时制：tick 推进月份、月收入到账、AI 同时行动、无需结束回合', () => {
+  let s = createWorldGame({ player: 'china', level: 2, seed: 42 });
+  const spent = { ...s, reserves: { ...s.reserves, china: 0 } };
+  const out = advanceMonths(spent, 12);
+  s = out.state;
+  assert.equal(s.tick, 12);
+  assert.equal(s.year, 2027);
+  assert.equal(s.month, 0);
+  assert.ok(s.reserves.china > 0, '月收入累积到账');
+  const kinds = new Set(out.reports.map((r) => r.kind));
+  assert.ok(kinds.has('attack') || kinds.has('reinforce') || kinds.has('trade'), 'AI 在时间流逝中行动');
+  // 确定性
+  const a = advanceMonths(createWorldGame({ player: 'usa', level: 4, seed: 99 }), 24).state;
+  const b = advanceMonths(createWorldGame({ player: 'usa', level: 4, seed: 99 }), 24).state;
+  assert.deepEqual(a.owners, b.owners);
+  assert.deepEqual(a.troops, b.troops);
+});
+
+test('进攻冷却：同一出发地 2 个月内不能连打', () => {
+  let s = createWorldGame({ player: 'china', seed: 7 });
+  s = { ...s, troops: { ...s.troops, china_east: 60, korea: 40 } };
+  const r1 = applyAction(s, { type: 'attack', actor: 'china', from: 'china_east', to: 'korea', amount: 10 });
+  assert.equal(r1.ok, true);
+  const r2 = applyAction(r1.state, { type: 'attack', actor: 'china', from: 'china_east', to: 'korea', amount: 10 });
+  assert.equal(r2.ok, false);
+  assert.equal(r2.reason, 'cooldown');
+  const later = advanceMonths(r1.state, 2).state;
+  assert.equal(applyAction(
+    { ...later, troops: { ...later.troops, china_east: 60 } },
+    { type: 'attack', actor: 'china', from: 'china_east', to: 'korea', amount: 5 }).ok, true);
+});
+
+test('AI 性格与资本主义判定', () => {
+  assert.ok(PERSONALITIES.china.aggression < PERSONALITIES.japan.aggression, '中国少进攻、日本扩张');
+  assert.ok(PERSONALITIES.china.retaliation > 1.5, '中国强力反击');
+  assert.ok(PERSONALITIES.japan.military > 0.9, '日本扩军优先');
+  assert.ok(PERSONALITIES.eu.trade > PERSONALITIES.russia.trade, '欧盟重贸易');
+  assert.deepEqual(CAPITALIST_FACTIONS, ['usa', 'eu', 'japan', 'india', 'brazil']);
+  for (const f of FACTIONS) {
+    assert.ok(PERSONALITIES[f.id].labelZh && PERSONALITIES[f.id].labelEn, f.id);
+    assert.ok(PERSONALITIES[f.id].descZh && PERSONALITIES[f.id].descEn, f.id);
+  }
+});
+
+test('空军：组建耗时、空袭非相邻目标、防空拦截字段', () => {
+  let s = createWorldGame({ player: 'china', seed: 5 });
+  s = { ...s, reserves: { ...s.reserves, china: 100 } };
+  const build = applyAction(s, { type: 'buildAir', actor: 'china' });
+  assert.equal(build.ok, true);
+  assert.equal(build.state.reserves.china, 100 - AIR_COST);
+  s = advanceMonths(build.state, 3).state;
+  assert.equal(s.air.china, 1, '3 个月后成军');
+  // 菲律宾与中国不相邻但在 3 跳航程内
+  assert.ok(terrDistance('china_south', 'philippines', 3) <= 3);
+  assert.ok(!ADJACENCY.china_south.includes('philippines'));
+  const before = s.troops.philippines;
+  const strike = applyAction(
+    { ...s, troops: { ...s.troops, philippines: 20 } },
+    { type: 'airstrike', actor: 'china', to: 'philippines' });
+  assert.equal(strike.ok, true);
+  assert.ok(strike.state.troops.philippines <= 20);
+  assert.equal(typeof strike.event.intercepted, 'boolean');
+  assert.ok(before > 0);
+  // 超航程拒绝（巴西）
+  assert.equal(applyAction(s, { type: 'airstrike', actor: 'china', to: 'brazil_south' }).ok, false);
+  // 冷却内不能连炸
+  assert.equal(applyAction(strike.state, { type: 'airstrike', actor: 'china', to: 'philippines' }).reason, 'cooldown');
+});
+
+test('海军：沿海限制、封锁港口、登陆非相邻沿海目标', () => {
+  let s = createWorldGame({ player: 'japan', seed: 5 });
+  s = { ...s, reserves: { ...s.reserves, japan: 100 } };
+  const build = applyAction(s, { type: 'buildNavy', actor: 'japan' });
+  assert.equal(build.ok, true);
+  assert.equal(build.state.reserves.japan, 100 - NAVY_COST);
+  s = advanceMonths(build.state, 4).state;
+  assert.equal(s.navy.japan, 1);
+  assert.equal(isCoastal('mongolia'), false);
+  assert.equal(isCoastal('korea'), true);
+  // 封锁内陆拒绝、封锁沿海敌港成功且收入受损
+  const war = { ...s, owners: { ...s.owners, korea: 'china', mongolia: 'china' } };
+  assert.equal(applyAction(war, { type: 'blockade', actor: 'japan', to: 'mongolia' }).reason, 'inland');
+  const incomeBefore = incomeFor(war, 'china');
+  const block = applyAction(war, { type: 'blockade', actor: 'japan', to: 'korea' });
+  assert.equal(block.ok, true);
+  assert.ok(incomeFor(block.state, 'china') < incomeBefore, '封锁削收入');
+  // 登陆：日本南部到菲律宾（非相邻、沿海、3 跳内）
+  const d = terrDistance('japan_south', 'philippines', 3);
+  assert.ok(d >= 2 && d <= 3, `距离 ${d}`);
+  const land = applyAction(
+    { ...s, troops: { ...s.troops, japan_south: 60, philippines: 2 } },
+    { type: 'landing', actor: 'japan', from: 'japan_south', to: 'philippines', amount: 40 });
+  assert.equal(land.ok, true);
+  assert.equal(land.event.captured, true);
+  assert.equal(land.state.owners.philippines, 'japan');
+  // 无海军不能登陆
+  const noNavy = { ...s, navy: { ...s.navy, japan: 0 } };
+  assert.equal(applyAction(noNavy,
+    { type: 'landing', actor: 'japan', from: 'japan_south', to: 'philippines', amount: 5 }).reason, 'noNavy');
+});
+
+test('核武器：科技门槛、研发耗时、打击后果与制裁', () => {
+  let s = createWorldGame({ player: 'usa', seed: 5 });
+  s = { ...s, reserves: { ...s.reserves, usa: 200 } };
+  assert.equal(applyAction(s, { type: 'researchNuke', actor: 'usa' }).reason, 'techReq');
+  s = { ...s, tech: { ...s.tech, usa: NUKE_TECH_REQ } };
+  const research = applyAction(s, { type: 'researchNuke', actor: 'usa' });
+  assert.equal(research.ok, true);
+  assert.equal(research.state.reserves.usa, 200 - NUKE_COST);
+  s = advanceMonths(research.state, 12).state;
+  assert.equal(s.nukes.usa, 1, '12 个月后研发成功');
+  const target = { ...s, troops: { ...s.troops, china_east: 50 },
+    infra: { ...s.infra, china_east: 3 } };
+  const incomeBefore = incomeFor(target, 'usa');
+  const launch = applyAction(target, { type: 'nukeLaunch', actor: 'usa', to: 'china_east' });
+  assert.equal(launch.ok, true);
+  assert.equal(launch.state.nukes.usa, 0);
+  assert.ok(launch.state.troops.china_east <= 10, '驻军重创');
+  assert.equal(launch.state.infra.china_east, 0);
+  assert.ok(launch.state.radiation.china_east > launch.state.tick, '辐射区');
+  assert.ok(incomeFor(launch.state, 'usa') < incomeBefore, '制裁削收入');
+  assert.ok(launch.event.eventNames.some((e) => e.kind === 'nuke' && e.zh.includes('核打击') && e.zh.includes('事件')));
+  assert.ok(launch.state.eventHistory.some((e) => e.kind === 'nuke'));
+});
+
+test('经济大萧条：预警/爆发/恢复阶段与资本主义判定', () => {
+  let s = createWorldGame({ player: 'china', seed: 5 });
+  const r = triggerDepression(s, 'usa');
+  assert.equal(r.ok, true);
+  s = r.state;
+  assert.equal(s.depression.phase, 'warning');
+  assert.ok(s.depression.affected.includes('usa'));
+  assert.ok(!s.depression.affected.includes('china'), '中国不直接爆发');
+  assert.ok(r.event.eventNames[0].zh.includes('事件'), '导火索命名');
+  const usaIncomeWarn = incomeFor(s, 'usa');
+  s = advanceMonths(s, 3).state;
+  assert.equal(s.depression.phase, 'crash');
+  assert.ok(incomeFor(s, 'usa') < usaIncomeWarn, '爆发期收入大跌');
+  s = advanceMonths(s, 12).state;
+  assert.equal(s.depression.phase, 'recovery');
+  s = advanceMonths(s, 6).state;
+  assert.equal(s.depression, null, '恢复后结束');
+  assert.ok(s.eventHistory.some((e) => e.kind === 'depression' && e.zh.includes('经济大萧条爆发')));
+  assert.ok(s.eventHistory.some((e) => e.kind === 'depressionEnd'));
+});
+
+test('世界大战：从第三次起命名、参战方、结束判定', () => {
+  let s = createWorldGame({ player: 'china', seed: 5 });
+  const r = forceWorldWar(s);
+  assert.equal(r.ok, true);
+  s = r.state;
+  assert.equal(s.worldWar.n, 3);
+  assert.ok(s.worldWar.participants.length >= 5);
+  assert.ok(r.event.eventNames.some((e) => e.zh.includes('第三次世界大战') && e.zh.includes('导火索')));
+  assert.ok(r.event.eventNames.some((e) => e.en.includes('Third World War')));
+  // 停火 7 个月后结束
+  s = { ...s, wars: {} };
+  const out = advanceMonths(s, 8);
+  assert.equal(out.state.worldWar, null);
+  assert.ok(out.state.eventHistory.some((e) => e.kind === 'worldwarEnd' && e.zh.includes('第三次世界大战结束')));
+});
+
+test('人民起义：叛军独立、新势力正式成立、进外交系统', () => {
+  let s = createWorldGame({ player: 'china', seed: 5 });
+  // 构造中国占领朝鲜半岛后起义
+  s = { ...s, owners: { ...s.owners, korea: 'china' }, troops: { ...s.troops, korea: 3 } };
+  const r = triggerUprising(s, 'korea');
+  assert.equal(r.ok, true);
+  s = r.state;
+  const rebelId = r.event.actor;
+  assert.ok(territoriesOf(s, rebelId).length >= 1);
+  assert.equal(s.owners.korea, rebelId);
+  assert.ok(factionInfo(s, rebelId).zh.includes('起义军'));
+  assert.ok(r.event.eventNames.some((e) => e.kind === 'uprising' && e.zh.includes('人民起义事件')));
+  // 站稳 12 个月后正式成立新势力（给足驻军防镇压，旁观模式让 AI 推进）
+  s = startSpectating({ ...s, troops: { ...s.troops, korea: 60 } });
+  s = advanceMonths(s, 13).state;
+  const info = factionInfo(s, rebelId);
+  if (territoriesOf(s, rebelId).length > 0) {
+    assert.equal(info.formal, true);
+    assert.ok(info.zh.includes('人民共和国') || info.zh.includes('共和国'));
+    assert.ok(info.en.length > 0 && !/[一-鿿]/.test(info.en), '英文名无中文');
+  }
+  assert.ok(allFactions(s).some((f) => f.id === rebelId));
+});
+
+test('战败登记与旁观/换势力', () => {
+  let s = createWorldGame({ player: 'japan', seed: 5 });
+  // 日本只剩南部，中国攻占之
+  s = { ...s, owners: { ...s.owners, japan_north: 'china', korea: 'china' },
+    troops: { ...s.troops, korea: 80, japan_south: 2 } };
+  const r = applyAction(s, { type: 'attack', actor: 'china', from: 'korea', to: 'japan_south', amount: 60 });
+  assert.equal(r.event.captured, true);
+  s = r.state;
+  assert.ok(s.defeated.japan && s.defeated.japan.by === 'china', '战败登记含被谁灭');
+  assert.equal(s.playerDefeated, true);
+  assert.equal(s.phase, 'playing', '不直接终局');
+  // 换势力继续操控
+  const switched = switchPlayer(s, 'usa');
+  assert.equal(switched.ok, true);
+  assert.equal(switched.state.player, 'usa');
+  assert.equal(switchPlayer(s, 'japan').ok, false, '不能换已战败势力');
+  // 旁观：时间继续、AI 操控全部
+  const spectating = startSpectating(s);
+  const out = advanceMonths(spectating, 6);
+  assert.equal(out.state.tick, s.tick + 6);
+  assert.equal(out.state.spectating, true);
+});
+
+test('导火索命名：和平期首次开战生成 XX 事件', () => {
+  let found = false;
+  for (let seed = 1; seed <= 40 && !found; seed++) {
+    let s = createWorldGame({ player: 'china', seed });
+    s = { ...s, troops: { ...s.troops, china_west: 60, india_north: 30 } };
+    const r = applyAction(s, { type: 'attack', actor: 'china', from: 'china_west', to: 'india_north', amount: 40 });
+    if (r.event.eventNames.some((e) => e.kind === 'incident' && e.zh.endsWith('事件'))) found = true;
+  }
+  assert.ok(found, '应能生成导火索事件');
+});
+
+test('实时整局模拟不崩：bot 玩家推进到结算', () => {
+  let s = createWorldGame({ player: 'brazil', level: 5, seed: 2026 });
+  let guard = 0;
+  while (s.phase === 'playing' && guard++ < 300) {
+    s = tickWorld(s, { botPlayer: true }).state;
+  }
+  assert.equal(s.phase, 'finished');
+  assert.ok(s.winner);
   for (const t of TERRITORIES) assert.ok(s.troops[t.id] >= 1, `${t.id} 驻军为 0`);
 });
