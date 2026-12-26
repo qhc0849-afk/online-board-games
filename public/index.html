@@ -6,8 +6,8 @@
 <meta name="description" content="棋友汇——在线五子棋、象棋、围棋、井字棋、国际象棋、跳棋、飞行棋真人对战、世界棋局沙盘推演：快速匹配、房间对战、人机对战、新手教程。">
 <title>棋友汇 · 在线棋类对战</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23111'/%3E%3Ccircle cx='12' cy='11' r='5' fill='%23444'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=20261219g">
-<link rel="stylesheet" href="seal-font.css?v=20261219g">
+<link rel="stylesheet" href="style.css?v=20261226b">
+<link rel="stylesheet" href="seal-font.css?v=20261226b">
 </head>
 <body>
 <!-- 入站加载动画（参考 JIEJOE 014 小蛇描边 + 019 斩切开屏思路，自己实现） -->
@@ -42,31 +42,124 @@
 </div>
 <script>
 (function(){
+  // 入站加载进度 = 真实里程碑加权，不用时间模拟推进。权重（合计 100）：
+  //   样式表 style.css + seal-font.css 各 5（共 10，按 resource 条目完成计）
+  //   document.fonts.ready 5，DOMContentLoaded 5
+  //   关键 JS 资源 55：下方 JS_KEYS 共 19 个具名文件（mqtt.min.js + app.js
+  //     及其静态 import 链，含传递依赖 dock.js 与 shared/world.js），
+  //     按已完成数/19 计；懒加载模块（world-map-data、gameover-img、
+  //     shared 棋类逻辑）不在分母内。新增静态 import 时须同步此清单。
+  //   obg:ready（app.js 初始化完成）25
+  // 完成条件：obg:ready 且关键资源齐且字体/DOM 就绪，或 window load
+  // （load 意味着子资源已全部结束，作为 app 异常时的替代完成信号）。
+  // 显示值只平滑追赶真实值、永不超过真实值；7s 兜底超时如实标记 timedOut。
   var el=document.getElementById('obg-loader');
   var reduced=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   var fromBlog=false; try{fromBlog=sessionStorage.getItem('obg_curtain')==='to-home';}catch(e){}
-  window.__obgLoader={shown:0,skipped:false,doneAt:0};
-  if(reduced||fromBlog){window.__obgLoader.skipped=true;el.remove();return;}
-  window.__obgLoader.shown=1;
+  var start=performance.now();
+  var L=window.__obgLoader={shown:0,skipped:false,doneAt:0,startedAt:start,
+    samples:[],milestones:{},timedOut:false,completedBy:'',resourceCount:0,
+    expectedResources:21,resources:{}};
+  if(reduced||fromBlog){L.skipped=true;el.remove();return;}
+  L.shown=1;
   var lang='zh'; try{var saved=localStorage.getItem('obg_lang');lang=saved?saved:((navigator.language||'zh').toLowerCase().indexOf('zh')===0?'zh':'en');}catch(e){}
   var title=lang==='en'?'Qiyouhui':'落子无悔';
   document.getElementById('ld-title').innerHTML=title.split('').map(function(c,i){return '<span style="animation-delay:'+(i*90)+'ms">'+c+'</span>';}).join('');
   document.getElementById('ld-sub').textContent=lang==='en'?'Setting up the board…':'正在摆棋盘…';
-  var pctEl=document.getElementById('ld-pct'),start=performance.now(),ready=false,pct=0,finished=false;
-  function markReady(){ready=true;}
-  window.addEventListener('obg:ready',markReady);
-  window.addEventListener('load',markReady);
-  function finish(){
-    if(finished)return;finished=true;pctEl.textContent='100%';
-    el.classList.add('done');window.__obgLoader.doneAt=performance.now();
+  var pctEl=document.getElementById('ld-pct');
+  var CSS_KEYS=['style.css','seal-font.css'];
+  var JS_KEYS=['mqtt.min.js','app.js','sound.js','boards.js','ai-chat.js',
+    'music.js','quotes.js','gameover-splash.js','home-fx.js','transition.js',
+    'robot.js','world.js','i18n.js','mqtt-room.js','room-host.js',
+    'tutorial.js','scenarios.js','dock.js','shared/world.js'];
+  var doneCss={},doneJs={},fontsDone=false,dclDone=false,readyDone=false,
+      loadDone=false,finished=false,shownVal=0,lastSampleT=-1e9;
+  function rel(){return Math.round(performance.now()-start);}
+  function count(o){var n=0;for(var k in o)if(o[k])n++;return n;}
+  function realPct(){
+    if(loadDone)return 100;
+    var p=count(doneCss)*5+(fontsDone?5:0)+(dclDone?5:0)
+      +count(doneJs)/JS_KEYS.length*55+(readyDone?25:0);
+    return Math.min(100,p);
+  }
+  function isComplete(){
+    return loadDone||(readyDone&&count(doneJs)>=JS_KEYS.length
+      &&count(doneCss)>=CSS_KEYS.length&&fontsDone&&dclDone);
+  }
+  function noteResource(name,responseEnd){
+    var path=name.split('?')[0];
+    // 最长后缀优先，避免 shared/world.js 被 world.js 误吞
+    var keys=CSS_KEYS.concat(JS_KEYS).sort(function(a,b){return b.length-a.length;});
+    for(var i=0;i<keys.length;i++){
+      var k=keys[i];
+      if(path.slice(-(k.length+1))==='/'+k||path===k){
+        var bucket=CSS_KEYS.indexOf(k)>=0?doneCss:doneJs;
+        if(!bucket[k]){
+          bucket[k]=true;
+          L.resources[k]=Math.round((responseEnd||performance.now())-start);
+          L.resourceCount=count(doneCss)+count(doneJs);
+          if(count(doneCss)>=CSS_KEYS.length&&!L.milestones.css)L.milestones.css=rel();
+          if(count(doneJs)>=JS_KEYS.length&&!L.milestones.resources)L.milestones.resources=rel();
+        }
+        return;
+      }
+    }
+  }
+  try{
+    performance.getEntriesByType('resource').forEach(function(e){noteResource(e.name,e.responseEnd);});
+  }catch(e){}
+  try{
+    new PerformanceObserver(function(list){
+      list.getEntries().forEach(function(e){noteResource(e.name,e.responseEnd);});
+    }).observe({type:'resource',buffered:true});
+  }catch(e){}
+  if(document.fonts&&document.fonts.ready){
+    document.fonts.ready.then(function(){fontsDone=true;L.milestones.fonts=rel();});
+  }else{fontsDone=true;L.milestones.fonts=rel();}
+  if(document.readyState!=='loading'){dclDone=true;L.milestones.domContentLoaded=rel();}
+  else document.addEventListener('DOMContentLoaded',function(){
+    dclDone=true;L.milestones.domContentLoaded=rel();
+  });
+  window.addEventListener('obg:ready',function(){
+    if(readyDone)return;readyDone=true;L.milestones.ready=rel();
+    // ready 由 app.js 初始化末尾发出，静态 import 链必然已全部执行完；
+    // 若个别 resource 条目被浏览器合并/丢弃，按此事实补齐 JS 资源计数。
+    JS_KEYS.forEach(function(k){if(!doneJs[k]){doneJs[k]=true;L.resources[k]=rel();}});
+    L.resourceCount=count(doneCss)+count(doneJs);
+    if(!L.milestones.resources)L.milestones.resources=rel();
+  });
+  window.addEventListener('load',function(){
+    if(loadDone)return;loadDone=true;L.milestones.load=rel();
+  });
+  var MIN_SHOW=200,TIMEOUT=7000; // MIN_SHOW 仅防一闪而过，非假等待
+  function finish(by){
+    if(finished)return;finished=true;
+    L.completedBy=by;L.timedOut=(by==='timeout');
+    if(by==='timeout')L.realAtTimeout=Math.round(realPct()*10)/10;
+    shownVal=100;pctEl.textContent='100%';
+    L.samples.push({t:rel(),shown:100,real:Math.round(realPct()*10)/10});
+    el.classList.add('done');L.doneAt=performance.now();
     setTimeout(function(){el.remove();},650);
   }
-  function tick(now){
-    var t=now-start;
-    var target=ready?100:Math.min(90,t/9);
-    pct+=(target-pct)*0.22; if(ready&&pct>99.4)pct=100;
-    pctEl.textContent=Math.floor(pct)+'%';
-    if((ready&&t>=650)||t>=2600){finish();return;}
+  var lastTick=performance.now();
+  function tick(){
+    if(finished)return;
+    var now=performance.now(),t=now-start,real=realPct();
+    // 平滑追赶（时间常数 35ms，与帧率无关）但不超过真实值
+    var dt=Math.min(250,now-lastTick);lastTick=now;
+    shownVal+=(real-shownVal)*(1-Math.exp(-dt/35));
+    if(real-shownVal<1.2)shownVal=real;
+    if(shownVal>real)shownVal=real;
+    var shownInt=Math.floor(shownVal);
+    pctEl.textContent=shownInt+'%';
+    if(t-lastSampleT>=40||shownInt!==tick.lastShown){
+      L.samples.push({t:Math.round(t),shown:shownInt,real:Math.round(real*10)/10});
+      lastSampleT=t;tick.lastShown=shownInt;
+    }
+    if(isComplete()&&shownVal>=100&&t>=MIN_SHOW){
+      finish(loadDone&&!readyDone?'load':'ready');return;
+    }
+    if(t>=TIMEOUT){finish('timeout');return;}
     requestAnimationFrame(tick);
   }
   requestAnimationFrame(tick);
@@ -337,6 +430,6 @@
 <div id="modal-root" hidden></div>
 <div id="toast-root" aria-live="polite"></div>
 <script src="mqtt.min.js"></script>
-<script type="module" src="app.js?v=20261219g"></script>
+<script type="module" src="app.js?v=20261226b"></script>
 </body>
 </html>
