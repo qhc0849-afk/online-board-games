@@ -1,10 +1,16 @@
 // world.js —— 世界棋局核心逻辑（2026-12-19 新增；2026-12-26 71 领地大改；
 // 2026-12-26 晚实时制重构：1 tick = 1 游戏月，时间连续流逝，AI 各势力按性格
 // 错峰思考同时发展；新增空军/海军/核武器、经济大萧条、世界大战、人民起义
-// 与新势力、导火索事件命名、战败提示与旁观/换势力）。纯函数、零依赖；
+// 与新势力、导火索事件命名、战败提示与旁观/换势力；2026-12-26 晚新增
+// 6 个国家势力至 14 个：加拿大/英国/土耳其/韩国/印度尼西亚/澳大利亚，
+// 起始领地从中立领地划出，71 块总数与地图轮廓/相邻不变）。纯函数、零依赖；
 // 随机数走 state.rngState（确定性 LCG），可单测复现。所有动作走 applyAction
 // 统一入口，时间推进走 tickWorld，返回事件描述供 UI 动画与战报。
 // 兼容层：endTurn = 推进 12 个月（旧测试/调用方），UI 已无结束回合按钮。
+// 终局评析（2026-12-26 晚）：applyAction 统一计数各势力与真人玩家的动作
+// （state.stats / state.humanStats），tickWorld 每年采样领地走势
+// （state.landHistory）；worldReviewData/buildWorldReviewPrompt/
+// localWorldReview 供结算页 AI 评析与本地兜底共用同一份本局数据。
 
 export const WORLD_START_YEAR = 2026;
 export const WORLD_END_YEAR = 2045;
@@ -21,6 +27,12 @@ export const FACTIONS = [
   { id: 'brazil', zh: '巴西', en: 'Brazil', color: '#27ae60', trait: 'neutral', traitZh: '南美霸主：进攻中立领地 +20%', traitEn: 'South America: +20% vs neutrals' },
   { id: 'japan', zh: '日本', en: 'Japan', color: '#eb7fb0', trait: 'island', traitZh: '岛链防线：本土防守 +50%、全境 +15%', traitEn: 'Island chain: +50% home defense, +15% elsewhere' },
   { id: 'au', zh: '非洲联盟', en: 'African Union', color: '#2fd4c4', trait: 'growth2', traitZh: '大陆崛起：收入随领地增长（封顶 +4）', traitEn: 'Rising continent: income scales with land (max +4)' },
+  { id: 'canada', zh: '加拿大', en: 'Canada', color: '#d90452', trait: 'alliance', traitZh: '北境同盟：收入 +2、防守 +20%', traitEn: 'Northern alliance: +2 income, +20% defense' },
+  { id: 'uk', zh: '英国', en: 'United Kingdom', color: '#4a6fa5', trait: 'finance', traitZh: '海洋金融：收入 +3、本土防守 +40%', traitEn: 'Maritime finance: +3 income, +40% home defense' },
+  { id: 'turkey', zh: '土耳其', en: 'Turkey', color: '#b87333', trait: 'straits', traitZh: '海峡枢纽：收入 +3、贸易收益 +2、本土防守 +40%', traitEn: 'Straits hub: +3 income, +2 trade gain, +40% home defense' },
+  { id: 'korea', zh: '韩国', en: 'South Korea', color: '#4361ee', trait: 'semiconductor', traitZh: '半导体强国：收入 +3、本土防守 +40%', traitEn: 'Semiconductor power: +3 income, +40% home defense' },
+  { id: 'indonesia', zh: '印度尼西亚', en: 'Indonesia', color: '#7cb342', trait: 'archipelago', traitZh: '群岛海权：收入 +2、进攻沿海领地 +15%', traitEn: 'Archipelago sea power: +2 income, +15% attacking coastal lands' },
+  { id: 'australia', zh: '澳大利亚', en: 'Australia', color: '#c0a062', trait: 'resources', traitZh: '资源出口：收入 +2、防守 +15%', traitEn: 'Resource exports: +2 income, +15% defense' },
 ];
 export const NEUTRAL = 'neutral';
 export const NEUTRAL_COLOR = '#5a5348';
@@ -60,29 +72,56 @@ export const PERSONALITIES = {
     labelZh: '区域合作 · 大陆整合', labelEn: 'Regional cooperation · Continental unity',
     descZh: '区域合作：优先整合非洲大陆中立领地，贸易与外交并重。',
     descEn: 'Regional cooperation: integrates neutral African lands first, balancing trade and diplomacy.' },
+  canada: { aggression: 0.30, neutralFocus: 0.70, defense: 0.8, economy: 0.85, trade: 0.9, diplomacy: 0.95, military: 0.4, nuke: 0.03, retaliation: 0.9, intervention: 0.35,
+    labelZh: '和平同盟 · 多边外交', labelEn: 'Peaceful alliance · Multilateral diplomacy',
+    descZh: '和平同盟：极少主动开战，重贸易、多边外交与停战，靠同盟与纵深守住北境。',
+    descEn: 'Peaceful alliance: rarely starts wars, favours trade, multilateral diplomacy and truces, and holds the north through alliances and depth.' },
+  uk: { aggression: 0.50, neutralFocus: 0.55, defense: 0.75, economy: 0.9, trade: 0.95, diplomacy: 0.8, military: 0.7, nuke: 0.35, retaliation: 1.1, intervention: 0.65,
+    labelZh: '海洋同盟 · 全球金融', labelEn: 'Maritime alliance · Global finance',
+    descZh: '海洋同盟：以金融贸易立国，海空军优先，愿为同盟与秩序干预远方，核威慑不弃。',
+    descEn: 'Maritime alliance: built on finance and trade, prioritises air and naval power, intervenes abroad for allies and order, and keeps its nuclear deterrent.' },
+  turkey: { aggression: 0.58, neutralFocus: 0.55, defense: 0.8, economy: 0.6, trade: 0.7, diplomacy: 0.55, military: 0.85, nuke: 0.2, retaliation: 1.25, intervention: 0.55,
+    labelZh: '区域扩张 · 两边下注', labelEn: 'Regional expansion · Hedging both ways',
+    descZh: '区域扩张、两边下注：在欧亚之间扩张势力范围，既通商也扩军，谁强就与谁谈条件。',
+    descEn: 'Regional expansion and hedging: extends its sphere between Europe and Asia, trading and arming at once, and bargains with whoever is strongest.' },
+  korea: { aggression: 0.40, neutralFocus: 0.45, defense: 0.95, economy: 0.9, trade: 0.85, diplomacy: 0.7, military: 0.75, nuke: 0.12, retaliation: 1.45, intervention: 0.2,
+    labelZh: '对朝防御 · 同盟威慑', labelEn: 'Peninsula defense · Alliance deterrence',
+    descZh: '对朝防御、同盟威慑：本土防守拉满、重经济与贸易，不主动挑起战争，被侵犯则强力反击。',
+    descEn: 'Peninsula defense and alliance deterrence: maximal home defense, economy and trade first, never starts a war lightly, but retaliates hard when invaded.' },
+  indonesia: { aggression: 0.42, neutralFocus: 0.75, defense: 0.65, economy: 0.8, trade: 0.85, diplomacy: 0.85, military: 0.55, nuke: 0.04, retaliation: 0.85, intervention: 0.1,
+    labelZh: '海洋不结盟 · 区域枢纽', labelEn: 'Maritime non-alignment · Regional hub',
+    descZh: '海洋不结盟：不站队大国之争，以群岛海权与贸易枢纽整合东南亚中立地带。',
+    descEn: 'Maritime non-alignment: stays out of great-power blocs and integrates neutral Southeast Asia through archipelago sea power and trade.' },
+  australia: { aggression: 0.38, neutralFocus: 0.70, defense: 0.8, economy: 0.85, trade: 0.85, diplomacy: 0.85, military: 0.6, nuke: 0.05, retaliation: 0.95, intervention: 0.45,
+    labelZh: '同盟防御 · 南太门户', labelEn: 'Alliance defense · South Pacific gateway',
+    descZh: '同盟防御：靠同盟与海空军守住南太平洋门户，重贸易与资源出口，不主动扩张大陆。',
+    descEn: 'Alliance defense: guards the South Pacific gateway with allies and air-naval power, lives on trade and resource exports, and does not push onto continents.' },
 };
 export const DEFAULT_PERSONALITY = { aggression: 0.55, neutralFocus: 0.5, defense: 0.6, economy: 0.5, trade: 0.5, diplomacy: 0.45, military: 0.6, nuke: 0.25, retaliation: 1.0, intervention: 0.25,
   labelZh: '解放阵线', labelEn: 'Liberation front',
   descZh: '起义新势力：优先巩固起义成果、收复故土，军事与外交并行。',
   descEn: 'A risen power: consolidates its uprising and reclaims its homeland, mixing arms and diplomacy.' };
 
-// 资本主义国家判定（大萧条规则写明）：市场经济主导的美国/欧盟/日本/印度/巴西；
-// 中国（国家主导）、俄罗斯（能源国家资本）、非洲联盟（区域联盟）不直接爆发，
-// 但可被贸易连锁波及。
-export const CAPITALIST_FACTIONS = ['usa', 'eu', 'japan', 'india', 'brazil'];
+// 资本主义国家判定（大萧条规则写明）：市场经济主导的美国/欧盟/日本/印度/
+// 巴西/加拿大/英国/韩国/澳大利亚/印度尼西亚/土耳其；中国（国家主导）、
+// 俄罗斯（能源国家资本）、非洲联盟（区域联盟）不直接爆发，但可被贸易连锁波及。
+export const CAPITALIST_FACTIONS = ['usa', 'eu', 'japan', 'india', 'brazil',
+  'canada', 'uk', 'korea', 'australia', 'indonesia', 'turkey'];
 
 // 平衡系数（吸收 2026-12-21 草案 v2 教训；实时制按 bot 模拟再调，见
 // proactivity/20261226-rt/world/REPORT.md）。AI 收入与思考节奏按难度缩放，
 // 玩家防守/进攻/收入补偿只作用于玩家本人。
-export const AI_INCOME_SCALE = [0.82, 0.88, 0.94, 1.00, 1.06]; // L1..L5
+export const AI_INCOME_SCALE = [0.80, 0.86, 0.92, 0.98, 1.05]; // 14 势力后下调：AI 数量变多、集体更强 // L1..L5
 export const AI_THINK_MONTHS = [7.0, 5.6, 4.6, 3.7, 3.0]; // AI 平均思考间隔（月）
 export const PLAYER_DEFENSE_BONUS = [1.35, 1.25, 1.16, 1.08, 1.02];
 export const PLAYER_ATTACK_BONUS = [1.08, 1.05, 1.02, 1.00, 0.98];
 export const PLAYER_INCOME_COMP = {
-  china: 0.98, usa: 0.96, russia: 1.08, eu: 0.86, india: 1.08, brazil: 1.16, japan: 1.35, au: 0.88,
+  china: 1.06, usa: 1.08, russia: 1.02, eu: 0.82, india: 1.08, brazil: 1.08, japan: 1.45, au: 0.80,
+  canada: 1.45, uk: 1.30, turkey: 1.30, korea: 1.55, indonesia: 1.55, australia: 1.30,
 };
 export const PLAYER_LEVEL_COMP = [1, 1, 1.06, 1.30, 1.45]; // L4/L5 补贴
-export const PLAYER_GARRISON_COMP = { china: 6, usa: 4, russia: 4, india: 3, japan: 8, brazil: 6 };
+export const PLAYER_GARRISON_COMP = { china: 6, usa: 4, russia: 4, india: 3, japan: 12, brazil: 6,
+  canada: 8, uk: 10, turkey: 10, korea: 8, indonesia: 8, australia: 8 };
 
 // 动作规则常量（时间单位：月）
 export const TRADE_COST = 2;
@@ -111,7 +150,8 @@ export const RADIATION_MONTHS = 24; export const SANCTION_MONTHS = 12;
 export const DEPRESSION_WARN_MONTHS = 3;
 export const DEPRESSION_CRASH_MONTHS = 12;
 export const DEPRESSION_RECOVER_MONTHS = 6;
-export const WORLD_WAR_MIN_FACTIONS = 5; // 至少 5 个势力卷入互战触发世界大战
+export const WORLD_WAR_MIN_FACTIONS = 8; // 至少 7 个势力卷入互战触发世界大战
+export const WORLD_WAR_MIN_ORIGINAL = 8; // 其中至少 8 个为原势力（14 势力后由 6 上调，见下）
 export const REBEL_COLORS = ['#ff8c42', '#c0ca33', '#26a69a', '#ab47bc', '#ef5350', '#5c6bc0', '#d4a017', '#78909c'];
 // 内陆领地（海军不可用：不能在此建舰队、封锁或登陆）
 export const INLAND_TERRITORIES = new Set([
@@ -140,8 +180,8 @@ const T = (id, zh, en, cx, cy, owner, troops, income, flags = {}) => ({
 });
 export const TERRITORIES = [
   T('alaska', '阿拉斯加', 'Alaska', 78, 68, 'usa', 6, 1),
-  T('canada_west', '加拿大西部', 'Western Canada', 172, 97, 'neutral', 5, 2),
-  T('canada_east', '加拿大东部', 'Eastern Canada', 272, 115, 'neutral', 5, 2),
+  T('canada_west', '加拿大西部', 'Western Canada', 172, 97, 'canada', 11, 2),
+  T('canada_east', '加拿大东部', 'Eastern Canada', 272, 115, 'canada', 13, 2, {capital:true}),
   T('greenland', '格陵兰', 'Greenland', 386, 43, 'neutral', 3, 1),
   T('usa_west', '美国西部', 'US West', 175, 158, 'usa', 11, 2),
   T('usa_central', '美国中部', 'US Central', 231, 162, 'usa', 11, 2),
@@ -157,7 +197,7 @@ export const TERRITORIES = [
   T('argentina_south', '巴塔哥尼亚', 'Patagonia', 308, 461, 'neutral', 3, 1),
   T('chile', '智利', 'Chile', 304, 421, 'neutral', 4, 1),
   T('iceland', '冰岛', 'Iceland', 450, 68, 'neutral', 3, 1),
-  T('britain', '英伦诸岛', 'British Isles', 494, 110, 'neutral', 6, 2, {hub:true}),
+  T('britain', '英伦诸岛', 'British Isles', 494, 110, 'uk', 16, 3, {capital:true, hub:true}),
   T('iberia', '伊比利亚', 'Iberia', 489, 158, 'eu', 9, 2),
   T('france_benelux', '法兰西与低地', 'France & Benelux', 506, 133, 'eu', 12, 3, {capital:true}),
   T('germany_central', '中欧', 'Central Europe', 531, 121, 'eu', 12, 3),
@@ -178,7 +218,7 @@ export const TERRITORIES = [
   T('india_central', '印度中部', 'Central India', 717, 232, 'india', 11, 2),
   T('india_south', '印度南部', 'Southern India', 715, 263, 'india', 10, 2),
   T('bengal_himalaya', '孟加拉与喜马拉雅', 'Bengal & Himalayas', 747, 212, 'neutral', 5, 2),
-  T('turkey', '土耳其', 'Turkey', 592, 162, 'neutral', 7, 2, {hub:true}),
+  T('turkey', '土耳其', 'Turkey', 592, 162, 'turkey', 19, 3, {capital:true, hub:true}),
   T('levant', '黎凡特与两河', 'Levant & Mesopotamia', 611, 184, 'neutral', 6, 2),
   T('arabia', '阿拉伯半岛', 'Arabia', 625, 216, 'neutral', 6, 2),
   T('iran', '波斯', 'Persia', 647, 187, 'neutral', 7, 2),
@@ -198,15 +238,15 @@ export const TERRITORIES = [
   T('china_north', '中国北部', 'Northern China', 811, 158, 'china', 12, 2),
   T('china_east', '中国东部', 'Eastern China', 828, 191, 'china', 14, 3, {capital:true}),
   T('china_south', '中国南部', 'Southern China', 794, 205, 'china', 12, 2),
-  T('korea', '朝鲜半岛', 'Korea', 854, 167, 'neutral', 6, 2),
+  T('korea', '朝鲜半岛', 'Korea', 854, 167, 'korea', 16, 3, {capital:true}),
   T('japan_north', '日本北部', 'Northern Japan', 892, 157, 'japan', 10, 2),
   T('japan_south', '日本南部', 'Southern Japan', 872, 178, 'japan', 13, 3, {capital:true, hub:true}),
   T('se_asia_mainland', '中南半岛', 'Mainland SE Asia', 781, 241, 'neutral', 7, 2),
-  T('malaysia', '马来群岛西部', 'Western Malay Archipelago', 789, 295, 'neutral', 6, 2, {hub:true}),
-  T('indonesia_east', '印尼东部', 'Eastern Indonesia', 850, 313, 'neutral', 5, 2),
+  T('malaysia', '马来群岛西部', 'Western Malay Archipelago', 789, 295, 'indonesia', 11, 2, {capital:true, hub:true}),
+  T('indonesia_east', '印尼东部', 'Eastern Indonesia', 850, 313, 'indonesia', 9, 2),
   T('philippines', '菲律宾', 'Philippines', 839, 256, 'neutral', 5, 2),
-  T('australia_west', '澳大利亚西部', 'Western Australia', 839, 392, 'neutral', 5, 2),
-  T('australia_east', '澳大利亚东部', 'Eastern Australia', 906, 392, 'neutral', 6, 2),
+  T('australia_west', '澳大利亚西部', 'Western Australia', 839, 392, 'australia', 9, 2),
+  T('australia_east', '澳大利亚东部', 'Eastern Australia', 906, 392, 'australia', 11, 2, {capital:true}),
   T('new_guinea', '新几内亚', 'New Guinea', 903, 322, 'neutral', 4, 1),
   T('pacific_islands', '太平洋诸岛', 'Pacific Islands', 978, 346, 'neutral', 3, 1, {hub:true}),
   T('new_zealand', '新西兰', 'New Zealand', 978, 454, 'neutral', 3, 1),
@@ -301,6 +341,16 @@ function nextRand(state) {
   state.rngState = (Math.imul(state.rngState, 1103515245) + 12345) >>> 0;
   return ((state.rngState >>> 9) % 100000) / 100000;
 }
+/** 动作计数空表（评析用）：进攻/攻占/贸易/停战/基建科技/空海核等。 */
+export function emptyWorldStats() {
+  return {
+    attack: 0, landing: 0, captured: 0, repelled: 0, lostTerritories: 0,
+    airstrike: 0, blockade: 0, nukeLaunch: 0,
+    trade: 0, truce: 0, truceRefused: 0,
+    invest: 0, tech: 0, buildAir: 0, buildNavy: 0, researchNuke: 0,
+    reinforce: 0, reinforceTroops: 0, defeatsInflicted: 0,
+  };
+}
 function clone(state) {
   return {
     ...state,
@@ -332,6 +382,11 @@ function clone(state) {
     worldWar: state.worldWar ? { ...state.worldWar, participants: state.worldWar.participants.slice() } : null,
     eventHistory: state.eventHistory.slice(),
     log: state.log.slice(),
+    stats: Object.fromEntries(Object.entries(state.stats || {})
+      .map(([k, v]) => [k, { ...emptyWorldStats(), ...v }])),
+    humanStats: { ...emptyWorldStats(), ...(state.humanStats || {}) },
+    landHistory: (state.landHistory || []).map((h) => ({ ...h, lands: { ...h.lands } })),
+    playerPath: (state.playerPath || []).map((p) => ({ ...p })),
   };
 }
 const pairKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
@@ -383,12 +438,16 @@ export function createWorldGame(options = {}) {
     depression: null, lastDepressionTick: -999,
     worldWar: null, worldWarCount: 0, lastWorldWarEndTick: -999,
     lastUprisingTick: -999, rebelSeq: 0,
-    spectating: false, playerDefeated: false,
+    spectating: false, playerDefeated: false, spectateSinceTick: null,
     rngState: (options.seed || 20261219) >>> 0,
     phase: 'playing', winner: null, reason: '',
     eventHistory: [], log: [],
+    stats: Object.fromEntries(FACTIONS.map((f) => [f.id, emptyWorldStats()])),
+    humanStats: emptyWorldStats(),
+    landHistory: [], playerPath: [{ faction: player, tick: 0 }],
   };
   for (const f of FACTIONS) state.reserves[f.id] = incomeFor(state, f.id);
+  state.landHistory.push(landSample(state));
   return state;
 }
 
@@ -403,6 +462,12 @@ export function territoriesOf(state, faction) {
 }
 export function totalTroops(state, faction) {
   return territoriesOf(state, faction).reduce((s, id) => s + state.troops[id], 0);
+}
+/** 领地走势采样点：各势力当前领地数（开局、每年 1 月、终局各记一次）。 */
+function landSample(state) {
+  const lands = {};
+  for (const f of allFactions(state)) lands[f.id] = territoriesOf(state, f.id).length;
+  return { tick: state.tick, year: state.year, month: state.month + 1, lands };
 }
 /** 相邻跳数距离（预计算全图 BFS 缓存）。 */
 const DIST = (() => {
@@ -450,6 +515,9 @@ export function incomeFor(state, faction) {
   if (trait === 'trade') base += Math.floor(ids.length / 2);
   if (trait === 'growth') base += 3;
   if (trait === 'growth2') base += Math.min(4, Math.floor(ids.length * ids.length / 8));
+  if (trait === 'alliance' || trait === 'resources') base += 2;
+  if (trait === 'finance' || trait === 'semiconductor' || trait === 'straits') base += 3;
+  if (trait === 'archipelago') base += 2;
   if (faction === state.player && !state.spectating) {
     base = Math.round(base * (PLAYER_INCOME_COMP[faction] || 1.1) * PLAYER_LEVEL_COMP[state.level - 1]);
   } else if (FACTION_BY_ID[faction]) {
@@ -470,6 +538,7 @@ function attackMod(state, faction, targetId) {
   if (trait === 'attack') m += 0.12;
   if (faction === state.player && !state.spectating) m *= PLAYER_ATTACK_BONUS[state.level - 1];
   if (trait === 'neutral' && state.owners[targetId] === NEUTRAL) m += 0.20;
+  if (trait === 'archipelago' && isCoastal(targetId)) m += 0.15;
   if (state.depression && state.depression.phase === 'crash'
     && state.depression.affected.includes(faction)) m *= 0.85; // 萧条战斗力下降
   return m;
@@ -480,6 +549,11 @@ function defenseMod(state, faction, terrId) {
   let m = 1 + 0.04 * (state.tech[faction] || 0);
   if (trait === 'defense') m += 0.30;
   if (trait === 'island') m += (terrId === 'japan_south' || terrId === 'japan_north') ? 0.50 : 0.15;
+  if (trait === 'alliance') m += 0.20;
+  if (trait === 'resources') m += 0.15;
+  if (trait === 'finance') m += terrId === 'britain' ? 0.40 : 0.10;
+  if (trait === 'semiconductor') m += terrId === 'korea' ? 0.40 : 0.10;
+  if (trait === 'straits') m += terrId === 'turkey' ? 0.40 : 0.10;
   if (faction === state.player && !state.spectating) m *= PLAYER_DEFENSE_BONUS[state.level - 1];
   if (state.depression && state.depression.phase === 'crash'
     && state.depression.affected.includes(faction)) m *= 0.85;
@@ -505,6 +579,8 @@ export function recentlyHostile(state, a, b) {
 export function tradeGain(state, a, b) {
   const smaller = Math.min(territoriesOf(state, a).length, territoriesOf(state, b).length);
   let gain = Math.min(10, 4 + Math.floor(smaller / 2));
+  const traitOf = (id) => { const i = factionInfo(state, id); return i && i.trait; };
+  if (traitOf(a) === 'straits' || traitOf(b) === 'straits') gain = Math.min(12, gain + 2); // 海峡枢纽
   if (state.depression && state.depression.phase === 'crash'
     && (state.depression.affected.includes(a) || state.depression.affected.includes(b))) {
     gain = Math.max(1, Math.floor(gain / 2)); // 萧条贸易大跌
@@ -583,7 +659,7 @@ function checkDefeat(s, faction, by) {
   recordEvents(s, [ev], { actor: by, against: faction });
   return ev;
 }
-/** 世界大战判定：近 6 个月互战势力数达阈值则宣布第 N 次（N 从 3 起）。 */
+/** 世界大战判定：近 6 个月互战势力数达阈值（≥8 原势力）则宣布第 N 次（N 从 3 起）。 */
 function maybeDeclareWorldWar(s, incidentEv) {
   if (s.worldWar) return null;
   if (s.tick - s.lastWorldWarEndTick < 60) return null;
@@ -595,7 +671,9 @@ function maybeDeclareWorldWar(s, incidentEv) {
     fighters.add(a); fighters.add(b); pairs += 1;
   }
   const originalFighters = [...fighters].filter((id) => FACTION_BY_ID[id]).length;
-  if (fighters.size < WORLD_WAR_MIN_FACTIONS || originalFighters < 6 || pairs < 4) return null;
+  // 势力 8→14 后阈值 6→8：过半原势力互战才算世界大战，避免区域冲突
+  // （如东亚三方+东南亚）动辄触发；pairs 同步 4→6，要求战线真正连成片。
+  if (fighters.size < WORLD_WAR_MIN_FACTIONS || originalFighters < WORLD_WAR_MIN_ORIGINAL || pairs < 6) return null;
   s.worldWarCount += 1;
   const n = 2 + s.worldWarCount;
   const name = worldWarName(n);
@@ -692,7 +770,7 @@ function resolveAttack(s, actor, from, to, send, powerMult, via) {
  * 返回 { state, ok, reason?, event }；非法动作 ok:false 且不改状态
  *（停战被拒是 ok:true 但 accepted:false 并收一半费用）。
  */
-export function applyAction(state, action) {
+function applyActionInner(state, action) {
   const fail = (reason) => ({ state, ok: false, reason, event: null });
   if (state.phase !== 'playing') return fail('finished');
   const { type, actor } = action || {};
@@ -926,6 +1004,47 @@ export function applyAction(state, action) {
   return fail('type');
 }
 
+/**
+ * 统一动作入口（计数包装）：成功动作记入 state.stats[actor]；真人玩家
+ * 亲自操控期间（actor 为当前玩家势力且未旁观）的动作另记 humanStats，
+ * 换势力后继续累积、旁观期 AI 动作不算玩家的——结算评析据此点评打法。
+ * 被攻占一方记 lostTerritories，灭亡事件记 defeatsInflicted。
+ */
+export function applyAction(state, action) {
+  const r = applyActionInner(state, action);
+  if (!r.ok || !r.event) return r;
+  const s = r.state; // inner 成功时已 clone，改计数不污染入参
+  const ev = r.event;
+  const actor = ev.actor;
+  if (!s.stats) s.stats = {};
+  if (!s.stats[actor]) s.stats[actor] = emptyWorldStats();
+  if (!s.humanStats) s.humanStats = emptyWorldStats();
+  const humanTurn = actor === state.player && !state.spectating;
+  const bump = (bucket) => {
+    if (bucket[ev.type] != null) bucket[ev.type] += 1;
+    if (ev.type === 'attack' || ev.type === 'landing') {
+      if (ev.captured) bucket.captured += 1; else bucket.repelled += 1;
+    }
+    if (ev.type === 'truce') {
+      // type 计数已记一次：达成记 truce，被拒改记 truceRefused
+      if (ev.accepted) { /* truce 已 +1 */ }
+      else { bucket.truce -= 1; bucket.truceRefused += 1; }
+    }
+    if (ev.type === 'reinforce') bucket.reinforceTroops += ev.amount || 0;
+    if ((ev.eventNames || []).some((ne) => ne.kind === 'defeat' && ne.by === actor)) {
+      bucket.defeatsInflicted += 1;
+    }
+  };
+  bump(s.stats[actor]);
+  if (humanTurn) bump(s.humanStats);
+  if (ev.captured && ev.against && ev.against !== NEUTRAL) {
+    if (!s.stats[ev.against]) s.stats[ev.against] = emptyWorldStats();
+    s.stats[ev.against].lostTerritories += 1;
+    if (ev.against === state.player && !state.spectating) s.humanStats.lostTerritories += 1;
+  }
+  return r;
+}
+
 export function reinforce(state, terrId, n) {
   const r = applyAction(state, { type: 'reinforce', actor: state.player, to: terrId, amount: n });
   return { state: r.state, ok: r.ok, amount: r.ok ? r.event.amount : 0, event: r.event };
@@ -964,6 +1083,8 @@ export function settle(state) {
   if (st.phase === 'finished' && state.phase !== 'finished') {
     const s = clone(state);
     s.phase = 'finished'; s.winner = st.winner; s.reason = st.reason;
+    const last = s.landHistory[s.landHistory.length - 1];
+    if (!last || last.tick !== s.tick) s.landHistory.push(landSample(s));
     return s;
   }
   return state;
@@ -976,12 +1097,15 @@ export function switchPlayer(state, factionId) {
   s.player = factionId;
   s.spectating = false;
   s.playerDefeated = false;
+  s.spectateSinceTick = null;
+  s.playerPath.push({ faction: factionId, tick: s.tick });
   return { state: s, ok: true };
 }
 /** 玩家战败后继续旁观：时间继续，AI 操控全部存活势力。 */
 export function startSpectating(state) {
   const s = clone(state);
   s.spectating = true;
+  if (s.spectateSinceTick == null) s.spectateSinceTick = s.tick;
   return s;
 }
 
@@ -1166,12 +1290,12 @@ function formalizeRebels(s, reports) {
     }
   }
 }
-/** 调试/演示：强制按真实规则宣布世界大战（让五大势力互战后走判定）。 */
+/** 调试/演示：强制按真实规则宣布世界大战（让八大势力互战后走判定）。 */
 export function forceWorldWar(state) {
   const s = clone(state);
   const alive = aliveFactions(s).sort((a, b) =>
-    territoriesOf(s, b.id).length - territoriesOf(s, a.id).length).slice(0, 6);
-  if (alive.length < 6) return { state, ok: false, event: null };
+    territoriesOf(s, b.id).length - territoriesOf(s, a.id).length).slice(0, WORLD_WAR_MIN_ORIGINAL);
+  if (alive.length < WORLD_WAR_MIN_ORIGINAL) return { state, ok: false, event: null };
   let incidentEv = null;
   for (let i = 0; i + 1 < alive.length; i++) {
     const a = alive[i].id; const b = alive[i + 1].id;
@@ -1368,7 +1492,10 @@ export function tickWorld(state, opts = {}) {
   s.tick += 1;
   s.year = WORLD_START_YEAR + Math.floor(s.tick / 12);
   s.month = s.tick % 12;
-  if (s.month === 0) for (const f of allFactions(s)) s.tradeCount[f.id] = 0;
+  if (s.month === 0) {
+    for (const f of allFactions(s)) s.tradeCount[f.id] = 0;
+    s.landHistory.push(landSample(s)); // 每年 1 月采样领地走势（评析用）
+  }
   // 建造/研究完成
   const done = s.pending.filter((p) => p.readyTick <= s.tick);
   s.pending = s.pending.filter((p) => p.readyTick > s.tick);
@@ -1468,6 +1595,8 @@ export function tickWorld(state, opts = {}) {
   const st = worldStatus(s);
   if (st.phase === 'finished') {
     s.phase = 'finished'; s.winner = st.winner; s.reason = st.reason;
+    const last = s.landHistory[s.landHistory.length - 1];
+    if (!last || last.tick !== s.tick) s.landHistory.push(landSample(s));
   }
   return { state: s, reports };
 }
@@ -1482,4 +1611,257 @@ export function advanceMonths(state, months, opts = {}) {
 /** 兼容旧接口：推进 12 个月。UI 实时制不再使用。 */
 export function endTurn(state) {
   return advanceMonths(state, 12);
+}
+
+// ---------- 终局评析（结算页 AI 评析与本地兜底共用本局数据） ----------
+// 只汇总本局游戏数据（势力/排名/走势/事件史/动作计数），不含昵称等个人信息。
+const REVIEW_LEVEL_NAMES = {
+  zh: ['', '拉完了', 'NPC', '人上人', '顶级', '夯'],
+  en: ['', 'Clueless', 'NPC', 'Pro', 'Master', 'Legend'],
+};
+const REVIEW_EVENT_PRIORITY = {
+  worldwar: 0, depression: 1, nuke: 2, defeat: 3, formalize: 4,
+  worldwarEnd: 5, depressionWarn: 6, uprising: 7, capital: 8,
+  battle: 9, incident: 10, hub: 11, truce: 12,
+};
+
+/** 汇总一局终局评析要用的全部数据（纯函数，可单测）。 */
+export function worldReviewData(state) {
+  const ranked = allFactions(state).map((f) => ({
+    id: f.id, zh: f.zh, en: f.en,
+    lands: territoriesOf(state, f.id).length,
+    troops: totalTroops(state, f.id),
+    alive: territoriesOf(state, f.id).length > 0,
+    defeated: (state.defeated && state.defeated[f.id]) || null,
+  })).sort((a, b) => b.lands - a.lands || b.troops - a.troops);
+  const me = ranked.find((r) => r.id === state.player) || null;
+  const winner = ranked.find((r) => r.id === state.winner) || ranked[0] || null;
+  const myRank = me ? ranked.indexOf(me) + 1 : null;
+  const won = !state.spectating && state.winner === state.player;
+  // 走势：每年采样 + 终局当前值（采样可能缺终局点，补上）
+  const samples = (state.landHistory || []).slice();
+  const lastSample = samples[samples.length - 1];
+  if (!lastSample || lastSample.tick !== state.tick) samples.push(landSample(state));
+  const trendOf = (id) => samples.map((h) => ({
+    // tick 240 即 2045 年底结算点，年份封顶 2045 不写成 2046
+    year: Math.min(h.year, WORLD_END_YEAR), lands: (h.lands && h.lands[id]) || 0,
+  }));
+  const myTrend = trendOf(state.player);
+  const peak = myTrend.reduce((best, p) => (p.lands > best.lands ? p : best),
+    { year: WORLD_START_YEAR, lands: 0 });
+  const history = state.eventHistory || [];
+  const eventCounts = {};
+  for (const h of history) eventCounts[h.kind] = (eventCounts[h.kind] || 0) + 1;
+  const majorEvents = history
+    .filter((h) => REVIEW_EVENT_PRIORITY[h.kind] != null)
+    .slice()
+    .sort((a, b) => (REVIEW_EVENT_PRIORITY[a.kind] - REVIEW_EVENT_PRIORITY[b.kind])
+      || (a.tick - b.tick))
+    .slice(0, 16)
+    .sort((a, b) => a.tick - b.tick)
+    .map((h) => ({ kind: h.kind, year: h.year, month: h.month, zh: h.zh, en: h.en,
+      actor: h.actor || null, against: h.against || null }));
+  const startLandsOf = (id) => TERRITORIES.filter((t) => t.owner === id).length;
+  return {
+    player: state.player, winner: state.winner, reason: state.reason || '',
+    spectating: !!state.spectating, won, level: state.level,
+    endYear: Math.min(state.year, WORLD_END_YEAR),
+    endMonth: state.year > WORLD_END_YEAR ? 12 : state.month + 1,
+    ticks: state.tick,
+    ranked, me, winnerRow: winner, myRank, totalFactions: ranked.length,
+    totalLands: TERRITORIES.length,
+    playerPath: (state.playerPath || [{ faction: state.player, tick: 0 }]).slice(),
+    spectateSinceTick: state.spectateSinceTick != null ? state.spectateSinceTick : null,
+    startLands: startLandsOf(state.player),
+    myTrend, winnerTrend: winner ? trendOf(winner.id) : [],
+    peak, eventCounts, majorEvents,
+    alive: ranked.filter((r) => r.alive).map((r) => r.id),
+    dead: ranked.filter((r) => !r.alive).map((r) => r.id),
+    human: { ...emptyWorldStats(), ...(state.humanStats || {}) },
+    winnerStats: { ...emptyWorldStats(), ...((state.stats || {})[state.winner] || {}) },
+    myTech: (state.tech || {})[state.player] || 0,
+    myAir: (state.air || {})[state.player] || 0,
+    myNavy: (state.navy || {})[state.player] || 0,
+    myNukes: (state.nukes || {})[state.player] || 0,
+  };
+}
+
+function reviewName(state, id, lang) {
+  const info = factionInfo(state, id);
+  return info ? (lang === 'en' ? info.en : info.zh) : id;
+}
+function trendText(trend) {
+  // 走势压成「2026:4 → 2030:9 → … → 2045:12」，隔年取样防过长
+  const pts = trend.filter((p, i) => i === 0 || i === trend.length - 1 || i % 2 === 0);
+  return pts.map((p) => `${p.year}:${p.lands}`).join(' → ');
+}
+
+/** 把本局数据压成给 AI 的评析提示词（语言跟随界面，只含游戏数据）。 */
+export function buildWorldReviewPrompt(state, lang = 'zh') {
+  const d = worldReviewData(state);
+  const en = lang === 'en';
+  const name = (id) => reviewName(state, id, lang);
+  const h = d.human;
+  const rankLine = d.ranked.map((r, i) => en
+    ? `${i + 1}. ${name(r.id)} ${r.lands} lands/${r.troops} troops${r.alive ? '' : ' (defeated)'}`
+    : `${i + 1}. ${name(r.id)} ${r.lands}领地/${r.troops}兵${r.alive ? '' : '（已灭亡）'}`).join(en ? '; ' : '；');
+  const eventLine = d.majorEvents.length
+    ? d.majorEvents.map((e) => `${e.year}/${e.month} ${en ? e.en : e.zh}`).join(en ? '; ' : '；')
+    : (en ? 'none recorded' : '无重大事件记录');
+  const pathLine = d.playerPath.map((p) => name(p.faction)).join(' → ');
+  const result = d.spectating
+    ? (en ? `The player was defeated and spectated to the end; ${name(d.winner)} won.`
+      : `玩家战败后旁观到终局，${name(d.winner)}获胜。`)
+    : d.won
+      ? (en ? `The player won (${d.reason === 'domination' ? 'held 60% of the world' : 'led on territory at the 2045 settlement'}).`
+        : `玩家获胜（${d.reason === 'domination' ? '占领六成世界' : '2045 结算领地最多'}）。`)
+      : (en ? `The player lost; ${name(d.winner)} won (${d.reason === 'domination' ? 'held 60% of the world' : 'led on territory at the 2045 settlement'}).`
+        : `玩家落败，${name(d.winner)}获胜（${d.reason === 'domination' ? '占领六成世界' : '2045 结算领地最多'}）。`);
+  if (en) {
+    return [
+      'Review this finished game of "World Conquest" (real-time grand strategy, 2026-2045, '
+        + `${d.totalLands} territories, ${d.totalFactions} powers).`,
+      `Result: ${result} Ended ${d.endMonth}/${d.endYear}. AI difficulty: ${REVIEW_LEVEL_NAMES.en[d.level]} (level ${d.level}/5).`,
+      `Player power: ${name(d.player)} (path: ${pathLine}), started with ${d.startLands} lands, `
+        + `finished rank #${d.myRank}/${d.totalFactions} with ${d.me ? d.me.lands : 0} lands and ${d.me ? d.me.troops : 0} troops; `
+        + `peak ${d.peak.lands} lands in ${d.peak.year}. Final tech Lv.${d.myTech}, air squadrons ${d.myAir}, fleets ${d.myNavy}, warheads stocked ${d.myNukes}.`,
+      `Player territory trend by year: ${trendText(d.myTrend)}`,
+      `Winner territory trend by year: ${trendText(d.winnerTrend)}`,
+      `Final ranking: ${rankLine}`,
+      `Survivors: ${d.alive.map(name).join(', ') || 'none'}. Destroyed: ${d.dead.map(name).join(', ') || 'none'}.`,
+      `Player actions (only while personally in control): attacks ${h.attack}, landings ${h.landing}, `
+        + `territories captured ${h.captured}, attacks repelled ${h.repelled}, territories lost ${h.lostTerritories}, `
+        + `trades ${h.trade}, truces made ${h.truce} (refused ${h.truceRefused}), infrastructure builds ${h.invest}, `
+        + `tech researches ${h.tech}, air squadrons raised ${h.buildAir}, fleets raised ${h.buildNavy}, `
+        + `airstrikes ${h.airstrike}, blockades ${h.blockade}, nuclear weapons researched ${h.researchNuke}, `
+        + `nuclear strikes launched ${h.nukeLaunch}, reinforcements ${h.reinforce} (${h.reinforceTroops} troops), `
+        + `powers destroyed by the player ${h.defeatsInflicted}.`,
+      `Major events (chronicle): ${eventLine}`,
+      'Write the review in English, 110-160 words, one or two short paragraphs, no title, no list. '
+        + 'Cover: the player style of play (judge from the action counts), the turning point, why they won or lost, '
+        + 'and end with one concrete suggestion for next game. Tone: a witty old friend from the board-game club — '
+        + 'if they won, open with a playful "Fair play, you smashed it"; if they lost, a teasing "Back to training, then" '
+        + 'but stay encouraging, never mocking. Use only the numbers and events given above; never invent battles, '
+        + 'dates or figures that are not in this data.',
+    ].join('\n');
+  }
+  return [
+    `请评析这局刚结束的「世界棋局」（实时制大战略，2026–2045 年，${d.totalLands} 块领地、${d.totalFactions} 个势力）。`,
+    `结果：${result}终局时间 ${d.endYear} 年 ${d.endMonth} 月。AI 难度「${REVIEW_LEVEL_NAMES.zh[d.level]}」（${d.level}/5 档）。`,
+    `玩家势力：${name(d.player)}（操控路径：${pathLine}），初始 ${d.startLands} 块领地，`
+      + `最终第 ${d.myRank}/${d.totalFactions} 名、${d.me ? d.me.lands : 0} 块领地、${d.me ? d.me.troops : 0} 兵力；`
+      + `巅峰是 ${d.peak.year} 年的 ${d.peak.lands} 块。终局科技 Lv.${d.myTech}、空军中队 ${d.myAir}、舰队 ${d.myNavy}、库存核弹头 ${d.myNukes}。`,
+    `玩家领地走势（年份:领地）：${trendText(d.myTrend)}`,
+    `胜者领地走势（年份:领地）：${trendText(d.winnerTrend)}`,
+    `最终排名：${rankLine}`,
+    `存活势力：${d.alive.map(name).join('、') || '无'}。已灭亡：${d.dead.map(name).join('、') || '无'}。`,
+    `玩家关键动作（仅亲自操控期间）：进攻 ${h.attack} 次、登陆 ${h.landing} 次、攻占领地 ${h.captured} 块、`
+      + `进攻被击退 ${h.repelled} 次、丢失领地 ${h.lostTerritories} 块、贸易 ${h.trade} 次、停战达成 ${h.truce} 次`
+      + `（被拒 ${h.truceRefused} 次）、基建 ${h.invest} 次、科技 ${h.tech} 次、组建空军 ${h.buildAir} 次、`
+      + `组建舰队 ${h.buildNavy} 次、空袭 ${h.airstrike} 次、封锁 ${h.blockade} 次、研发核武器 ${h.researchNuke} 次、`
+      + `核打击 ${h.nukeLaunch} 次、增兵 ${h.reinforce} 次（共 ${h.reinforceTroops} 兵）、亲手灭掉势力 ${h.defeatsInflicted} 个。`,
+    `重大事件史：${eventLine}`,
+    '用中文写评析，180–280 字，一到两段，不要标题、不要列表。内容要包括：点评玩家打法（按动作计数判断风格）、'
+      + '指出转折点、说明输赢原因，最后一句给下局的改进建议。语气像棋坛老友：赢了开头带一句「算你牛逼」，'
+      + '输了带一句「菜就多练」，但正文要有干货、不嘲讽、多鼓励。只能用上面给出的数据，'
+      + '不要编造数据里没有的战役、年份或数字。',
+  ].join('\n');
+}
+
+/**
+ * 本地兜底评析：AI 不可用/超时时按本局真实数据规则生成，
+ * 引用真实排名、走势、事件与动作数字，不冒充 AI（标题由 UI 区分）。
+ */
+export function localWorldReview(state, lang = 'zh') {
+  const d = worldReviewData(state);
+  const en = lang === 'en';
+  const name = (id) => reviewName(state, id, lang);
+  const h = d.human;
+  const myLands = d.me ? d.me.lands : 0;
+  const winnerLands = d.winnerRow ? d.winnerRow.lands : 0;
+  const aggression = h.attack + h.landing + h.airstrike + h.nukeLaunch;
+  const economy = h.trade + h.invest + h.tech;
+  const notable = d.majorEvents.find((e) => ['worldwar', 'depression', 'nuke'].includes(e.kind))
+    || d.majorEvents[d.majorEvents.length - 1] || null;
+  const drop = d.peak.lands - myLands;
+  let suggestion;
+  if (d.won) {
+    suggestion = en
+      ? 'Next game, try a harder difficulty or a weaker starting power — this formula clearly works for you.'
+      : '下局可以升一档难度或换个弱势开局的势力，这套打法你已经玩明白了。';
+  } else if (h.repelled >= 3 && h.repelled > h.captured) {
+    suggestion = en
+      ? `Suggestion: ${h.repelled} attacks were repelled against ${h.captured} captures — concentrate troops and soften targets with airstrikes or blockades before attacking.`
+      : `建议：进攻被击退 ${h.repelled} 次、只攻占 ${h.captured} 块——下局集中兵力再打，先空袭或封锁削弱守军，别拿小股部队硬撞。`;
+  } else if (h.lostTerritories >= h.captured + 3) {
+    suggestion = en
+      ? `Suggestion: you lost ${h.lostTerritories} territories while capturing ${h.captured} — garrison the border and buy truces on the quiet fronts before expanding.`
+      : `建议：丢失 ${h.lostTerritories} 块、只攻占 ${h.captured} 块——下局先给边境增兵、跟次要方向签停战，守住家底再扩张。`;
+  } else if (economy <= 2 && aggression > 0) {
+    suggestion = en
+      ? `Suggestion: only ${economy} trade/infrastructure/tech actions all game — build the economy first and the armies will follow.`
+      : `建议：全场贸易/基建/科技只有 ${economy} 次，经济没滚起来——下局先通商投资，收入上去了兵自然够打。`;
+  } else if (aggression <= 2) {
+    suggestion = en
+      ? `Suggestion: only ${aggression} offensive actions all game — territory does not grow on its own; pick a weak neighbour early and expand.`
+      : `建议：全场进攻动作只有 ${aggression} 次，领地不会自己长——下局早点挑软柿子邻居下手，先把版图撑起来。`;
+  } else if (h.nukeLaunch > 0) {
+    suggestion = en
+      ? 'Suggestion: nuclear strikes bring sanctions and a world of grudges — save them for the decisive moment, not as an opener.'
+      : '建议：核打击招制裁又拉全球仇恨，留到决胜时刻再用，别一上来就掀桌子。';
+  } else {
+    suggestion = en
+      ? `Suggestion: watch the leader ${name(d.winner)} earlier — trade, truce or strike before their lead becomes uncatchable.`
+      : `建议：早点盯住领先的${name(d.winner)}，在它拉开差距前就通商、停战或出手牵制，别等结算才发现追不上。`;
+  }
+  if (en) {
+    const open = d.spectating
+      ? `Spectating to the end: ${name(d.winner)} took the game with ${winnerLands} lands, `
+        + `while your ${name(d.player)} finished #${d.myRank}/${d.totalFactions} on ${myLands} lands.`
+      : d.won
+        ? `Fair play, you smashed it — ${name(d.player)} finished #1/${d.totalFactions} with ${myLands} of ${d.totalLands} lands on ${REVIEW_LEVEL_NAMES.en[d.level]} difficulty.`
+        : `Back to training, then — ${name(d.player)} finished #${d.myRank}/${d.totalFactions} with ${myLands} lands; `
+          + `${name(d.winner)} won with ${winnerLands} on ${REVIEW_LEVEL_NAMES.en[d.level]} difficulty.`;
+    const style = aggression === 0 && economy === 0
+      ? 'You barely acted while in control, so the map mostly happened to you.'
+      : aggression >= economy * 2
+        ? `Your style was all-out aggression: ${h.attack} attacks and ${h.landing} landings for ${h.captured} captures, against only ${economy} economic moves.`
+        : economy >= aggression * 2
+          ? `Your style was economy-first: ${h.trade} trades, ${h.invest} infrastructure builds and ${h.tech} tech researches, with just ${aggression} offensive actions.`
+          : `You played a balanced game: ${aggression} offensive actions (${h.captured} captures, ${h.repelled} repelled) and ${economy} economic moves (${h.trade} trades, ${h.invest} builds, ${h.tech} tech).`;
+    const turn = drop >= 3
+      ? `The turning point: you peaked at ${d.peak.lands} lands in ${d.peak.year} and slid to ${myLands} by the end — that decline decided the game.`
+      : notable
+        ? `The chronicle's big moment was ${notable.year}: ${notable.en}.`
+        : `No single catastrophe decided it — ${d.alive.length} powers survived and ${d.dead.length} were destroyed.`;
+    const extra = h.nukeLaunch > 0
+      ? ` You also launched ${h.nukeLaunch} nuclear strike(s), which the whole world remembered.`
+      : h.defeatsInflicted > 0
+        ? ` You personally destroyed ${h.defeatsInflicted} power(s) along the way.`
+        : '';
+    return `${open} ${style} ${turn}${extra} ${suggestion}`;
+  }
+  const open = d.spectating
+    ? `旁观到终局：${name(d.winner)}以 ${winnerLands} 块领地赢下这局，你的${name(d.player)}最终第 ${d.myRank}/${d.totalFactions} 名、剩 ${myLands} 块。`
+    : d.won
+      ? `算你牛逼——${name(d.player)}在「${REVIEW_LEVEL_NAMES.zh[d.level]}」难度下以 ${myLands}/${d.totalLands} 块领地拿下第一。`
+      : `菜就多练——${name(d.player)}在「${REVIEW_LEVEL_NAMES.zh[d.level]}」难度下排第 ${d.myRank}/${d.totalFactions} 名、${myLands} 块领地，${name(d.winner)}以 ${winnerLands} 块获胜。`;
+  const style = aggression === 0 && economy === 0
+    ? '你亲自操控期间几乎没动作，地图基本是自己演完的。'
+    : aggression >= economy * 2
+      ? `打法是纯进攻流：进攻 ${h.attack} 次、登陆 ${h.landing} 次，攻占 ${h.captured} 块，经济动作只有 ${economy} 次。`
+      : economy >= aggression * 2
+        ? `打法是种田流：贸易 ${h.trade} 次、基建 ${h.invest} 次、科技 ${h.tech} 次，进攻动作只有 ${aggression} 次。`
+        : `打法攻守均衡：进攻动作 ${aggression} 次（攻占 ${h.captured} 块、被击退 ${h.repelled} 次），经济动作 ${economy} 次（贸易 ${h.trade}、基建 ${h.invest}、科技 ${h.tech}）。`;
+  const turn = drop >= 3
+    ? `转折点很明显：${d.peak.year} 年你巅峰有 ${d.peak.lands} 块，之后一路滑到 ${myLands} 块，这段衰落决定了结局。`
+    : notable
+      ? `史册里的大事件是 ${notable.year} 年的「${notable.zh}」。`
+      : `没有单点崩盘——全场 ${d.alive.length} 个势力存活、${d.dead.length} 个灭亡，差距是慢慢拉开的。`;
+  const extra = h.nukeLaunch > 0
+    ? `你还发动了 ${h.nukeLaunch} 次核打击，全世界都记着这笔账。`
+    : h.defeatsInflicted > 0
+      ? `你亲手灭掉了 ${h.defeatsInflicted} 个势力，这份战绩不假。`
+      : '';
+  return `${open}${style}${turn}${extra}${suggestion}`;
 }

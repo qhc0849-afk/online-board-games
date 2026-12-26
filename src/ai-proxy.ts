@@ -2,7 +2,8 @@
 // 纯 Worker 端转发：把前端发来的对话历史按 OpenAI 兼容格式转发给上游
 // 聊天模型，并在服务端注入“棋天大圣”的人设。请求体可带 mode：
 // chat（缺省，悬浮窗聊天）/ analyze（终局复盘）/ guide（人机指点，
-// 只回 JSON 着法），各模式的人设、温度、max_tokens 见下方 MODES。
+// 只回 JSON 着法）/ world（世界棋局终局评析），各模式的人设、温度、
+// max_tokens 见下方 MODES。
 // 请求体还可带 lang：'zh'（缺省）/ 'en'，未知值一律按 'zh'，
 // 决定注入的 system prompt 语言（guide 的 reason 也随之切换）。
 //
@@ -27,7 +28,9 @@ const MAX_CONTENT_CHARS = 4000;
 // 三种模式（请求体 mode 字段，缺省/未知一律按 chat）：
 // - chat：悬浮窗聊天，人设风趣、回答简短生动；
 // - analyze：终局复盘（死因/胜因分析），只要一小段、越快越好；
-// - guide：人机对战指点，只输出 JSON 着法 + 一句理由，温度压低求稳。
+// - guide：人机对战指点，只输出 JSON 着法 + 一句理由，温度压低求稳；
+// - world：世界棋局终局评析，按本局数据点评打法/转折/输赢原因 + 一句建议，
+//   比 analyze 长一点（180–280 字），温度与 analyze 相同。
 type AiLang = 'zh' | 'en';
 
 interface AiMode {
@@ -100,6 +103,35 @@ const MODES: Record<string, AiMode> = {
     },
     temperature: 0.3,
     maxTokens: 180,
+  },
+  world: {
+    system: {
+      zh:
+        '你是“棋”天大圣，正在给棋友评析刚结束的一局「世界棋局」' +
+        '（实时制大战略沙盘：选势力从 2026 年打到 2045 年，占六成领地或结算领地最多者胜）。' +
+        '根据给出的本局数据（排名、领地走势、重大事件史、玩家动作计数）用中文写一段评析：' +
+        '点评玩家打法、指出转折点、说明输赢原因，最后给一句下局的改进建议。' +
+        '全文 180–280 字，一到两段，不要标题、不要列表、不要客套开场白。' +
+        '语气像棋坛老友：赢了带一句「算你牛逼」，输了带一句「菜就多练」，' +
+        '但正文要有干货、不嘲讽、输了多鼓励。只能用给出的数据，' +
+        '不要编造数据里没有的战役、年份或数字。',
+      en:
+        'You are "Qi" Tian Da Sheng, reviewing a finished game of "World Conquest" ' +
+        '(a real-time grand-strategy sandbox: pick a power and play from 2026 to 2045; ' +
+        'hold 60% of the territories or lead on territory at settlement to win). ' +
+        'Based on the game data provided (ranking, territory trend, chronicle of major ' +
+        'events, and the player action counts), write a review in English: comment on ' +
+        'the player style of play, pinpoint the turning point, explain why they won or ' +
+        'lost, and end with one concrete suggestion for the next game. Keep it to ' +
+        '110-160 words, one or two short paragraphs, with no title, no list and no ' +
+        'polite preamble. Sound like a witty old friend from the board-game club: ' +
+        'if they won, a playful "Fair play, you smashed it"; if they lost, a teasing ' +
+        '"Back to training, then" — but keep the substance real, never mocking, and ' +
+        'encouraging after a loss. Use only the data provided; never invent battles, ' +
+        'dates or figures that are not in it.',
+    },
+    temperature: 0.7,
+    maxTokens: 520,
   },
 };
 

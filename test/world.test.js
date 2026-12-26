@@ -13,11 +13,13 @@ import {
   startSpectating, triggerDepression, triggerUprising, forceWorldWar,
   factionInfo, allFactions, isCoastal, terrDistance, TRUCE_MONTHS,
   AIR_COST, NAVY_COST, NUKE_COST, NUKE_TECH_REQ,
+  WORLD_WAR_MIN_FACTIONS, WORLD_WAR_MIN_ORIGINAL,
+  worldReviewData, buildWorldReviewPrompt, localWorldReview, emptyWorldStats,
 } from '../shared/world.js';
 
 test('地图规模 71 块与相邻对称、全图连通', () => {
   assert.equal(TERRITORIES.length, 71);
-  assert.equal(FACTIONS.length, 8);
+  assert.equal(FACTIONS.length, 14);
   for (const t of TERRITORIES) {
     assert.ok(ADJACENCY[t.id].length >= 1, `${t.id} 无邻居`);
     for (const nb of ADJACENCY[t.id]) {
@@ -36,7 +38,7 @@ test('地图规模 71 块与相邻对称、全图连通', () => {
   assert.ok(ADJACENCY.brazil_north.includes('west_africa_coast'), '大西洋航线');
   assert.ok(ADJACENCY.pacific_islands.includes('usa_west'), '太平洋航线');
   // 首都与贸易枢纽标记
-  assert.ok(TERRITORIES.filter((t) => t.capital).length >= 8);
+  assert.ok(TERRITORIES.filter((t) => t.capital).length >= 14);
   assert.ok(TERRITORIES.filter((t) => t.hub).length >= 5);
 });
 
@@ -88,7 +90,7 @@ test('进攻：非相邻/打自己非法；大兵力压境可攻占', () => {
   assert.equal(r.captured, true);
   assert.equal(r.state.owners.korea, 'china');
   assert.ok(r.state.troops.korea >= 1);
-  assert.equal(boosted.owners.korea, NEUTRAL, '入参不被修改');
+  assert.equal(boosted.owners.korea, 'korea', '入参不被修改');
 });
 
 test('进攻失败：守军仍在、进攻方损失派兵', () => {
@@ -97,7 +99,7 @@ test('进攻失败：守军仍在、进攻方损失派兵', () => {
   const r = attack(weak, 'china_east', 'korea', 2);
   assert.equal(r.ok, true);
   assert.equal(r.captured, false);
-  assert.equal(r.state.owners.korea, NEUTRAL);
+  assert.equal(r.state.owners.korea, 'korea');
   assert.equal(r.state.troops.china_east, 1);
 });
 
@@ -311,7 +313,8 @@ test('AI 性格与资本主义判定', () => {
   assert.ok(PERSONALITIES.china.retaliation > 1.5, '中国强力反击');
   assert.ok(PERSONALITIES.japan.military > 0.9, '日本扩军优先');
   assert.ok(PERSONALITIES.eu.trade > PERSONALITIES.russia.trade, '欧盟重贸易');
-  assert.deepEqual(CAPITALIST_FACTIONS, ['usa', 'eu', 'japan', 'india', 'brazil']);
+  assert.deepEqual(CAPITALIST_FACTIONS, ['usa', 'eu', 'japan', 'india', 'brazil',
+    'canada', 'uk', 'korea', 'australia', 'indonesia', 'turkey']);
   for (const f of FACTIONS) {
     assert.ok(PERSONALITIES[f.id].labelZh && PERSONALITIES[f.id].labelEn, f.id);
     assert.ok(PERSONALITIES[f.id].descZh && PERSONALITIES[f.id].descEn, f.id);
@@ -426,7 +429,7 @@ test('世界大战：从第三次起命名、参战方、结束判定', () => {
   assert.equal(r.ok, true);
   s = r.state;
   assert.equal(s.worldWar.n, 3);
-  assert.ok(s.worldWar.participants.length >= 5);
+  assert.ok(s.worldWar.participants.length >= 8);
   assert.ok(r.event.eventNames.some((e) => e.zh.includes('第三次世界大战') && e.zh.includes('导火索')));
   assert.ok(r.event.eventNames.some((e) => e.en.includes('Third World War')));
   // 停火 7 个月后结束
@@ -503,4 +506,166 @@ test('实时整局模拟不崩：bot 玩家推进到结算', () => {
   assert.equal(s.phase, 'finished');
   assert.ok(s.winner);
   for (const t of TERRITORIES) assert.ok(s.troops[t.id] >= 1, `${t.id} 驻军为 0`);
+});
+
+test('新增 6 势力：起始领地/首都/颜色/性格/特性与资本主义判定', () => {
+  const expected = {
+    canada: ['canada_west', 'canada_east'],
+    uk: ['britain'],
+    turkey: ['turkey'],
+    korea: ['korea'],
+    indonesia: ['malaysia', 'indonesia_east'],
+    australia: ['australia_west', 'australia_east'],
+  };
+  const s = createWorldGame({ player: 'china', level: 2, seed: 1 });
+  assert.equal(territoriesOf(s, NEUTRAL).length, 34, '中立领地 43-9=34');
+  const colors = new Set(FACTIONS.map((f) => f.color));
+  assert.equal(colors.size, FACTIONS.length, '14 势力颜色互不相同');
+  for (const [id, lands] of Object.entries(expected)) {
+    assert.deepEqual(territoriesOf(s, id).slice().sort(), lands.slice().sort(), id);
+    assert.ok(TERRITORIES.some((t) => t.capitalOf === id), `${id} 有首都`);
+    const pers = PERSONALITIES[id];
+    assert.ok(pers.labelZh && pers.labelEn && pers.descZh && pers.descEn, `${id} 性格双语`);
+    assert.ok(!/[一-鿿]/.test(pers.labelEn + pers.descEn), `${id} 英文性格无中文`);
+    const info = FACTIONS.find((f) => f.id === id);
+    assert.ok(info.traitZh && info.traitEn && !/[一-鿿]/.test(info.traitEn), `${id} 特性双语`);
+    assert.ok(CAPITALIST_FACTIONS.includes(id), `${id} 计入资本主义判定`);
+    assert.ok(PLAYER_INCOME_COMP[id] > 0 && PLAYER_GARRISON_COMP[id] > 0, `${id} 玩家补偿`);
+    // 可选开局且能推进
+    const g = createWorldGame({ player: id, level: 2, seed: 3 });
+    assert.equal(g.player, id);
+    const out = advanceMonths(g, 6, { botPlayer: true });
+    assert.equal(out.state.tick, 6);
+  }
+  // 特性生效：英国金融收入、土耳其海峡贸易收益
+  const ukGame = createWorldGame({ player: 'uk', level: 2, seed: 1 });
+  assert.ok(incomeFor(ukGame, 'uk') >= 6, '英国单领地收入靠金融特性撑起');
+  assert.equal(canTrade(s, 'turkey', 'eu'), true, '土耳其与欧盟接壤可贸易');
+  const gainWithStraits = tradeGain(s, 'turkey', 'eu');
+  assert.equal(gainWithStraits, 6, '单领地基础收益 4 + 海峡枢纽 2');
+  assert.ok(gainWithStraits > tradeGain(s, 'korea', 'japan'), '海峡枢纽贸易收益更高');
+  // 大萧条波及新资本主义势力、不直接波及中国
+  const dep = triggerDepression(s, 'uk');
+  assert.equal(dep.ok, true);
+  assert.ok(dep.state.depression.affected.includes('korea'));
+  assert.ok(dep.state.depression.affected.includes('turkey'));
+  assert.ok(!dep.state.depression.affected.includes('china'));
+});
+
+test('世界大战阈值：14 势力后至少 8 个原势力互战', () => {
+  assert.equal(WORLD_WAR_MIN_FACTIONS, 8);
+  assert.equal(WORLD_WAR_MIN_ORIGINAL, 8);
+  const s = createWorldGame({ player: 'canada', level: 2, seed: 5 });
+  const r = forceWorldWar(s);
+  assert.equal(r.ok, true);
+  assert.ok(r.state.worldWar.participants.length >= 8);
+});
+
+test('终局评析计数：玩家动作记 humanStats、AI 动作只记势力账、失败不计数', () => {
+  let s = createWorldGame({ player: 'china', level: 2, seed: 42 });
+  s = { ...s, reserves: { ...s.reserves, china: 200, usa: 200 },
+    troops: { ...s.troops, china_east: 60, korea: 2 } };
+  let r = applyAction(s, { type: 'trade', actor: 'china', partner: 'india' });
+  assert.equal(r.ok, true); s = r.state;
+  r = applyAction(s, { type: 'tech', actor: 'china' });
+  assert.equal(r.ok, true); s = r.state;
+  r = applyAction(s, { type: 'attack', actor: 'china', from: 'china_east', to: 'korea', amount: 50 });
+  assert.equal(r.ok, true); assert.equal(r.event.captured, true); s = r.state;
+  // 非法动作不计数
+  r = applyAction(s, { type: 'trade', actor: 'china', partner: 'brazil' });
+  assert.equal(r.ok, false); s = r.state;
+  // AI 势力动作：记 stats.usa，不记 humanStats
+  const before = { ...s.humanStats };
+  r = applyAction(s, { type: 'tech', actor: 'usa' });
+  assert.equal(r.ok, true); s = r.state;
+  assert.equal(s.humanStats.trade, 1);
+  assert.equal(s.humanStats.tech, 1);
+  assert.equal(s.humanStats.attack, 1);
+  assert.equal(s.humanStats.captured, 1);
+  assert.equal(s.humanStats.tech, before.tech, 'AI 科技不算玩家的');
+  assert.equal(s.stats.usa.tech, 1);
+  assert.equal(s.stats.korea.lostTerritories, 1, '被攻占一方记丢失');
+  // 入参不被计数污染
+  const fresh = createWorldGame({ player: 'china', seed: 1 });
+  const r2 = applyAction(fresh, { type: 'tech', actor: 'china' });
+  assert.equal(fresh.humanStats.tech, 0);
+  assert.equal(r2.state.humanStats.tech, 1);
+  // 旁观期玩家势力由 AI 操控，动作不算真人的
+  const spec = startSpectating({ ...s, reserves: { ...s.reserves, china: 200 } });
+  const r3 = applyAction(spec, { type: 'invest', actor: 'china', to: 'china_east' });
+  assert.equal(r3.ok, true);
+  assert.equal(r3.state.humanStats.invest, s.humanStats.invest);
+  assert.equal(r3.state.stats.china.invest, s.stats.china.invest + 1);
+});
+
+test('终局评析数据：走势采样、排名与事件汇总', () => {
+  let s = createWorldGame({ player: 'japan', level: 3, seed: 9 });
+  assert.equal(s.landHistory.length, 1, '开局采样');
+  assert.equal(s.landHistory[0].lands.japan, territoriesOf(s, 'japan').length);
+  const out = advanceMonths(s, 36, { botPlayer: true });
+  s = out.state;
+  assert.ok(s.landHistory.length >= 4, '每年 1 月采样');
+  const d = worldReviewData(s);
+  assert.equal(d.ranked.length, 14);
+  assert.equal(d.totalLands, 71);
+  assert.ok(d.myRank >= 1 && d.myRank <= 14);
+  assert.equal(d.myTrend[0].year, 2026);
+  assert.ok(d.peak.lands >= d.me.lands);
+  assert.equal(d.alive.length + d.dead.length, 14);
+});
+
+test('终局评析提示词：中英双语、含真实数据、不带个人信息', () => {
+  let s = createWorldGame({ player: 'china', level: 2, seed: 42 });
+  s = { ...s, reserves: { ...s.reserves, china: 200 } };
+  s = applyAction(s, { type: 'trade', actor: 'china', partner: 'india' }).state;
+  const out = advanceMonths(s, 240);
+  s = settle(out.state);
+  assert.equal(s.phase, 'finished');
+  const zh = buildWorldReviewPrompt(s, 'zh');
+  assert.match(zh, /世界棋局/);
+  assert.match(zh, /最终排名/);
+  assert.match(zh, /玩家关键动作/);
+  assert.match(zh, /贸易 1 次/);
+  assert.match(zh, /算你牛逼|菜就多练/);
+  assert.match(zh, /不要编造/);
+  assert.doesNotMatch(zh, /2046/, '结算年份封顶 2045');
+  const en = buildWorldReviewPrompt(s, 'en');
+  assert.match(en, /World Conquest/);
+  assert.match(en, /Final ranking/);
+  assert.match(en, /trades 1/);
+  assert.match(en, /Write the review in English/);
+  assert.doesNotMatch(en, /[一-鿿]/, '英文提示词无中文残留');
+});
+
+test('本地兜底评析：引用真实排名/动作数字，中英双语，旁观与胜负语气', () => {
+  // 构造落败终局：玩家只剩 1 块、美国占大头
+  let s = createWorldGame({ player: 'korea', level: 4, seed: 7 });
+  const owners = { ...s.owners };
+  const mine = territoriesOf(s, 'korea');
+  for (const t of TERRITORIES) if (owners[t.id] !== 'korea') owners[t.id] = 'usa';
+  s = { ...s, owners, phase: 'finished', winner: 'usa', reason: 'domination',
+    tick: 120, year: 2036, month: 0,
+    humanStats: { ...emptyWorldStats(), attack: 6, captured: 2, repelled: 4,
+      lostTerritories: 5, trade: 3, invest: 1, tech: 2 } };
+  assert.equal(mine.length >= 1, true);
+  const zh = localWorldReview(s, 'zh');
+  assert.match(zh, /菜就多练/);
+  assert.match(zh, /韩国/);
+  assert.match(zh, /第 2\/14 名/);
+  assert.match(zh, /进攻 6 次|进攻动作 6 次/);
+  assert.match(zh, /建议/);
+  const en = localWorldReview(s, 'en');
+  assert.match(en, /Back to training/);
+  assert.match(en, /South Korea/);
+  assert.match(en, /#2\/14/);
+  assert.doesNotMatch(en, /[一-鿿]/, '英文兜底无中文残留');
+  // 获胜语气
+  const win = { ...s, player: 'usa', winner: 'usa', spectating: false,
+    playerPath: [{ faction: 'usa', tick: 0 }] };
+  assert.match(localWorldReview(win, 'zh'), /算你牛逼/);
+  assert.match(localWorldReview(win, 'en'), /Fair play, you smashed it/);
+  // 旁观语气：不喊输赢口号，报胜者与玩家名次
+  const spec = { ...s, spectating: true };
+  assert.match(localWorldReview(spec, 'zh'), /旁观到终局/);
+  assert.match(localWorldReview(spec, 'en'), /Spectating to the end/);
 });

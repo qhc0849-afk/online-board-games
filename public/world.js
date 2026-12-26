@@ -14,11 +14,11 @@ import {
   triggerDepression, triggerUprising, forceWorldWar,
   territoriesOf, totalTroops, incomeFor, canTrade, tradeGain, truceActive,
   recentlyHostile, factionsBorder, factionInfo, allFactions, aliveFactions,
-  personalityOf, cooldownLeft,
+  personalityOf, cooldownLeft, buildWorldReviewPrompt, localWorldReview,
 } from './shared/world.js';
 import { getLang, onLangChange, t } from './i18n.js';
 import { sound } from './sound.js';
-import { robotEvent } from './robot.js?v=20261226c';
+import { robotEvent } from './robot.js?v=20261226d';
 import { showGameOverSplash } from './gameover-splash.js';
 
 const L = {
@@ -38,6 +38,10 @@ const L = {
     settleWin: '结算时你的领地最多，{faction} 赢下这一局！', settleLose: '结算时 {winner} 领地最多，你排第 {rank}。',
     spectateEnd: '旁观结束：{winner} 赢下这一局。',
     again: '再来一局', home: '回首页', rank: '势力排行', defeatedTag: '战败',
+    reviewHead: 'AI 评析', reviewLocal: '本局评析',
+    reviewLoading: '棋天大圣正在翻史册评析这局…',
+    reviewRetry: '重试 AI 评析', reviewRetrying: '正在重新请求 AI 评析…',
+    reviewFailNote: 'AI 暂时没答上来，先看本地评析：',
     trait: '特性', personality: 'AI 性格', startLands: '初始领地',
     actions: '内政与外交', trade: '贸易', truce: '停战', tech: '科技投资', invest: '基建投资',
     techLv: '科技 Lv.{n}', infraLv: '基建 Lv.{n}', capital: '首都', hub: '贸易枢纽',
@@ -76,10 +80,10 @@ const L = {
       '基础动作：增兵（预备队转驻军）、进攻相邻领地（出发地留 1 兵）；贸易（花 2，与接壤且近两年未交战的势力通商，双方各得至多 +10，同对冷却 36 个月、每年至多 2 次）；基建（花 8，领地永久 +1 年收入，至多 3 级）；科技（花 10，攻防各 +4%，至多 5 级）；停战（花 4，36 个月互不侵犯，被拒退一半）。',
       '空军：花 12、3 个月组建一个中队（至多 6）。空袭可打航程内（3 跳）非相邻敌领地，削驻军、毁基建；守方科技与空军越强，防空拦截概率越高，拦截可能击落中队。海军：花 14、4 个月组建一支舰队（至多 5，需沿海领地）。可封锁敌方沿海领地 6 个月（该地收入归零），或支援登陆 2–3 跳外的沿海目标（战力加成）；内陆领地海军不可用。核武器：科技 Lv.3 后花 32、研发 12 个月得一枚弹头（至多库存 3，发射冷却 12 个月）。核打击重创目标驻军与基建并留下 24 个月辐射区（无收入、防守大跌），但招致全球敌意与 12 个月制裁（收入 -15%），AI 也会针对核打击者。',
       '战败与旁观：任一势力失去全部领土立即播报「X 战败（被 Y 所灭）」。你战败时可选择继续旁观（时间继续、可调速看 AI 打完结算），或换一个存活势力继续操控。',
-      '经济大萧条：随机时间节点在资本主义国家爆发——判定为美国、欧盟、日本、印度、巴西（市场经济主导）；中国、俄罗斯、非洲联盟不直接爆发，但与资本主义国家近两年有贸易往来会被连锁波及。分预警（3 个月）、爆发（12 个月：收入与贸易大跌、战斗力 -15%）、恢复（6 个月）三阶段。',
-      '世界大战：至少 6 个原势力卷入互战时宣布「第三次世界大战」爆发，之后再爆发则为第四次、第五次……横幅列出参战方，战事平息后宣布结束并载入事件史。导火索：边境冲突、误击、封锁、刺杀等摩擦会生成「XX 事件」命名，引发战争、世界大战、起义或萧条时会在横幅与事件史标明导火索；会战、首都陷落、贸易枢纽易主、停战协定同样载入史册。',
+      '经济大萧条：随机时间节点在资本主义国家爆发——判定为美国、欧盟、日本、印度、巴西、加拿大、英国、韩国、澳大利亚、印度尼西亚、土耳其（市场经济主导）；中国、俄罗斯、非洲联盟不直接爆发，但与资本主义国家近两年有贸易往来会被连锁波及。分预警（3 个月）、爆发（12 个月：收入与贸易大跌、战斗力 -15%）、恢复（6 个月）三阶段。',
+      '世界大战：至少 8 个原势力卷入互战时宣布「第三次世界大战」爆发，之后再爆发则为第四次、第五次……横幅列出参战方，战事平息后宣布结束并载入事件史。导火索：边境冲突、误击、封锁、刺杀等摩擦会生成「XX 事件」命名，引发战争、世界大战、起义或萧条时会在横幅与事件史标明导火索；会战、首都陷落、贸易枢纽易主、停战协定同样载入史册。',
       '人民起义与内战：新占领、驻军薄弱、萧条、战争疲惫或辐射区的领地可能爆发人民起义，叛军夺取 1 至数块领地独立成军；站稳 12 个月、占 3 块以上或原势力灭亡后，正式成立新势力（如「X 人民共和国」「自由 X 共和国」），进入外交、贸易与战争系统，由 AI 接管（你战败换势力时也可接管它）。原势力可出兵镇压收复。',
-      'AI 性格：中国反对战争、严守疆土（少主动进攻、被侵犯强力反击、重贸易外交）；日本军国主义扩张（进攻性强、扩军优先）；美国全球干预（爱打最强者与核打击者）；俄罗斯安全扩张、纵深防御；欧盟外交贸易优先；印度不结盟、区域防御；巴西和平发展；非洲联盟区域合作、优先整合非洲。性格影响进攻门槛、扩军/经济投入、外交贸易与核武意愿。难度五档（拉完了/NPC/人上人/顶级/夯）缩放 AI 收入与行动节奏。',
+      'AI 性格（14 个势力）：中国反对战争、严守疆土（少主动进攻、被侵犯强力反击、重贸易外交）；日本军国主义扩张（进攻性强、扩军优先）；美国全球干预（爱打最强者与核打击者）；俄罗斯安全扩张、纵深防御；欧盟外交贸易优先；印度不结盟、区域防御；巴西和平发展；非洲联盟区域合作、优先整合非洲；加拿大和平同盟、多边外交；英国海洋同盟、全球金融；土耳其区域扩张、两边下注；韩国对朝防御、同盟威慑；印度尼西亚海洋不结盟、区域枢纽；澳大利亚同盟防御、南太门户。性格影响进攻门槛、扩军/经济投入、外交贸易与核武意愿。难度五档（拉完了/NPC/人上人/顶级/夯）缩放 AI 收入与行动节奏。',
       '地图可拖动、滚轮/双指/按钮缩放，小领地放大后显示名称。跨海相邻有白令海峡、大西洋、太平洋、红海等航线。随时暂停可看战报与事件史。',
     ],
   },
@@ -99,6 +103,10 @@ const L = {
     settleWin: 'You lead on territory at settlement — {faction} wins!', settleLose: '{winner} leads on territory; you rank #{rank}.',
     spectateEnd: 'Spectating over: {winner} wins this game.',
     again: 'Play again', home: 'Home', rank: 'Power ranking', defeatedTag: 'Defeated',
+    reviewHead: 'AI Review', reviewLocal: 'Game Review',
+    reviewLoading: 'The Great Sage is reading the chronicle…',
+    reviewRetry: 'Retry AI review', reviewRetrying: 'Requesting the AI review again…',
+    reviewFailNote: 'The AI did not answer in time — here is the local review:',
     trait: 'Trait', personality: 'AI personality', startLands: 'Starting lands',
     actions: 'Domestic & Diplomacy', trade: 'Trade', truce: 'Truce', tech: 'Technology', invest: 'Infrastructure',
     techLv: 'Tech Lv.{n}', infraLv: 'Infra Lv.{n}', capital: 'Capital', hub: 'Trade hub',
@@ -137,10 +145,10 @@ const L = {
       'Basics: reinforce (reserve becomes garrison), attack adjacent lands (leave 1 troop behind); trade (pay 2, bordering powers that have not fought in 2 years both gain up to +10, same pair cools down 36 months, max 2 trades a year); infrastructure (pay 8, +1 yearly income forever, max 3 levels); technology (pay 10, +4% attack and defence, max 5 levels); truce (pay 4, 36 months of non-aggression, half refunded if refused).',
       'Air force: pay 12 and wait 3 months per squadron (max 6). Airstrikes hit non-adjacent enemy lands within 3 hops, cutting garrisons and infrastructure; stronger enemy technology and air force raise interception odds and may down a squadron. Navy: pay 14 and wait 4 months per fleet (max 5, needs a coastal land). Blockade an enemy coastal land for 6 months (its income drops to zero) or support an amphibious landing 2–3 hops away with a combat bonus; inland lands cannot use navies. Nuclear weapons: at Tech Lv.3, pay 32 and research 12 months per warhead (max 3 stocked, 12-month launch cooldown). A strike devastates the target garrison and infrastructure and leaves a 24-month radiation zone (no income, weak defence), but brings global hostility and 12 months of sanctions (-15% income), and AI powers will target the attacker.',
       'Defeat and spectating: any power losing all territory is announced at once as defeated, naming who destroyed it. If you fall, choose to keep spectating (time continues, speed controls still work, watch the AI finish) or take over a surviving power.',
-      'Great Depression: at a random moment it erupts among the capitalist nations — defined here as the United States, European Union, Japan, India and Brazil (market-led economies). China, Russia and the African Union do not erupt directly, but recent trade partners of capitalist nations suffer contagion. Phases: warning (3 months), crash (12 months: income and trade plunge, combat -15%), recovery (6 months).',
-      'World wars: when at least 6 original powers are fighting each other, the Third World War is declared; later eruptions become the Fourth, Fifth and so on. Banners list the belligerents, and the end is announced and chronicled. Sparks: border clashes, friendly fire, blockades and assassinations generate named incidents; when they ignite wars, world wars, uprisings or depressions, banners and the chronicle name the spark. Named battles, fallen capitals, trade hubs changing hands and truces also enter the chronicle.',
+      'Great Depression: at a random moment it erupts among the capitalist nations — defined here as the United States, European Union, Japan, India, Brazil, Canada, the United Kingdom, South Korea, Australia, Indonesia and Turkey (market-led economies). China, Russia and the African Union do not erupt directly, but recent trade partners of capitalist nations suffer contagion. Phases: warning (3 months), crash (12 months: income and trade plunge, combat -15%), recovery (6 months).',
+      'World wars: when at least 8 original powers are fighting each other, the Third World War is declared; later eruptions become the Fourth, Fifth and so on. Banners list the belligerents, and the end is announced and chronicled. Sparks: border clashes, friendly fire, blockades and assassinations generate named incidents; when they ignite wars, world wars, uprisings or depressions, banners and the chronicle name the spark. Named battles, fallen capitals, trade hubs changing hands and truces also enter the chronicle.',
       'Uprisings and civil war: newly occupied, weakly garrisoned, depression-hit, war-weary or irradiated lands may rise up; rebels seize one to several lands and form their own army. After standing 12 months, holding 3+ lands, or outliving their origin power, they proclaim a new state (such as a People\'s Republic or Free Republic), join diplomacy, trade and war under AI control — and you may take them over after a defeat. The origin power can crush the rebellion to reclaim its land.',
-      'AI personalities: China opposes war and guards its homeland (rarely attacks, retaliates hard, favours trade and diplomacy); Japan is militarist and expansionist (aggressive, arms first); the United States intervenes globally (targets the strongest and nuclear attackers); Russia expands for security with deep defence; the EU puts diplomacy and trade first; India is non-aligned and regionally defensive; Brazil develops peacefully; the African Union cooperates regionally and integrates Africa first. Personality shapes attack thresholds, arms-versus-economy spending, diplomacy, trade and nuclear willingness. Five difficulties scale AI income and pace. Drag to pan, scroll or pinch to zoom; pause any time to read the war report and chronicle.',
+      'AI personalities (14 powers): China opposes war and guards its homeland (rarely attacks, retaliates hard, favours trade and diplomacy); Japan is militarist and expansionist (aggressive, arms first); the United States intervenes globally (targets the strongest and nuclear attackers); Russia expands for security with deep defence; the EU puts diplomacy and trade first; India is non-aligned and regionally defensive; Brazil develops peacefully; the African Union cooperates regionally and integrates Africa first; Canada is a peaceful alliance with multilateral diplomacy; the United Kingdom is a maritime alliance built on global finance; Turkey expands regionally while hedging both ways; South Korea relies on peninsula defence and alliance deterrence; Indonesia is maritime and non-aligned, a regional hub; Australia guards the South Pacific gateway through alliance defence. Personality shapes attack thresholds, arms-versus-economy spending, diplomacy, trade and nuclear willingness. Five difficulties scale AI income and pace. Drag to pan, scroll or pinch to zoom; pause any time to read the war report and chronicle.',
     ],
   },
 };
@@ -180,13 +188,14 @@ let pickLevel = 2;
 let MAP = null;
 let defeatModalOpen = false;
 let gameOverShown = false;
+let reviewSeq = 0; // 终局评析请求序号：新局/再来一局递增，旧请求结果作废
 let animChain = Promise.resolve();
 let animBacklog = 0;
 let bannerQueue = [];
 let bannerBusy = false;
 let lastSoundAt = 0;
 async function ensureMap() {
-  if (!MAP) MAP = await import('./world-map-data.js?v=20261226c');
+  if (!MAP) MAP = await import('./world-map-data.js?v=20261226d');
   return MAP;
 }
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -240,6 +249,24 @@ function injectStyle() {
   .world-defeat-list{display:flex;flex-direction:column;gap:6px;margin:12px 0;text-align:left}
   .world-rules p{margin:0 0 8px;line-height:1.65}
   .world-faction-personality{font-size:12.5px;color:#e8bd6a;font-weight:700}
+  .world-over-card{max-height:94dvh;overflow-y:auto;box-sizing:border-box}
+  .world-review{margin-top:14px;text-align:left;border-top:1px solid rgba(232,189,106,.35);
+    padding-top:10px}
+  .world-review-head{font-size:13px;font-weight:900;color:#e8bd6a;letter-spacing:.18em;
+    margin-bottom:6px}
+  .world-review-text{margin:0;font-size:14px;line-height:1.7;color:#f5e3b8;
+    max-height:190px;overflow-y:auto;overflow-wrap:anywhere;padding-right:4px}
+  .world-review-note{margin:0 0 4px;font-size:12.5px;color:#cbb27a}
+  .world-review-loading{color:#cbb27a}
+  .world-review-loading::after{content:'';animation:worldDots 1.2s steps(4) infinite}
+  @keyframes worldDots{0%{content:''}25%{content:'.'}50%{content:'..'}75%{content:'...'}}
+  .world-review-retry{margin-top:8px}
+  @media (prefers-reduced-motion:reduce){.world-review-loading::after{animation:none;content:'…'}}
+  @media (max-width:560px){
+    .world-over-card{padding:18px 16px;max-width:94vw}
+    .world-over-card .world-rank{max-height:34dvh;overflow-y:auto}
+    .world-review-text{max-height:26dvh;font-size:13.5px}
+  }
   `;
   document.head.appendChild(st);
 }
@@ -337,6 +364,7 @@ function startGame(faction, level, seed) {
   selected = territoriesOf(state, state.player)[0] || null;
   attackTarget = null; mode = null; logLines = []; showHistory = false;
   paused = false; speed = 1; defeatModalOpen = false; gameOverShown = false;
+  reviewSeq += 1; // 上一局评析请求作废
   bannerQueue = []; view = { x: 0, y: 0, k: 1 };
   renderGame();
   startClock();
@@ -1162,6 +1190,32 @@ function maybeDefeatChoice() {
   }));
 }
 
+/**
+ * 调自家 AI 代理要终局评析（与 app.js 终局复盘同款请求方式：
+ * POST /api/ai/chat，mode + lang + 单条 user 消息，12 秒超时；
+ * mode 用 world 专属人设）。只发本局游戏数据，不带昵称。
+ * 成功返回文本，失败/超时/未配置返回 null（调用方走本地兜底）。
+ */
+async function fetchWorldReview(prompt, lang) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await fetch('/api/ai/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'world', lang, messages: [{ role: 'user', content: prompt }] }),
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return typeof data.reply === 'string' && data.reply.trim() ? data.reply.trim() : null;
+  } catch (e) {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function maybeGameOver() {
   if (!state || state.phase !== 'finished' || gameOverShown) return;
   gameOverShown = true;
@@ -1169,6 +1223,13 @@ async function maybeGameOver() {
   const won = state.winner === state.player && !state.spectating;
   if (won) { sound.playClip('win'); robotEvent('win'); }
   else if (!state.spectating) { sound.playClip('lose'); robotEvent('lose'); }
+  // AI 评析与终局动画并行请求（同一局只请求一次，重试除外）；
+  // 提示词与本地兜底都按终局快照现算，语言跟随当前界面。
+  const seq = ++reviewSeq;
+  const reviewLang = getLang();
+  const reviewPrompt = buildWorldReviewPrompt(state, reviewLang);
+  const localReview = localWorldReview(state, reviewLang);
+  const reviewPromise = fetchWorldReview(reviewPrompt, reviewLang);
   await showGameOverSplash({
     win: won,
     caption: getLang() === 'en' ? (won ? 'You Win' : 'Game Over') : (won ? '你 赢 了' : '终 局'),
@@ -1194,12 +1255,55 @@ async function maybeGameOver() {
   overlay.innerHTML = `<div class="world-over-card">
     <h2>${esc(title)}</h2><p>${esc(text)}</p>
     <div class="world-rank">${rankingHtml()}</div>
+    <div class="world-review" id="world-review">
+      <div class="world-review-head">${w('reviewHead')}</div>
+      <p class="world-review-note" id="world-review-note" hidden></p>
+      <p class="world-review-text world-review-loading" id="world-review-text">${esc(w('reviewLoading'))}</p>
+      <button class="btn small world-review-retry" id="world-review-retry" hidden>${w('reviewRetry')}</button>
+    </div>
     <div class="world-over-btns">
       <button class="btn primary" id="world-again">${w('again')}</button>
       <button class="btn" id="world-over-home">${w('home')}</button>
     </div></div>`;
   root.appendChild(overlay);
-  $('#world-again').addEventListener('click', () => { state = null; renderSetup(); });
+  // 评析区独立填充，不阻塞「再来一局/回首页」；AI 失败走本地兜底 + 重试。
+  const reviewHead = overlay.querySelector('.world-review-head');
+  const reviewNote = overlay.querySelector('#world-review-note');
+  const reviewText = overlay.querySelector('#world-review-text');
+  const retryBtn = overlay.querySelector('#world-review-retry');
+  const showAiReview = (reply) => {
+    reviewHead.textContent = w('reviewHead');
+    reviewNote.hidden = true;
+    reviewText.textContent = reply.slice(0, 900);
+    reviewText.classList.remove('world-review-loading');
+    retryBtn.hidden = true;
+  };
+  const showLocalReview = () => {
+    reviewHead.textContent = w('reviewLocal'); // 本地兜底不冒充 AI
+    reviewNote.textContent = w('reviewFailNote');
+    reviewNote.hidden = false;
+    reviewText.textContent = localReview;
+    reviewText.classList.remove('world-review-loading');
+    retryBtn.hidden = false;
+    retryBtn.disabled = false;
+    retryBtn.textContent = w('reviewRetry');
+  };
+  reviewPromise.then((reply) => {
+    if (seq !== reviewSeq || !overlay.isConnected) return;
+    if (reply) showAiReview(reply); else showLocalReview();
+  });
+  retryBtn.addEventListener('click', async () => {
+    if (seq !== reviewSeq || retryBtn.disabled) return;
+    retryBtn.disabled = true;
+    retryBtn.textContent = w('reviewRetrying');
+    const reply = await fetchWorldReview(reviewPrompt, reviewLang);
+    if (seq !== reviewSeq || !overlay.isConnected) return;
+    if (reply) showAiReview(reply); else showLocalReview();
+  });
+  $('#world-again').addEventListener('click', () => {
+    reviewSeq += 1; // 离开结算：未回的评析请求作废
+    state = null; renderSetup();
+  });
   $('#world-over-home').addEventListener('click', () => hooks.showView('home'));
 }
 

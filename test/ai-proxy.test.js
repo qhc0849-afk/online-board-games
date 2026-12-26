@@ -149,3 +149,22 @@ test('上游非 200 返回 502', async () => {
   assert.equal(res.status, 502);
   assert.equal((await res.json()).error, 'ai_upstream_error');
 });
+
+test('world 模式：世界棋局评析人设、temperature 0.7、max_tokens 520，中英双语', async () => {
+  const calls = mockUpstream('算你牛逼，这局打得漂亮。');
+  const res = await handleAiChat(
+    req({ mode: 'world', messages: [{ role: 'user', content: '本局数据…' }] }), ENV);
+  assert.equal(res.status, 200);
+  assert.equal(calls[0].body.temperature, 0.7);
+  assert.equal(calls[0].body.max_tokens, 520);
+  assert.match(calls[0].body.messages[0].content, /世界棋局/);
+  assert.match(calls[0].body.messages[0].content, /算你牛逼/);
+  assert.match(calls[0].body.messages[0].content, /不要编造/);
+  const callsEn = mockUpstream('Fair play, you smashed it.');
+  await handleAiChat(
+    req({ mode: 'world', lang: 'en', messages: [{ role: 'user', content: 'game data…' }] }), ENV);
+  assert.equal(callsEn[0].body.max_tokens, 520);
+  assert.match(callsEn[0].body.messages[0].content, /World Conquest/);
+  assert.match(callsEn[0].body.messages[0].content, /Fair play, you smashed it/);
+  assert.doesNotMatch(callsEn[0].body.messages[0].content, /[一-鿿]/);
+});
