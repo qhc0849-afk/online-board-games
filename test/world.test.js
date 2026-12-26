@@ -19,6 +19,8 @@ import {
   unrestScore, peaceContribution, peaceVictoryProgress,
   ALLY_COST, ALLY_TRADE_BONUS, TRADE_WAR_COST, TECH_WAR_COST,
   PEACE_WIN_MONTHS, PEACE_WIN_CONTRIBUTION,
+  NUKE_EFFECTS, NUKE_COOLDOWN, SURRENDER_RULES,
+  radiationActive, falloutActive, nukeShockActive, totalTroops,
 } from '../shared/world.js';
 
 test('地图规模 71 块与相邻对称、全图连通', () => {
@@ -958,4 +960,180 @@ test('AI 会结盟与打贸易/科技战（整局事件与计数）', () => {
     JSON.stringify(totals));
   assert.notEqual(s.reason, 'peace', 'bot 操控不触发和平胜利（贡献只记真人）');
   assert.ok(s.result && s.result.kind === s.reason, '终局 result 与 reason 一致');
+});
+
+test('投降：领土中立化、驻军解散、基建降级、关系解除、转入观战', () => {
+  let s = createWorldGame({ player: 'china', level: 2, seed: 7 });
+  const lands = territoriesOf(s, 'china').slice();
+  s = { ...s,
+    reserves: { ...s.reserves, china: 50 },
+    troops: { ...s.troops, china_east: 40 },
+    infra: { ...s.infra, china_east: 3, china_north: 1 },
+    air: { ...s.air, china: 2 }, navy: { ...s.navy, china: 1 },
+    nukes: { ...s.nukes, china: 1 },
+    pending: [{ faction: 'china', kind: 'tech', to: 'china_east', readyTick: 99 }],
+    alliances: { ...s.alliances, china: ['russia'], russia: ['china'] },
+    truces: { 'china|india': 99 }, tradeCd: { 'china|korea': 99 },
+    tradePartners: { 'china|korea': 0 }, wars: { 'china|japan': 0 },
+    grudges: { 'china|japan': 99 },
+    embargoes: { china: { by: 'usa', untilTick: 99, mult: 0.82 },
+      india: { by: 'china', untilTick: 99, mult: 0.82 } },
+    conflicts: [{ a: 'china', b: 'japan', territoryId: 'korea', sinceTick: 0, lastTick: 0 }],
+  };
+  const r = applyAction(s, { type: 'surrender', actor: 'china' });
+  assert.equal(r.ok, true);
+  const t = r.state;
+  assert.equal(territoriesOf(t, 'china').length, 0, '全部领土不再属玩家');
+  for (const id of lands) {
+    assert.equal(t.owners[id], NEUTRAL, `${id} 转中立`);
+    assert.ok(t.troops[id] >= SURRENDER_RULES.garrisonMin
+      && t.troops[id] <= SURRENDER_RULES.garrisonMax, `${id} 中立驻军低值`);
+  }
+  assert.equal(t.troops.china_east, 6, '40 兵解散后中立驻军封顶 6');
+  assert.equal(t.infra.china_east, 2, '基建降 1 级保留');
+  assert.equal(t.infra.china_north, 0, '基建降级不为负');
+  assert.equal(t.reserves.china, 0, '预备队清零');
+  assert.equal(t.air.china + t.navy.china + t.nukes.china, 0, '空海核解散');
+  assert.equal(t.pending.length, 0, '在建队列取消');
+  assert.deepEqual(t.alliances.china, [], '同盟解除');
+  assert.deepEqual(t.alliances.russia, [], '同盟对称解除');
+  assert.deepEqual(t.truces, {}, '停战解除');
+  assert.deepEqual(t.tradeCd, {}, '贸易冷却解除');
+  assert.deepEqual(t.wars, {}, '交战记录解除');
+  assert.deepEqual(t.embargoes, {}, '贸易战封锁解除');
+  assert.deepEqual(t.conflicts, [], '冲突对解除');
+  assert.equal(t.spectating, true, '转入观战');
+  assert.equal(t.playerSurrendered, true);
+  assert.equal(t.surrendered.faction, 'china');
+  assert.equal(t.surrendered.landCount, lands.length);
+  assert.equal(t.defeated.china.surrendered, true, '战败登记带投降标记');
+  assert.equal(r.event.eventNames[0].kind, 'surrender');
+  assert.equal(r.event.eventNames[0].zh, '中国投降');
+  assert.equal(r.event.eventNames[0].major, true, '大事件标记供 UI 大字呈现');
+  const hist = t.eventHistory.find((e) => e.kind === 'surrender');
+  assert.ok(hist && hist.major === true && hist.landCount === lands.length, '事件史入大事件');
+  assert.equal(t.humanStats.surrender, 1, '真人动作计数');
+  assert.equal(worldStatus(t).playerSurrendered, true);
+  // 观战推进不崩、AI 打完结算
+  let end = t; let guard = 0;
+  while (end.phase === 'playing' && guard++ < 300) end = tickWorld(end).state;
+  assert.equal(end.phase, 'finished', '投降后观战到结算');
+  assert.notEqual(end.winner, 'china');
+});
+
+test('投降防重复/AI 不可投降/已战败与已结束不可投降/投降后不可换势力', () => {
+  const s = createWorldGame({ player: 'china', level: 2, seed: 7 });
+  assert.equal(applyAction(s, { type: 'surrender', actor: 'usa' }).reason, 'notPlayer',
+    'AI 势力不可投降');
+  const r = applyAction(s, { type: 'surrender', actor: 'china' });
+  assert.equal(r.ok, true);
+  assert.equal(applyAction(r.state, { type: 'surrender', actor: 'china' }).reason,
+    'alreadySurrendered', '不可重复投降');
+  assert.equal(switchPlayer(r.state, 'usa').ok, false, '投降后操控结束不可换势力');
+  // 已战败（无领土）不可投降
+  const owners = { ...s.owners };
+  for (const id of territoriesOf(s, 'china')) owners[id] = NEUTRAL;
+  const defeated = { ...s, owners, playerDefeated: true };
+  assert.equal(applyAction(defeated, { type: 'surrender', actor: 'china' }).reason, 'defeated');
+  // 旁观期不可投降
+  assert.equal(applyAction(startSpectating(s), { type: 'surrender', actor: 'china' }).reason,
+    'notPlayer');
+  // 已终局不可投降
+  const finished = { ...s, phase: 'finished', winner: 'usa', reason: 'yearLimit' };
+  assert.equal(applyAction(finished, { type: 'surrender', actor: 'china' }).reason, 'finished');
+  // 整局 bot 模拟 AI 从不投降
+  let g = createWorldGame({ player: 'brazil', level: 2, seed: 42 });
+  let guard = 0;
+  while (g.phase === 'playing' && guard++ < 300) g = tickWorld(g, { botPlayer: true }).state;
+  assert.equal(g.surrendered, null, 'AI 不主动投降');
+  assert.ok(!g.eventHistory.some((e) => e.kind === 'surrender'));
+});
+
+test('投降评析：数据/提示词/本地兜底带投降结局标记', () => {
+  let s = createWorldGame({ player: 'china', level: 2, seed: 7 });
+  s = advanceMonths(s, 24).state;
+  s = applyAction(s, { type: 'surrender', actor: 'china' }).state;
+  let guard = 0;
+  while (s.phase === 'playing' && guard++ < 300) s = tickWorld(s).state;
+  assert.equal(s.phase, 'finished');
+  const d = worldReviewData(s);
+  assert.equal(d.playerSurrendered, true);
+  assert.equal(d.surrendered.faction, 'china');
+  assert.equal(d.won, false);
+  assert.equal(d.ranked.find((x) => x.id === 'china').surrendered, true);
+  assert.ok(d.majorEvents.some((e) => e.kind === 'surrender'), '重大事件含投降');
+  assert.ok(buildWorldReviewPrompt(s, 'zh').includes('主动投降'), '中文提示词标投降');
+  assert.ok(buildWorldReviewPrompt(s, 'en').includes('surrendered'), '英文提示词标投降');
+  assert.ok(localWorldReview(s, 'zh').includes('投降'), '本地兜底中文标投降');
+  assert.ok(localWorldReview(s, 'en').includes('surrendered'), '本地兜底英文标投降');
+});
+
+test('核打击加强：驻军消灭约92%、基建清零、辐射60月、邻近波及、整体惩罚', () => {
+  let s = createWorldGame({ player: 'usa', level: 2, seed: 5 });
+  s = { ...s,
+    nukes: { ...s.nukes, usa: 1 },
+    troops: { ...s.troops, china_east: 50, china_north: 20, korea: 16 },
+    infra: { ...s.infra, china_east: 3, china_north: 2, korea: 1 },
+    reserves: { ...s.reserves, china: 100 },
+  };
+  const incomeBefore = incomeFor(s, 'china');
+  const r = applyAction(s, { type: 'nukeLaunch', actor: 'usa', to: 'china_east' });
+  assert.equal(r.ok, true);
+  const t = r.state; const ev = r.event;
+  assert.equal(t.troops.china_east, 4, '50 兵只剩 4（消灭 92%）');
+  assert.ok(ev.defenderLoss / 50 >= 0.8 && ev.defenderLoss / 50 <= 0.95, '消灭率 80-95%');
+  assert.equal(t.infra.china_east, 0, '基建清零');
+  assert.equal(ev.infraLoss, 3);
+  assert.ok(radiationActive(t, 'china_east'), '辐射区生效');
+  assert.equal(t.radiation.china_east - t.tick, NUKE_EFFECTS.radiationMonths, '辐射 60 个月');
+  // 邻近波及：驻军 -30%、基建 -1、fallout 24 个月（含第三方韩国）
+  assert.equal(t.troops.china_north, 14, '邻近驻军 20→14');
+  assert.equal(t.infra.china_north, 1, '邻近基建 -1');
+  assert.equal(t.troops.korea, 12, '第三方邻地同样波及');
+  assert.equal(t.infra.korea, 0);
+  assert.ok(falloutActive(t, 'china_north') && falloutActive(t, 'korea'));
+  assert.equal(t.fallout.china_north - t.tick, NUKE_EFFECTS.falloutMonths);
+  assert.ok(ev.neighborLosses.length >= 3 && ev.neighborTroopsLoss > 0, '战报带邻近损失数字');
+  assert.ok(ev.eventNames[0].zh.includes(`驻军-${ev.defenderLoss}`), '事件名带具体损失');
+  // 被打击国家整体：预备队 -35%、核冲击 18 个月、收入大跌
+  assert.equal(ev.reservesLoss, 35, '预备队损失 35%');
+  assert.equal(t.reserves.china, 65);
+  assert.ok(nukeShockActive(t, 'china'), '核冲击期');
+  assert.equal(t.nukeShock.china - t.tick, NUKE_EFFECTS.shockMonths);
+  assert.ok(ev.victimIncomeAfter < incomeBefore * 0.6,
+    `收入大跌 ${incomeBefore}→${ev.victimIncomeAfter}`);
+  assert.equal(incomeFor(t, 'china'), ev.victimIncomeAfter);
+  // 起义风险：辐射区与 fallout 区都显著高于打击前
+  assert.ok(unrestScore(t, 'china_east') > unrestScore(s, 'china_east') + 2, '辐射区起义风险升');
+  assert.ok(unrestScore(t, 'china_north') > unrestScore(s, 'china_north'), 'fallout 区起义风险升');
+  // 辐射区增兵效率减半（驻军恢复受限）
+  const rf = applyAction(t, { type: 'reinforce', actor: 'china', to: 'china_east', amount: 10 });
+  assert.equal(rf.ok, true);
+  assert.equal(rf.event.added, 5, '辐射区增兵 10 只入驻 5');
+  assert.equal(rf.state.troops.china_east, 9);
+  // 打击方制裁与发射冷却
+  assert.ok(t.sanctions.usa - t.tick === NUKE_EFFECTS.sanctionMonths, '制裁 18 个月');
+  const again = { ...t, nukes: { ...t.nukes, usa: 1 } };
+  assert.equal(applyAction(again, { type: 'nukeLaunch', actor: 'usa', to: 'india_north' }).reason,
+    'cooldown', '发射冷却防连刷');
+  assert.equal(NUKE_COOLDOWN, 18);
+});
+
+test('核打击后恢复：冲击/辐射到期解除，被打击势力不瞬间必死', () => {
+  let s = createWorldGame({ player: 'usa', level: 2, seed: 5 });
+  s = { ...s, nukes: { ...s.nukes, usa: 1 },
+    troops: { ...s.troops, china_east: 50 },
+    reserves: { ...s.reserves, china: 100 } };
+  const hit = applyAction(s, { type: 'nukeLaunch', actor: 'usa', to: 'china_east' }).state;
+  assert.ok(territoriesOf(hit, 'china').length >= 4, '领土未被核打击直接夺走');
+  assert.ok(totalTroops(hit, 'china') > 0 && incomeFor(hit, 'china') >= 2, '元气大伤但有收入下限');
+  // 冲击 18 个月后解除、fallout 24 个月后解除、辐射 60 个月后解除
+  const afterShock = { ...hit, tick: hit.tick + NUKE_EFFECTS.shockMonths + 1 };
+  assert.equal(nukeShockActive(afterShock, 'china'), false, '核冲击到期');
+  const afterFallout = { ...hit, tick: hit.tick + NUKE_EFFECTS.falloutMonths + 1 };
+  assert.equal(falloutActive(afterFallout, 'china_north'), false, 'fallout 到期');
+  assert.equal(radiationActive(afterFallout, 'china_east'), true, '辐射仍在');
+  const afterRad = { ...hit, tick: hit.tick + NUKE_EFFECTS.radiationMonths + 1 };
+  assert.equal(radiationActive(afterRad, 'china_east'), false, '辐射到期');
+  assert.ok(incomeFor(afterRad, 'china') > incomeFor(hit, 'china'), '收入逐步恢复');
 });

@@ -22,7 +22,7 @@ import {
 import * as WorldShared from './shared/world.js';
 import { getLang, onLangChange, t } from './i18n.js';
 import { sound } from './sound.js';
-import { robotEvent } from './robot.js?v=20261226e';
+import { robotEvent } from './robot.js?v=20261226f';
 import { showGameOverSplash } from './gameover-splash.js';
 
 const L = {
@@ -95,11 +95,19 @@ const L = {
     nukeWarn: '☢ 核打击预警',
     ttRelation: '与你的关系', ttEra: '世界局势', ttAllies: '同盟',
     eventDesc: '历史的车轮滚滚向前，世界格局为之一变。',
+    surrender: '投降', surrenderTitle: '确认投降？',
+    surrenderText: '{faction} 将宣布投降：全部 {n} 块领土转为中立、军队解散，本局不能再操控该势力。投降后可重开一局，或继续观战看 AI 打完。',
+    surrenderConfirm: '确认投降', surrenderCancel: '再想想',
+    surrenderChoiceTitle: '已投降',
+    surrenderChoiceText: '{faction} 已退出这局历史。重开一局，还是继续观战？观战中可调速，也可随时重开。',
+    restartGame: '重开一局', spectateGame: '继续观战', legend: '势力图例',
+    nukeLossLog: '{by} 对 {to} 发动核打击！驻军 -{n}，邻近波及 -{m}',
+    nukeLossFloat: '驻军 -{n}', nukeNeighborFloat: '邻近 -{n}', nukeInfraFloat: '基建清零',
     rulesBody: [
       '实时制：时间连续流逝，1 游戏月约 2.5 秒（一倍速），可暂停、0.5 倍、1 倍、2 倍、3 倍速（空格也可暂停/继续）。对战时地图全屏铺满，界面都是浮层：左上大号日期、左下重大事件大字播报、底部倍速与缩放。没有结束回合——收入每月到账，AI 各国同时贸易、投资、扩军、进攻。你的动作有资源消耗与冷却/建造时间：同一出发地进攻冷却 2 个月，基建建造 3 个月，科技研究 4 个月。占领 60% 领地（43/71）立即获胜；到 2045 年底按领地数排名结算。',
       '基础动作：增兵（预备队转驻军）、进攻相邻领地（出发地留 1 兵）；贸易（花 2，与接壤且近两年未交战的势力通商，双方各得至多 +10，同对冷却 36 个月、每年至多 2 次）；基建（花 8，领地永久 +1 年收入，至多 3 级）；科技（花 10，攻防各 +4%，至多 5 级）；停战（花 4，36 个月互不侵犯，被拒退一半）。',
-      '空军：花 12、3 个月组建一个中队（至多 6）。空袭可打航程内（3 跳）非相邻敌领地，削驻军、毁基建；守方科技与空军越强，防空拦截概率越高，拦截可能击落中队。海军：花 14、4 个月组建一支舰队（至多 5，需沿海领地）。可封锁敌方沿海领地 6 个月（该地收入归零），或支援登陆 2–3 跳外的沿海目标（战力加成）；内陆领地海军不可用。核武器：科技 Lv.3 后花 32、研发 12 个月得一枚弹头（至多库存 3，发射冷却 12 个月）。核打击重创目标驻军与基建并留下 24 个月辐射区（无收入、防守大跌），但招致全球敌意与 12 个月制裁（收入 -15%），AI 也会针对核打击者。',
-      '战败与旁观：任一势力失去全部领土立即播报「X 战败（被 Y 所灭）」。你战败时可选择继续旁观（时间继续、可调速看 AI 打完结算），或换一个存活势力继续操控。',
+      '空军：花 12、3 个月组建一个中队（至多 6）。空袭可打航程内（3 跳）非相邻敌领地，削驻军、毁基建；守方科技与空军越强，防空拦截概率越高，拦截可能击落中队。海军：花 14、4 个月组建一支舰队（至多 5，需沿海领地）。可封锁敌方沿海领地 6 个月（该地收入归零），或支援登陆 2–3 跳外的沿海目标（战力加成）；内陆领地海军不可用。核武器：科技 Lv.3 后花 32、研发 12 个月得一枚弹头（至多库存 3，发射冷却 18 个月）。核打击消灭目标约 92% 驻军、基建清零并留下 60 个月辐射区（收入归零、防守大跌、增兵效率减半），相邻领地 fallout 波及 24 个月（驻军 -30%、基建降一级、收入减半，不分归属），被打击国家预备队损失 35% 并承受 18 个月核冲击（收入与攻防大跌）；打击方招致全球敌意与 18 个月制裁（收入 -18%），AI 也会针对核打击者。',
+      '战败、投降与旁观：任一势力失去全部领土立即播报「X 战败（被 Y 所灭）」。你战败时可选择继续旁观（时间继续、可调速看 AI 打完结算），或换一个存活势力继续操控。打不下去也可点右上「投降」（二次确认防误触）：全部领土转为中立（驻军大部解散、余部为低值中立驻军，基建降一级），预备队清零、空海军与核弹头解散，同盟/停战/贸易关系全部解除并以大事件记入史册；投降即操控结束、不能再换势力，只能重开或观战到结算，AI 势力不会投降。',
       '经济大萧条：随机时间节点在资本主义国家爆发——判定为美国、欧盟、日本、印度、巴西、加拿大、英国、韩国、澳大利亚、印度尼西亚、土耳其（市场经济主导）；中国、俄罗斯、非洲联盟不直接爆发，但与资本主义国家近两年有贸易往来会被连锁波及。分预警（3 个月）、爆发（12 个月：收入与贸易大跌、战斗力 -15%）、恢复（6 个月）三阶段。',
       '世界大战：至少 8 个原势力卷入互战时宣布「第三次世界大战」爆发，之后再爆发则为第四次、第五次……横幅列出参战方，战事平息后宣布结束并载入事件史。导火索：边境冲突、误击、封锁、刺杀等摩擦会生成「XX 事件」命名，引发战争、世界大战、起义或萧条时会在横幅与事件史标明导火索；会战、首都陷落、贸易枢纽易主、停战协定同样载入史册。',
       '人民起义与内战：新占领、驻军薄弱、萧条、战争疲惫或辐射区的领地可能爆发人民起义，叛军夺取 1 至数块领地独立成军；站稳 12 个月、占 3 块以上或原势力灭亡后，正式成立新势力（如「X 人民共和国」「自由 X 共和国」），进入外交、贸易与战争系统，由 AI 接管（你战败换势力时也可接管它）。原势力可出兵镇压收复。',
@@ -178,11 +186,19 @@ const L = {
     nukeWarn: '☢ NUCLEAR LAUNCH WARNING',
     ttRelation: 'Relation to you', ttEra: 'World situation', ttAllies: 'Allies',
     eventDesc: 'History turns a page, and the world order shifts.',
+    surrender: 'Surrender', surrenderTitle: 'Confirm surrender?',
+    surrenderText: '{faction} will surrender: all {n} territories become neutral and its forces disband. You cannot control this power again this game. Afterwards you may restart, or keep spectating while the AI finishes.',
+    surrenderConfirm: 'Confirm surrender', surrenderCancel: 'Not yet',
+    surrenderChoiceTitle: 'Surrendered',
+    surrenderChoiceText: '{faction} has left this history. Restart, or keep spectating? While spectating you can change speed and restart at any time.',
+    restartGame: 'Restart', spectateGame: 'Keep spectating', legend: 'Powers',
+    nukeLossLog: '{by} launched a nuclear strike on {to}! Garrison -{n}, fallout -{m} nearby',
+    nukeLossFloat: 'Garrison -{n}', nukeNeighborFloat: 'Fallout -{n}', nukeInfraFloat: 'Infrastructure wiped out',
     rulesBody: [
       'Real time: time flows continuously, one game month is about 2.5 seconds at 1x; pause (or press Space) or run at 0.5x/1x/2x/3x. Battles fill the whole screen: the map is full-bleed with floating UI — a large date at top left, great events announced in large type at bottom left, speed and zoom controls along the bottom. There is no end-turn button — income arrives monthly and AI nations trade, invest, arm and attack simultaneously. Your actions cost resources and take time: attacking again from the same land cools down for 2 months, infrastructure takes 3 months to build, technology 4 months to research. Hold 60% of territories (43/71) to win at once; at the end of 2045 the power with most territory wins.',
       'Basics: reinforce (reserve becomes garrison), attack adjacent lands (leave 1 troop behind); trade (pay 2, bordering powers that have not fought in 2 years both gain up to +10, same pair cools down 36 months, max 2 trades a year); infrastructure (pay 8, +1 yearly income forever, max 3 levels); technology (pay 10, +4% attack and defence, max 5 levels); truce (pay 4, 36 months of non-aggression, half refunded if refused).',
-      'Air force: pay 12 and wait 3 months per squadron (max 6). Airstrikes hit non-adjacent enemy lands within 3 hops, cutting garrisons and infrastructure; stronger enemy technology and air force raise interception odds and may down a squadron. Navy: pay 14 and wait 4 months per fleet (max 5, needs a coastal land). Blockade an enemy coastal land for 6 months (its income drops to zero) or support an amphibious landing 2–3 hops away with a combat bonus; inland lands cannot use navies. Nuclear weapons: at Tech Lv.3, pay 32 and research 12 months per warhead (max 3 stocked, 12-month launch cooldown). A strike devastates the target garrison and infrastructure and leaves a 24-month radiation zone (no income, weak defence), but brings global hostility and 12 months of sanctions (-15% income), and AI powers will target the attacker.',
-      'Defeat and spectating: any power losing all territory is announced at once as defeated, naming who destroyed it. If you fall, choose to keep spectating (time continues, speed controls still work, watch the AI finish) or take over a surviving power.',
+      'Air force: pay 12 and wait 3 months per squadron (max 6). Airstrikes hit non-adjacent enemy lands within 3 hops, cutting garrisons and infrastructure; stronger enemy technology and air force raise interception odds and may down a squadron. Navy: pay 14 and wait 4 months per fleet (max 5, needs a coastal land). Blockade an enemy coastal land for 6 months (its income drops to zero) or support an amphibious landing 2–3 hops away with a combat bonus; inland lands cannot use navies. Nuclear weapons: at Tech Lv.3, pay 32 and research 12 months per warhead (max 3 stocked, 18-month launch cooldown). A strike annihilates about 92% of the target garrison, wipes out its infrastructure and leaves a 60-month radiation zone (no income, defence collapses, reinforcement half as effective); neighbouring lands suffer 24 months of fallout (-30% garrison, one infrastructure level lost, income halved, regardless of owner), and the struck nation loses 35% of its reserve plus 18 months of nuclear shock (income, attack and defence all plunge), while the attacker earns global hostility and 18 months of sanctions (-18% income) and AI powers target nuclear attackers.',
+      'Defeat, surrender and spectating: any power losing all territory is announced at once as defeated, naming who destroyed it. If you fall, choose to keep spectating (time continues, speed controls still work, watch the AI finish) or take over a surviving power. If the game is lost you may instead tap Surrender at top right (with a confirmation step): all your territories become neutral (most of the garrison disbands, the rest stays as a weak neutral garrison, infrastructure drops one level), your reserve is emptied, air, naval and nuclear forces are disbanded, and all alliances, truces and trade ties are dissolved, entered into the chronicle as a major event; surrender ends your control — you cannot switch powers, only restart or spectate to the settlement, and AI powers never surrender.',
       'Great Depression: at a random moment it erupts among the capitalist nations — defined here as the United States, European Union, Japan, India, Brazil, Canada, the United Kingdom, South Korea, Australia, Indonesia and Turkey (market-led economies). China, Russia and the African Union do not erupt directly, but recent trade partners of capitalist nations suffer contagion. Phases: warning (3 months), crash (12 months: income and trade plunge, combat -15%), recovery (6 months).',
       'World wars: when at least 8 original powers are fighting each other, the Third World War is declared; later eruptions become the Fourth, Fifth and so on. Banners list the belligerents, and the end is announced and chronicled. Sparks: border clashes, friendly fire, blockades and assassinations generate named incidents; when they ignite wars, world wars, uprisings or depressions, banners and the chronicle name the spark. Named battles, fallen capitals, trade hubs changing hands and truces also enter the chronicle.',
       'Uprisings and civil war: newly occupied, weakly garrisoned, depression-hit, war-weary or irradiated lands may rise up; rebels seize one to several lands and form their own army. After standing 12 months, holding 3+ lands, or outliving their origin power, they proclaim a new state (such as a People\'s Republic or Free Republic), join diplomacy, trade and war under AI control — and you may take them over after a defeat. The origin power can crush the rebellion to reclaim its land.',
@@ -244,8 +260,23 @@ let animBacklog = 0;
 let bannerQueue = [];
 let bannerBusy = false;
 let lastSoundAt = 0;
+let surrenderModalOpen = false;
+let surrendered = false; // 本局已投降：不再弹战败换势力选择
+let panelDirty = true; // 面板关闭时不重建 DOM，打开时补刷
+let lastPanelRefreshAt = 0;
+let lastBigEvent = null;
+// Canvas 地图：底图层（填充/发光描边）+ 标签层（名称/兵力）双位图缓存，
+// 平移缩放只做 CSS transform 合成，停稳后重栅格化；特效层单 rAF 循环。
+let baseCanvas = null; let labelCanvas = null; let fxCanvas = null;
+let renderedView = null; // 位图当前对应的视图 {cx,cy,k,W,H}
+let mapPaths = null; // id -> {path: Path2D, polys, bbox}
+let baseSig = ''; let labelSig = ''; let legendSig = ''; let timelineSig = '';
+let rivalSig = ''; let chipsSig = ''; let hudStatsSig = ''; let miniSig = '';
+let fxItems = []; let fxRaf = 0;
+const perfStats = { baseMs: 0, baseN: 0, labelMs: 0, labelN: 0, updateMs: 0, updateN: 0 };
+const OVERSCAN = 0.15; // 位图四周预留 15% 平移余量
 async function ensureMap() {
-  if (!MAP) MAP = await import('./world-map-data.js?v=20261226e');
+  if (!MAP) MAP = await import('./world-map-data.js?v=20261226f');
   return MAP;
 }
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -342,7 +373,7 @@ export function initWorld(h) {
       e.preventDefault();
       paused = !paused; lastTickAt = performance.now(); updateClockBar();
     } else if (e.key === 'Escape') {
-      closePanel('esc'); hideTooltip();
+      closePanel('esc'); hideTooltip(); closeSurrenderModal();
     }
   });
   window.addEventListener('resize', () => { if (state) requestApplyView(); });
@@ -370,7 +401,7 @@ export function initWorld(h) {
     openPanel: () => openPanel('debug'),
     closePanel: () => closePanel('debug'),
     bigEvent: (title, desc, range) => queueBigEvent({ title, desc, range }),
-    setConflicts: (list) => { state.conflicts = list; updateConflicts(); },
+    setConflicts: (list) => { state.conflicts = list; baseSig = ''; labelSig = ''; updateDynamic(); },
     setAlliances: (obj) => { state.alliances = obj; updateDynamic(); },
     setEra: (era) => { state.era = era; updateDynamic(); },
     fx: (ev) => queueAnimation(ev),
@@ -427,6 +458,14 @@ export function initWorld(h) {
       return true;
     },
     spectate: () => { closeDefeatModal(); state = startSpectating(state); updateDynamic(); },
+    surrender: () => openSurrenderModal(),
+    refresh: () => updateDynamic(),
+    territoryAt: (x, y) => territoryAt(x, y),
+    perf: () => ({ ...perfStats,
+      baseAvgMs: perfStats.baseN ? +(perfStats.baseMs / perfStats.baseN).toFixed(2) : 0,
+      labelAvgMs: perfStats.labelN ? +(perfStats.labelMs / perfStats.labelN).toFixed(2) : 0,
+      updateAvgMs: perfStats.updateN ? +(perfStats.updateMs / perfStats.updateN).toFixed(2) : 0,
+      domNodes: document.querySelectorAll('#world-root *').length }),
     switchTo: (id) => {
       const r = switchPlayer(state, id);
       if (r.ok) { state = r.state; closeDefeatModal(); selected = territoriesOf(state, id)[0] || null; renderGame(); }
@@ -452,11 +491,14 @@ function startGame(faction, level, seed) {
   reviewSeq += 1; // 上一局评析请求作废
   bannerQueue = []; lastAidLogTick = -999; view = { cx: 500, cy: 270, k: 1 };
   diploTarget = null; eventQueue = []; prevOwners = { ...state.owners };
+  surrendered = false; surrenderModalOpen = false; lastBigEvent = null;
+  baseSig = ''; labelSig = ''; legendSig = ''; timelineSig = ''; rivalSig = '';
+  chipsSig = ''; hudStatsSig = ''; miniSig = ''; panelDirty = true; fxItems = [];
   // 竖屏手机：初始视角放大并聚焦玩家首都，避免全图缩成一条
   if (innerHeight > innerWidth * 1.15) {
     const cap = TERRITORIES.find((x) => x.owner === faction && x.capital)
       || TERRITORIES.find((x) => x.owner === faction);
-    if (cap) { const [lx, ly] = labelOf(cap.id); view = { cx: lx, cy: ly, k: 1.55 }; }
+    if (cap) { const [lx, ly] = labelOf(cap.id); view = { cx: lx, cy: ly, k: 2.7 }; }
   }
   renderGame();
   startClock();
@@ -543,38 +585,354 @@ function modeTargets() {
   }
   return targets;
 }
-function mapSvg() {
-  const targets = modeTargets();
-  const polys = TERRITORIES.map((terr) => {
-    const owner = state.owners[terr.id];
-    const label = labelOf(terr.id);
-    const area = areaOf(terr.id);
-    const tier = area < 18 ? 'tiny' : area < 42 ? 'small' : '';
+// ---------- 地图 Canvas 双层位图缓存 ----------
+// 视觉：近黑海洋/中立深灰融入底图，势力填充为本色压暗低饱和，
+// 发光集中在领土边缘（宽描边光晕 + 亮芯），交战前线白色发光折线（铁幕感），
+// 内部不发光。只借鉴沙盘推演的通用视觉语言，原创实现。
+const _rgbCache = new Map();
+function hexRgb(c) {
+  if (_rgbCache.has(c)) return _rgbCache.get(c);
+  const m = /^#?([0-9a-f]{6})$/i.exec(c || '');
+  const v = m ? parseInt(m[1], 16) : 0x888888;
+  const rgb = [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+  _rgbCache.set(c, rgb);
+  return rgb;
+}
+const mixRgb = (a, b, t) => a.map((x, i) => Math.round(x + (b[i] - x) * t));
+const rgba = (rgb, a) => `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})`;
+function fillFor(owner) {
+  if (owner === NEUTRAL) return '#161b21';
+  const c = hexRgb(fcolor(owner));
+  const lum = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+  // 本色压暗 + 去饱和：先向灰靠 22%，再向近黑压 68%（玩家略亮）
+  const desat = mixRgb(c, [lum, lum, lum], 0.22);
+  const dark = mixRgb(desat, [6, 8, 11], owner === state.player && !state.spectating ? 0.63 : 0.71);
+  return rgba(dark, 1);
+}
+function strokeFor(owner) {
+  return mixRgb(hexRgb(fcolor(owner)), [255, 255, 255], 0.28);
+}
+function ensurePaths() {
+  if (mapPaths) return mapPaths;
+  mapPaths = {};
+  for (const terr of TERRITORIES) {
     const d = MAP && MAP.WORLD_PATHS[terr.id];
-    const shape = d
-      ? `<path class="terr-glow" d="${d}" /><path class="terr-shape" data-shape="${terr.id}" d="${d}" />`
-      : `<polygon class="terr-glow" points="${terr.poly}" /><polygon class="terr-shape" data-shape="${terr.id}" points="${terr.poly}" />`;
-    const hit = area < 80
-      ? `<circle class="world-hit" cx="${label[0]}" cy="${label[1]}" r="16" />` : '';
+    let polys = [];
+    if (d) {
+      for (const seg of d.split('M')) {
+        if (!seg) continue;
+        const nums = seg.replace(/Z/g, '').split('L').map((pt) => pt.trim().split(/\s+/).map(Number))
+          .filter((pt) => pt.length === 2 && Number.isFinite(pt[0]));
+        if (nums.length > 2) polys.push(nums);
+      }
+    } else if (terr.poly) {
+      polys = [terr.poly.trim().split(/\s+/).map((pt) => pt.split(',').map(Number))];
+    }
+    let minX = 1e9; let minY = 1e9; let maxX = -1e9; let maxY = -1e9;
+    for (const poly of polys) for (const [x, y] of poly) {
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+    }
+    const path = d ? new Path2D(d) : (() => {
+      const p2 = new Path2D();
+      for (const poly of polys) {
+        poly.forEach(([x, y], i) => (i ? p2.lineTo(x, y) : p2.moveTo(x, y)));
+        p2.closePath();
+      }
+      return p2;
+    })();
+    mapPaths[terr.id] = { path, polys, bbox: [minX, minY, maxX, maxY] };
+  }
+  return mapPaths;
+}
+function pointInPolys(polys, x, y) {
+  for (const poly of polys) {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [xi, yi] = poly[i]; const [xj, yj] = poly[j];
+      if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
+    }
+    if (inside) return true;
+  }
+  return false;
+}
+function territoryAtMap(mx, my) {
+  ensurePaths();
+  // 小领地扩大命中圈优先（与旧版透明命中圈一致）
+  let best = null; let bestD = 15;
+  for (const terr of TERRITORIES) {
+    if (areaOf(terr.id) >= 90) continue;
+    const [lx, ly] = labelOf(terr.id);
+    const d = Math.hypot(mx - lx, my - ly);
+    if (d < bestD) { bestD = d; best = terr.id; }
+  }
+  if (best) return best;
+  for (let i = TERRITORIES.length - 1; i >= 0; i--) {
+    const terr = TERRITORIES[i];
+    const mp = mapPaths[terr.id];
+    const [x0, y0, x1, y1] = mp.bbox;
+    if (mx < x0 || mx > x1 || my < y0 || my > y1) continue;
+    if (pointInPolys(mp.polys, mx, my)) return terr.id;
+  }
+  return null;
+}
+function territoryAt(clientX, clientY) {
+  const [mx, my] = screenToMap(clientX, clientY);
+  return territoryAtMap(mx, my);
+}
+/** 交战前线领地：冲突对所在领地 + 与交战势力接壤的领地（白色发光）。 */
+function frontlineSet() {
+  const set = new Set();
+  const conflicts = Array.isArray(state.conflicts) ? state.conflicts : [];
+  for (const c of conflicts) if (c && c.territoryId) set.add(c.territoryId);
+  const warPairs = new Set();
+  for (const terr of TERRITORIES) {
+    const owner = state.owners[terr.id];
+    if (owner === NEUTRAL) continue;
+    for (const nb of ADJACENCY[terr.id]) {
+      const other = state.owners[nb];
+      if (other === NEUTRAL || other === owner) continue;
+      const key = pairKeyOf(owner, other);
+      if (!warPairs.has(key)) {
+        warPairs.add(key);
+        const lastWar = state.wars && state.wars[key];
+        // 白色铁幕只标焦点前线：与玩家交战、或世界大战参战方之间，
+        // 避免 AI 混战时全图白边（冲突对领地另行标白）
+        const focus = owner === state.player || other === state.player || !!state.worldWar;
+        if (focus && typeof lastWar === 'number' && state.tick - lastWar <= 3) warPairs.add('war:' + key);
+      }
+      if (warPairs.has('war:' + key)) { set.add(terr.id); set.add(nb); }
+    }
+  }
+  return set;
+}
+function canvasDpr() { return Math.min(window.devicePixelRatio || 1, 1.5); }
+function sizeMapCanvas(cv, W, H) {
+  const dpr = canvasDpr();
+  const bw = Math.round(W * (1 + OVERSCAN * 2) * dpr);
+  const bh = Math.round(H * (1 + OVERSCAN * 2) * dpr);
+  if (cv.width !== bw || cv.height !== bh) { cv.width = bw; cv.height = bh; }
+  return dpr;
+}
+/** 把 ctx 变换到地图坐标（位图按 renderedView 绘制，中心在画布正中）。 */
+function mapCtx(cv, W, H) {
+  const dpr = sizeMapCanvas(cv, W, H);
+  const ctx = cv.getContext('2d');
+  const fit = Math.min(W / 1000, H / 540) || 1;
+  const rv = renderedView || view;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.translate(W * (0.5 + OVERSCAN), H * (0.5 + OVERSCAN));
+  ctx.scale(fit * rv.k, fit * rv.k);
+  ctx.translate(-rv.cx, -rv.cy);
+  return { ctx, fit, rv, u: 1 / (fit * rv.k) }; // u: 1 屏幕 px 对应的地图单位
+}
+function drawBase() {
+  if (!baseCanvas || !state) return;
+  const t0 = performance.now();
+  ensurePaths();
+  const [W, H] = stageSize();
+  const dpr = sizeMapCanvas(baseCanvas, W, H);
+  const raw = baseCanvas.getContext('2d');
+  // 近黑海洋 + 轻微中心提亮（电影感），静态绘制进位图不逐帧混合
+  raw.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const cw = W * (1 + OVERSCAN * 2); const ch = H * (1 + OVERSCAN * 2);
+  const grad = raw.createRadialGradient(cw / 2, ch * 0.44, 60, cw / 2, ch * 0.5, Math.max(cw, ch) * 0.72);
+  grad.addColorStop(0, '#0b0f14'); grad.addColorStop(0.55, '#06090d'); grad.addColorStop(1, '#020304');
+  raw.fillStyle = grad;
+  raw.fillRect(0, 0, cw, ch);
+  const { ctx, u } = mapCtx(baseCanvas, W, H);
+  ctx.lineJoin = 'round';
+  const targets = modeTargets();
+  const front = frontlineSet();
+  // 填充：中立先、势力后（势力压在中立之上）
+  for (const pass of [0, 1]) {
+    for (const terr of TERRITORIES) {
+      const owner = state.owners[terr.id];
+      if ((owner === NEUTRAL) !== (pass === 0)) continue;
+      ctx.fillStyle = fillFor(owner);
+      ctx.fill(mapPaths[terr.id].path);
+      if (state.radiation[terr.id] != null && state.tick <= state.radiation[terr.id]) {
+        ctx.fillStyle = 'rgba(255,96,40,.16)';
+        ctx.fill(mapPaths[terr.id].path);
+      }
+    }
+  }
+  // 外发光：宽描边低透明（预渲染进位图，代替实时 filter）
+  for (const terr of TERRITORIES) {
+    const owner = state.owners[terr.id];
+    if (owner === NEUTRAL) continue;
+    const isFront = front.has(terr.id);
+    const mine = owner === state.player && !state.spectating;
+    ctx.strokeStyle = isFront ? 'rgba(255,244,238,.20)'
+      : rgba(hexRgb(fcolor(owner)), mine ? 0.30 : 0.17);
+    ctx.lineWidth = (isFront ? 7 : 5) * u;
+    ctx.stroke(mapPaths[terr.id].path);
+  }
+  // 亮芯描边：势力本色提亮；前线近白（铁幕折线）；中立仅 faint 轮廓
+  for (const terr of TERRITORIES) {
+    const owner = state.owners[terr.id];
+    const path = mapPaths[terr.id].path;
+    if (owner === NEUTRAL) {
+      ctx.strokeStyle = 'rgba(185,200,220,.15)';
+      ctx.lineWidth = 0.8 * u;
+    } else if (front.has(terr.id)) {
+      ctx.strokeStyle = 'rgba(255,250,246,.94)';
+      ctx.lineWidth = 1.35 * u;
+    } else {
+      ctx.strokeStyle = rgba(strokeFor(owner), 0.88);
+      ctx.lineWidth = 1.1 * u;
+    }
+    ctx.stroke(path);
     const canHit = !mode && selected && owner !== state.player
       && state.owners[selected] === state.player && ADJACENCY[selected].includes(terr.id);
-    return `<g class="world-terr ${tier} ${owner === NEUTRAL ? 'neutral' : ''} ${selected === terr.id ? 'sel' : ''} ${attackTarget === terr.id ? 'target' : ''} ${canHit || targets.has(terr.id) ? 'hittable' : ''}" data-terr="${terr.id}" style="--oc:${fcolor(owner)}">
-      ${shape}${hit}
-      <circle class="world-city-dot" cx="${label[0]}" cy="${label[1] - 14}" r="1.7" />
-      <text class="world-fx-text" data-marker="${terr.id}" font-size="11" x="${label[0] + 14}" y="${label[1] - 10}">${markerOf(terr.id)}</text>
-      <text class="world-terr-name" x="${label[0]}" y="${label[1] - 3}">${esc(tname(terr.id))}</text>
-      <text class="world-terr-troops" data-troops="${terr.id}" x="${label[0]}" y="${label[1] + 13}">${state.troops[terr.id]}</text>
-    </g>`;
-  }).join('');
-  // 平移/缩放走外层 div 的 CSS transform（合成层），SVG 本体只在缩放
-  // 稳定后重栅格化，拖拽不逐帧重绘 71 块领地路径。
-  return `<div id="world-pan"><svg id="world-map" viewBox="0 0 1000 540"
-    preserveAspectRatio="xMidYMid meet" role="img" aria-label="${w('title')}">
-      ${polys}
-      <g id="world-conflicts" pointer-events="none"></g>
-      <g id="world-fx" pointer-events="none"></g>
-  </svg></div>`;
+    if (canHit || targets.has(terr.id)) {
+      ctx.strokeStyle = 'rgba(255,196,130,.6)';
+      ctx.lineWidth = 1.3 * u;
+      ctx.setLineDash([5 * u, 4 * u]);
+      ctx.stroke(path);
+      ctx.setLineDash([]);
+    }
+    if (selected === terr.id || attackTarget === terr.id) {
+      const col = attackTarget === terr.id ? '#ff5a4e' : '#ffd76a';
+      ctx.strokeStyle = col; ctx.globalAlpha = 0.22; ctx.lineWidth = 5 * u;
+      ctx.stroke(path);
+      ctx.globalAlpha = 1; ctx.lineWidth = 2.2 * u;
+      ctx.stroke(path);
+    }
+  }
+  perfStats.baseMs += performance.now() - t0; perfStats.baseN += 1;
 }
+function drawLabels() {
+  if (!labelCanvas || !state) return;
+  const t0 = performance.now();
+  const [W, H] = stageSize();
+  const dpr = sizeMapCanvas(labelCanvas, W, H);
+  const raw = labelCanvas.getContext('2d');
+  raw.setTransform(dpr, 0, 0, dpr, 0, 0);
+  raw.clearRect(0, 0, W * (1 + OVERSCAN * 2), H * (1 + OVERSCAN * 2));
+  const { ctx, fit, rv, u } = mapCtx(labelCanvas, W, H);
+  const k = rv.k;
+  // 标签屏幕字号近恒定（随缩放微增），分级限量防欧洲糊团
+  const namePx = Math.min(16, Math.max(10, (fit >= 1 ? 12.5 : 11) * (0.9 + 0.12 * Math.log2(Math.max(k, 0.62)))));
+  const troopsPx = namePx * 1.16;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+  const font = (weight, px) => `${weight} ${px * u}px "PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif`;
+  for (const terr of TERRITORIES) {
+    const area = areaOf(terr.id);
+    const tier = area < 18 ? 'tiny' : area < 42 ? 'small' : '';
+    const showName = tier === '' || (tier === 'small' && k >= 1.5) || (tier === 'tiny' && k >= 2.3);
+    const showTroops = tier === '' || (tier === 'small' && k >= 1.15) || (tier === 'tiny' && k >= 2.3);
+    if (!showName && !showTroops) continue;
+    const owner = state.owners[terr.id];
+    const [lx, ly] = labelOf(terr.id);
+    const mine = owner === state.player && !state.spectating;
+    // 城市点（首都带圈）
+    if (showName) {
+      ctx.beginPath();
+      ctx.arc(lx, ly - 13 * u, (terr.capital ? 2.1 : 1.5) * u, 0, Math.PI * 2);
+      ctx.fillStyle = owner === NEUTRAL ? 'rgba(220,230,244,.45)' : 'rgba(255,250,238,.92)';
+      ctx.fill();
+      if (terr.capital) {
+        ctx.beginPath();
+        ctx.arc(lx, ly - 13 * u, 4 * u, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(255,250,238,.55)'; ctx.lineWidth = 1 * u; ctx.stroke();
+      }
+    }
+    ctx.strokeStyle = 'rgba(0,0,0,.82)';
+    if (showName) {
+      ctx.font = font(mine ? 700 : 600, namePx);
+      ctx.lineWidth = 3 * u;
+      const name = tname(terr.id);
+      ctx.strokeText(name, lx, ly);
+      ctx.fillStyle = owner === NEUTRAL ? 'rgba(226,234,246,.52)'
+        : mine ? 'rgba(255,252,244,.97)' : 'rgba(233,239,248,.82)';
+      ctx.fillText(name, lx, ly);
+      const marker = markerOf(terr.id);
+      if (marker) {
+        ctx.font = font(700, namePx * 0.92);
+        const mw = ctx.measureText(name).width / 2 + 9 * u;
+        ctx.strokeText(marker, lx + mw, ly - 1 * u);
+        ctx.fillStyle = 'rgba(255,233,168,.95)';
+        ctx.fillText(marker, lx + mw, ly - 1 * u);
+      }
+    }
+    if (showTroops) {
+      ctx.font = font(800, troopsPx);
+      ctx.lineWidth = 3.4 * u;
+      const txt = String(state.troops[terr.id]);
+      ctx.strokeText(txt, lx, ly + 13.5 * u);
+      ctx.fillStyle = owner === NEUTRAL ? 'rgba(216,226,240,.72)' : 'rgba(255,238,196,.96)';
+      ctx.fillText(txt, lx, ly + 13.5 * u);
+    }
+  }
+  // 冲突 ⚔ 标识（静态进标签层，不做无限动画）
+  const conflicts = Array.isArray(state.conflicts) ? state.conflicts : [];
+  const seen = new Map(); let marks = 0;
+  ctx.font = font(700, 15);
+  for (const c of conflicts) {
+    if (!c || !TERRITORY_BY_ID[c.territoryId] || marks >= 12) continue;
+    const n = seen.get(c.territoryId) || 0;
+    if (n >= 2) continue;
+    seen.set(c.territoryId, n + 1); marks += 1;
+    const [lx, ly] = labelOf(c.territoryId);
+    ctx.lineWidth = 3 * u; ctx.strokeStyle = 'rgba(60,0,0,.85)';
+    ctx.strokeText('⚔', lx + (n - 0.5) * 20 * u, ly - 27 * u);
+    ctx.fillStyle = 'rgba(255,217,210,.88)';
+    ctx.fillText('⚔', lx + (n - 0.5) * 20 * u, ly - 27 * u);
+  }
+  perfStats.labelMs += performance.now() - t0; perfStats.labelN += 1;
+}
+function mapHtml() {
+  return `<div id="world-pan">
+      <canvas id="world-base" class="world-map-canvas"></canvas>
+      <canvas id="world-labels" class="world-map-canvas"></canvas>
+    </div>
+    <canvas id="world-fx"></canvas>
+    <div class="world-flash" id="world-flash"></div>`;
+}
+/** 左上双方：玩家 vs 焦点对手（交战对象优先，否则最强存活势力）。 */
+function focusRival() {
+  const me = state.player;
+  const conflicts = Array.isArray(state.conflicts) ? state.conflicts : [];
+  for (const c of conflicts) {
+    if (c && c.a === me && c.b !== me) return c.b;
+    if (c && c.b === me && c.a !== me) return c.a;
+  }
+  const alive = aliveFactions(state).filter((f) => f.id !== me)
+    .sort((a, b) => territoriesOf(state, b.id).length - territoriesOf(state, a.id).length
+      || totalTroops(state, b.id) - totalTroops(state, a.id));
+  return alive[0] ? alive[0].id : null;
+}
+function vsHtml() {
+  const me = state.player;
+  const rival = focusRival();
+  const row = (id, cls) => id ? `<div class="world-vs-row ${cls}">
+      <span class="world-vs-bar" style="background:${fcolor(id)};box-shadow:0 0 9px ${fcolor(id)}"></span>
+      <span class="world-vs-name">${esc(fname(id))}</span>
+      <span class="world-vs-lands">${territoriesOf(state, id).length}</span>
+    </div>` : '';
+  return row(me, 'me') + row(rival, 'rival');
+}
+function legendHtml() {
+  const rows = allFactions(state).map((f) => ({ f, n: territoriesOf(state, f.id).length }))
+    .filter((r) => r.n > 0)
+    .sort((a, b) => b.n - a.n).slice(0, 6);
+  if (!rows.some((r) => r.f.id === state.player)) {
+    const me = allFactions(state).find((f) => f.id === state.player);
+    if (me) rows.push({ f: me, n: territoriesOf(state, me.id).length });
+  }
+  const neutralN = TERRITORIES.filter((t) => state.owners[t.id] === NEUTRAL).length;
+  return `<div class="world-legend-title">${w('legend')}</div>`
+    + rows.map((r) => `<div class="world-legend-row">
+        <span class="world-legend-swatch" style="border-color:${r.f.color}"></span>
+        <span class="world-legend-name">${esc(fname(r.f.id))}${r.f.id === state.player && !state.spectating ? ' ★' : ''}</span>
+        <span class="world-legend-n">${r.n}</span></div>`).join('')
+    + (neutralN ? `<div class="world-legend-row dim">
+        <span class="world-legend-swatch" style="border-color:rgba(185,200,220,.5)"></span>
+        <span class="world-legend-name">${w('neutral')}</span>
+        <span class="world-legend-n">${neutralN}</span></div>` : '');
+}
+
 
 function rankingHtml() {
   const rows = allFactions(state).map((f) => ({
@@ -729,7 +1087,7 @@ function hudStatsHtml() {
     <span>${w('troops')} <b>${totalTroops(state, me)}</b></span>`;
 }
 function miniLogHtml() {
-  return logLines.slice(-3).reverse()
+  return logLines.slice(-2).reverse()
     .map((x) => `<div class="${x.major ? 'major' : ''}">${esc(x.date)} · ${esc(x.render())}</div>`).join('');
 }
 
@@ -786,19 +1144,16 @@ function renderGame() {
   const root = $('#world-root');
   if (!root || !state) return;
   document.body.classList.add('world-fs');
-  const me = factionInfo(state, state.player);
   root.innerHTML = `
   <div class="world-stage" id="world-stage">
-    <div class="world-map-wrap" id="world-map-wrap">
-      ${mapSvg()}
-      <div class="world-bigfaction" id="world-bigfaction" style="color:${me.color}">${esc(fname(state.player))}</div>
-      <div class="world-flash" id="world-flash"></div>
+    <div class="world-map-wrap" id="world-map-wrap" role="img" aria-label="${w('title')}">
+      ${mapHtml()}
     </div>
     <div class="world-hud-tl">
       <div class="world-hud-kicker">${w('title')}</div>
       <div class="world-bigdate" id="world-bigdate">${bigDateStr()}</div>
+      <div class="world-vs" id="world-vs">${vsHtml()}</div>
       <div class="world-hud-sub">
-        <span id="world-hud-faction" style="color:${me.color}">${esc(fname(state.player))}</span>
         <span>· ${esc(t('level.' + state.level))}</span>
         ${eraChipHtml()}
         <span id="world-status-chips">${statusChipsHtml()}</span>
@@ -807,16 +1162,22 @@ function renderGame() {
       <div class="world-hud-stats" id="world-hud-stats">${hudStatsHtml()}</div>
     </div>
     <div class="world-hud-tr">
+      <button class="world-glass-btn world-restart-btn" id="world-restart" ${state.spectating ? '' : 'hidden'}>${w('restartGame')}</button>
+      <button class="world-glass-btn world-surrender-btn" id="world-surrender" ${state.spectating || state.phase !== 'playing' ? 'hidden' : ''}>${w('surrender')}</button>
       <button class="world-glass-btn" id="world-rules-btn">${w('rules')}</button>
       <button class="world-glass-btn" id="world-change">${w('changeFaction')}</button>
       <button class="world-glass-btn" id="world-back">${w('back')}</button>
     </div>
-    <div class="world-event" id="world-event" aria-live="polite">
-      <div class="world-event-range" id="world-event-range"></div>
-      <div class="world-event-title" id="world-event-title"></div>
-      <div class="world-event-desc" id="world-event-desc"></div>
+    <div class="world-leftcol">
+      <div class="world-timeline" id="world-timeline"></div>
+      <div class="world-event" id="world-event" aria-live="polite">
+        <div class="world-event-range" id="world-event-range"></div>
+        <div class="world-event-title" id="world-event-title"></div>
+        <div class="world-event-desc" id="world-event-desc"></div>
+      </div>
+      <div class="world-minilog" id="world-minilog">${miniLogHtml()}</div>
     </div>
-    <div class="world-minilog" id="world-minilog">${miniLogHtml()}</div>
+    <div class="world-legend" id="world-legend">${legendHtml()}</div>
     ${clockBarHtml()}
     <div class="world-edge" id="world-edge"></div>
     <button class="world-panel-tab" id="world-panel-tab">${w('panelTab')}</button>
@@ -837,10 +1198,16 @@ function renderGame() {
     <div class="world-tooltip" id="world-tooltip"></div>
     <div id="world-rules-slot"></div>
   </div>`;
+  baseCanvas = $('#world-base'); labelCanvas = $('#world-labels'); fxCanvas = $('#world-fx');
+  renderedView = null; baseSig = ''; labelSig = ''; legendSig = ''; timelineSig = '';
+  rivalSig = ''; chipsSig = ''; hudStatsSig = ''; miniSig = ''; panelDirty = true;
+  fxItems = [];
+  if (lastBigEvent) showBigEvent(lastBigEvent, true);
   wireGame();
-  applyView();
-  updateConflicts();
+  rasterize();
+  updateDynamic();
 }
+
 function statsHtml() {
   const me = state.player;
   return `
@@ -853,366 +1220,409 @@ function statsHtml() {
 }
 
 function updateClockBar() {
-  const el = $('#world-clock');
-  if (el && state) { el.outerHTML = clockBarHtml(); wireClock(); }
-}
-function updateConflicts() {
-  const layer = $('#world-conflicts');
-  if (!layer || !state) return;
-  const list = Array.isArray(state.conflicts) ? state.conflicts : [];
-  const seen = new Map();
-  const marks = [];
-  for (const c of list) {
-    if (!c || !TERRITORY_BY_ID[c.territoryId]) continue;
-    const n = seen.get(c.territoryId) || 0;
-    if (n >= 2) continue; // 同地最多两枚，避免叠成一团
-    seen.set(c.territoryId, n + 1);
-    marks.push({ ...c, slot: n });
-    if (marks.length >= 14) break; // 全图上限，防混乱
-  }
-  layer.innerHTML = marks.map((c, i) => {
-    const [x, y] = labelOf(c.territoryId);
-    const dx = (c.slot - 0.5) * 22 + ((i % 3) - 1) * 4;
-    return `<text class="world-conflict" data-conflict="${esc(c.a)}|${esc(c.b)}" x="${x + dx}" y="${y - 26}" style="animation-delay:${(i % 5) * 0.37}s">⚔</text>`;
-  }).join('');
-}
-function updateDynamic() {
-  if (!state || !$('#world-map')) return;
-  const targets = modeTargets();
-  document.querySelectorAll('#world-map .world-terr').forEach((g) => {
-    const id = g.dataset.terr;
-    const owner = state.owners[id];
-    if (prevOwners[id] != null && prevOwners[id] !== owner) {
-      g.classList.remove('just-captured');
-      void g.getBBox;
-      g.classList.add('just-captured');
-      setTimeout(() => g.classList.remove('just-captured'), 1300);
-    }
-    prevOwners[id] = owner;
-    g.style.setProperty('--oc', fcolor(owner));
-    g.classList.toggle('neutral', owner === NEUTRAL);
-    const troopsEl = g.querySelector('[data-troops]');
-    if (troopsEl) troopsEl.textContent = state.troops[id];
-    const marker = g.querySelector('[data-marker]');
-    if (marker) marker.textContent = markerOf(id);
-    g.classList.toggle('sel', selected === id);
-    g.classList.toggle('target', attackTarget === id);
-    const canHit = !mode && selected && owner !== state.player
-      && state.owners[selected] === state.player && ADJACENCY[selected].includes(id);
-    g.classList.toggle('hittable', !!(canHit || targets.has(id)));
+  // 原地更新按钮状态，不再每 tick outerHTML 重建 + 重新绑监听
+  const pauseBtn = $('#world-pause');
+  if (pauseBtn) pauseBtn.textContent = paused ? w('resume') : w('pause');
+  document.querySelectorAll('#world-clock [data-speed]').forEach((b) => {
+    b.classList.toggle('active', !paused && speed === Number(b.dataset.speed));
   });
-  const big = $('#world-bigdate'); if (big) big.textContent = bigDateStr();
-  const era = $('#world-era');
-  if (era) {
-    const kind = eraOf().kind;
-    era.textContent = kind === 'war' ? w('eraWar') : w('eraPeace');
-    era.classList.toggle('war', kind === 'war');
-  }
-  const chips = $('#world-status-chips'); if (chips) chips.innerHTML = statusChipsHtml();
-  const hudFaction = $('#world-hud-faction');
-  if (hudFaction) { hudFaction.textContent = fname(state.player); hudFaction.style.color = fcolor(state.player); }
-  const fill = $('#world-year-fill');
-  if (fill) fill.style.width = `${Math.min(100, state.tick / 240 * 100)}%`;
-  const bigF = $('#world-bigfaction');
-  if (bigF) { bigF.textContent = fname(state.player); bigF.style.color = fcolor(state.player); }
-  const hudStats = $('#world-hud-stats'); if (hudStats) hudStats.innerHTML = hudStatsHtml();
-  const mini = $('#world-minilog'); if (mini) mini.innerHTML = miniLogHtml();
+}
+function refreshPanel(force) {
+  const now = performance.now();
+  if (!force && now - lastPanelRefreshAt < 900) { panelDirty = true; return; }
+  lastPanelRefreshAt = now; panelDirty = false;
+  const panel = $('#world-panel');
+  const scrollTop = panel ? panel.scrollTop : 0;
   const stats = $('#world-stats'); if (stats) stats.innerHTML = statsHtml();
   const commit = $('#world-commit');
   if (!commit || document.activeElement !== commit) {
     const selbox = $('#world-selbox');
     if (selbox) { selbox.outerHTML = selboxHtml(); wireSelbox(); }
   }
-  const panel = $('#world-panel');
-  const scrollTop = panel ? panel.scrollTop : 0;
   const panels = $('#world-panels');
   if (panels) { panels.innerHTML = militaryHtml() + actionsHtml(); wirePanels(); }
-  if (panel) panel.scrollTop = scrollTop;
   const log = $('#world-log'); if (log) log.innerHTML = logHtml();
   const rank = $('#world-rank'); if (rank) rank.innerHTML = rankingHtml();
-  updateConflicts();
+  if (panel) panel.scrollTop = scrollTop;
+}
+function updateDynamic() {
+  if (!state || !$('#world-stage')) return;
+  const t0 = performance.now();
+  // 地图位图：签名变了才重绘（底图看归属/选中/前线，标签看兵力/标记）
+  const ownersKey = TERRITORIES.map((t) => state.owners[t.id]).join(',');
+  const conflictsKey = (Array.isArray(state.conflicts) ? state.conflicts : [])
+    .map((c) => `${c.a}|${c.b}|${c.territoryId}`).join(';');
+  const newBaseSig = [ownersKey, selected, attackTarget, mode, state.player,
+    state.spectating, conflictsKey, getLang()].join('#');
+  if (newBaseSig !== baseSig) {
+    // 领土易主：特效层扩散环（上限 4 枚）
+    let rings = 0;
+    for (const terr of TERRITORIES) {
+      const owner = state.owners[terr.id];
+      if (prevOwners[terr.id] != null && prevOwners[terr.id] !== owner && rings < 4) {
+        ringFx(terr.id, fcolor(owner)); rings += 1;
+      }
+      prevOwners[terr.id] = owner;
+    }
+    baseSig = newBaseSig;
+    drawBase();
+  }
+  const newLabelSig = [TERRITORIES.map((t) => state.troops[t.id]).join(','),
+    TERRITORIES.map((t) => markerOf(t.id)).join(','), conflictsKey,
+    state.player, state.spectating, getLang(),
+    renderedView ? renderedView.k.toFixed(2) : ''].join('#');
+  if (newLabelSig !== labelSig) { labelSig = newLabelSig; drawLabels(); }
+  // HUD：只改变化的文本/签名
+  const big = $('#world-bigdate');
+  if (big && big.textContent !== bigDateStr()) big.textContent = bigDateStr();
+  const era = $('#world-era');
+  if (era) {
+    const kind = eraOf().kind;
+    const txt = kind === 'war' ? w('eraWar') : w('eraPeace');
+    if (era.textContent !== txt) era.textContent = txt;
+    era.classList.toggle('war', kind === 'war');
+  }
+  const newChipsSig = [state.spectating, state.depression && state.depression.phase,
+    state.worldWar && state.worldWar.n, eraOf().kind,
+    eraOf().kind === 'peace' ? state.tick : ''].join('#');
+  if (newChipsSig !== chipsSig) {
+    chipsSig = newChipsSig;
+    const chips = $('#world-status-chips'); if (chips) chips.innerHTML = statusChipsHtml();
+  }
+  const rival = focusRival();
+  const newRivalSig = [state.player, rival, territoriesOf(state, state.player).length,
+    rival ? territoriesOf(state, rival).length : 0, getLang()].join('#');
+  if (newRivalSig !== rivalSig) {
+    rivalSig = newRivalSig;
+    const vs = $('#world-vs'); if (vs) vs.innerHTML = vsHtml();
+  }
+  const fill = $('#world-year-fill');
+  if (fill) fill.style.width = `${Math.min(100, state.tick / 240 * 100)}%`;
+  const newHudSig = [Math.floor(state.reserves[state.player]), incomeFor(state, state.player),
+    territoriesOf(state, state.player).length, totalTroops(state, state.player), getLang()].join('#');
+  if (newHudSig !== hudStatsSig) {
+    hudStatsSig = newHudSig;
+    const hudStats = $('#world-hud-stats'); if (hudStats) hudStats.innerHTML = hudStatsHtml();
+  }
+  const legendRows = allFactions(state).map((f) => `${f.id}:${territoriesOf(state, f.id).length}`).join(',');
+  const newLegendSig = legendRows + '#' + getLang() + '#' + state.spectating;
+  if (newLegendSig !== legendSig) {
+    legendSig = newLegendSig;
+    const legend = $('#world-legend'); if (legend) legend.innerHTML = legendHtml();
+  }
+  renderTimeline();
+  const newMiniSig = logLines.length + '#' + getLang();
+  if (newMiniSig !== miniSig) {
+    miniSig = newMiniSig;
+    const mini = $('#world-minilog'); if (mini) mini.innerHTML = miniLogHtml();
+  }
+  const surrenderBtn = $('#world-surrender');
+  if (surrenderBtn) surrenderBtn.hidden = state.spectating || state.phase !== 'playing';
+  const restartBtn = $('#world-restart');
+  if (restartBtn) restartBtn.hidden = !state.spectating;
+  // 右侧面板：关闭时完全不重建（旧版每 tick 全量 innerHTML 是主卡顿源）
+  if (panelOpen) refreshPanel(false); else panelDirty = true;
   updateClockBar();
+  perfStats.updateMs += performance.now() - t0; perfStats.updateN += 1;
 }
 
 function pushLog(render, major) {
   logLines.push({ render, major: !!major, date: dateStr(state.year, state.month + 1) });
   if (logLines.length > 200) logLines = logLines.slice(-200);
+  miniSig = '';
   const mini = $('#world-minilog');
   if (mini) mini.innerHTML = miniLogHtml();
 }
-/** 左下历史事件大字：日期区间小字 + 大字事件名 + 小字说明，队列逐个
- *  渐入—停留—渐出，绝不叠放；队列过长时丢最旧的非关键事件。 */
-function queueBigEvent({ title, desc, range, holdMs }) {
+/** 左下最新大事件：红条 + 大字 + 说明，展示后持久保留（参考图式），
+ *  新事件排队逐个切换；更早的事件进上方时间线竖排。 */
+function showBigEvent(ev, instant) {
+  const el = $('#world-event');
+  if (!el) return;
+  $('#world-event-range').textContent = ev.range;
+  const titleEl = $('#world-event-title');
+  titleEl.textContent = ev.title;
+  titleEl.style.fontSize = ev.title.length > 16 ? 'clamp(28px,3.6vw,42px)'
+    : ev.title.length > 11 ? 'clamp(32px,4.4vw,50px)' : '';
+  $('#world-event-desc').textContent = ev.desc;
+  el.classList.add('show');
+  if (!instant) {
+    el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop');
+  }
+}
+function queueBigEvent({ title, desc, range, holdMs, fromHistory }) {
   if (!title) return;
-  eventQueue.push({ title, desc: desc || w('eventDesc'), range: range || bigDateStr(), holdMs: holdMs || 3400 });
+  eventQueue.push({ title, desc: desc || w('eventDesc'), range: range || bigDateStr(),
+    holdMs: holdMs || 3400, fromHistory: !!fromHistory });
   if (eventQueue.length > 4) eventQueue.splice(0, eventQueue.length - 4);
   if (!eventBusy) void drainBigEvents();
 }
 async function drainBigEvents() {
   eventBusy = true;
   while (eventQueue.length) {
-    const el = $('#world-event');
-    if (!el) break;
+    if (!$('#world-event')) break;
     const ev = eventQueue.shift();
-    $('#world-event-range').textContent = ev.range;
-    $('#world-event-title').textContent = ev.title;
-    $('#world-event-desc').textContent = ev.desc;
-    el.classList.add('show');
-    await sleep(ev.holdMs);
-    el.classList.remove('show');
-    await sleep(600);
+    lastBigEvent = ev;
+    showBigEvent(ev);
+    timelineSig = ''; renderTimeline();
+    if (eventQueue.length) await sleep(ev.holdMs);
   }
   eventBusy = false;
 }
+/** 左侧历史事件时间线：最近数个事件竖排（日期·事件名+一行说明，旧渐淡），
+ *  最新大事件已在下方大字展示时，时间线只列它之前的。 */
+function renderTimeline() {
+  const el = $('#world-timeline');
+  if (!el || !state) return;
+  const hist = (state.eventHistory || []).filter((e) => MAJOR_BANNER_KINDS.has(e.kind));
+  const excludeLast = lastBigEvent && lastBigEvent.fromHistory && hist.length
+    && (evName(hist[hist.length - 1]) === lastBigEvent.title
+      || hist[hist.length - 1].kind === 'nuke');
+  const items = (excludeLast ? hist.slice(0, -1) : hist).slice(-3);
+  const sig = items.map((e) => `${e.tick}:${evName(e)}`).join(';') + '#' + getLang();
+  if (sig === timelineSig) return;
+  timelineSig = sig;
+  el.innerHTML = items.map((e, i) => `<div class="world-timeline-item" style="opacity:${0.45 + i * 0.27}">
+      <div class="world-timeline-head"><span class="world-timeline-date">${e.year} · ${e.month || 1}</span>
+      <span class="world-timeline-title">${esc(evName(e))}</span></div>
+      <div class="world-timeline-desc">${esc(descForNamed(e))}</div>
+    </div>`).join('');
+}
+
 function queueBanner(text) { queueBigEvent({ title: text }); }
 
-// ---------- 动画层 ----------
-const SVGNS = 'http://www.w3.org/2000/svg';
-function fxEl(tag, attrs) {
-  const el = document.createElementNS(SVGNS, tag);
-  for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, v);
-  return el;
-}
+// ---------- 动画层（Canvas 特效层，单 rAF 循环，粒子有上限） ----------
 function arcPath(a, b, lift) {
   const mx = (a[0] + b[0]) / 2; const my = (a[1] + b[1]) / 2;
   const dx = b[0] - a[0]; const dy = b[1] - a[1];
   const len = Math.hypot(dx, dy) || 1;
   const cx = mx - (dy / len) * len * (lift || 0.18);
   const cy = Math.max(24, my + (dx / len) * len * (lift || 0.18) - len * 0.08);
-  return { d: `M${a[0]} ${a[1]} Q${cx} ${cy} ${b[0]} ${b[1]}`, cx, cy };
+  return { cx, cy };
 }
 function quadPoint(a, c, b, t) {
   const u = 1 - t;
   return [u * u * a[0] + 2 * u * t * c[0] + t * t * b[0],
           u * u * a[1] + 2 * u * t * c[1] + t * t * b[1]];
 }
-function travelDots(fx, fromId, toId, { color, count, dur, r, reverse, lift }) {
-  const a = labelOf(fromId); const b = labelOf(toId);
-  const { d, cx, cy } = arcPath(a, b, lift);
-  const path = fxEl('path', { d, fill: 'none', stroke: color, 'stroke-width': 2.2, 'stroke-dasharray': '6 5', opacity: 0.9 });
-  fx.appendChild(path);
-  const dots = [];
-  for (let i = 0; i < count; i++) {
-    const dot = fxEl('circle', { r: r || 3.4, fill: color, stroke: 'rgba(0,0,0,.6)', 'stroke-width': 0.8 });
-    fx.appendChild(dot); dots.push(dot);
-  }
-  const t0 = performance.now();
-  return new Promise((resolve) => {
-    const step = (now) => {
-      const t = Math.min(1, (now - t0) / dur);
-      dots.forEach((dot, i) => {
-        let tt = Math.max(0, Math.min(1, t * 1.25 - i * 0.06));
-        if (reverse) tt = 1 - tt;
-        const [x, y] = quadPoint(a, [cx, cy], b, tt);
-        dot.setAttribute('cx', x); dot.setAttribute('cy', y);
-        dot.setAttribute('opacity', tt <= 0 || tt >= 1 ? 0.25 : 1);
-      });
-      if (t < 1) requestAnimationFrame(step);
-      else { path.remove(); dots.forEach((d2) => d2.remove()); resolve(); }
-    };
-    requestAnimationFrame(step);
-  });
-}
-const SHIP_PATH = 'M-14 4 L14 4 L9 10 L-9 10 Z M-6 4 L-6 -3 L4 -3 L4 4 M0 -3 L0 -9 L7 -9';
-const PLANE_PATH = 'M14 0 L3 -3 L-2 -11 L-6 -11 L-4 -3 L-11 -3 L-14 -7 L-15 0 L-14 7 L-11 3 L-4 3 L-6 11 L-2 11 L3 3 Z';
-const MISSILE_PATH = 'M16 0 L6 -4 L-10 -4 L-14 -9 L-12 0 L-14 9 L-10 4 L6 4 Z';
-function glyphGroup(kind, color, scale) {
-  const g = fxEl('g', {});
-  const body = fxEl('path', {
-    d: kind === 'ship' ? SHIP_PATH : kind === 'plane' ? PLANE_PATH : MISSILE_PATH,
-    fill: color, stroke: 'rgba(0,0,0,.65)', 'stroke-width': 1.1, 'stroke-linejoin': 'round',
-  });
-  g.appendChild(body);
-  if (kind === 'missile') {
-    const flame = fxEl('path', {
-      d: 'M-13 0 L-26 -4 L-21 0 L-26 4 Z', fill: '#ffb03c',
-      stroke: 'rgba(160,60,0,.7)', 'stroke-width': 0.8, class: 'world-flame',
-    });
-    g.appendChild(flame);
-  }
-  g.dataset.scale = scale || 1;
-  return g;
-}
 function quadTangent(a, c, b, t) {
   const dx = 2 * (1 - t) * (c[0] - a[0]) + 2 * t * (b[0] - c[0]);
   const dy = 2 * (1 - t) * (c[1] - a[1]) + 2 * t * (b[1] - c[1]);
-  return Math.atan2(dy, dx) * 180 / Math.PI;
+  return Math.atan2(dy, dx);
 }
-/** 沿弧线移动的形体（舰船/飞机/导弹/符号）：航线虚线 + 形体转向 + 尾迹。 */
-function travelGlyph(fx, fromId, toId, glyph, { dur, size, color, lift, kind, routeColor, routeWidth, trail }) {
-  const a = labelOf(fromId); const b = labelOf(toId);
-  const { d, cx, cy } = arcPath(a, b, lift);
-  const path = fxEl('path', {
-    d, fill: 'none', stroke: routeColor || color || '#ffe9a8',
-    'stroke-width': routeWidth || 2, 'stroke-dasharray': '7 6', opacity: 0.85,
-    'stroke-linecap': 'round',
-  });
-  fx.appendChild(path);
-  let el;
-  if (kind) {
-    el = glyphGroup(kind, color || '#dfe9f5', (size || 26) / 26);
-  } else {
-    el = fxEl('text', { 'font-size': size || 24, class: 'world-fx-text', fill: color || '#ffe9a8' });
-    el.textContent = glyph;
-  }
-  fx.appendChild(el);
-  const trailPts = [];
-  const trailEl = trail ? fxEl('polyline', {
-    fill: 'none', stroke: 'rgba(255,200,160,.75)', 'stroke-width': 2.4,
-    'stroke-linecap': 'round', points: '',
-  }) : null;
-  if (trailEl) fx.insertBefore(trailEl, el);
-  const t0 = performance.now();
+/** 注册一个特效：draw(ctx, t, u) t 为 0..1 进度，u 为 1 屏幕 px 的地图单位。
+ *  所有特效共用一个 rAF 循环；同时存在的特效有上限，超限直接跳过。 */
+function fxAdd(dur, draw) {
+  if (!fxCanvas || fxItems.length > 26) return Promise.resolve();
   return new Promise((resolve) => {
-    const step = (now) => {
-      const t = Math.min(1, (now - t0) / dur);
-      const ease = t < 0.12 ? t * t / 0.12 : t; // 出发加速
-      const [x, y] = quadPoint(a, [cx, cy], b, Math.min(1, ease));
-      if (kind) {
-        const ang = quadTangent(a, [cx, cy], b, Math.min(1, ease));
-        const sc = Number(el.dataset.scale || 1);
-        el.setAttribute('transform', `translate(${x} ${y}) rotate(${ang}) scale(${sc})`);
-        const flame = el.querySelector('.world-flame');
-        if (flame) flame.setAttribute('opacity', 0.65 + Math.random() * 0.35);
-      } else {
-        el.setAttribute('x', x); el.setAttribute('y', y);
+    fxItems.push({ t0: performance.now(), dur, draw, resolve });
+    if (!fxRaf) fxRaf = requestAnimationFrame(fxLoop);
+  });
+}
+function fxLoop(now) {
+  fxRaf = 0;
+  if (!fxCanvas || !state) { fxItems = []; return; }
+  const [W, H] = stageSize();
+  const dpr = canvasDpr();
+  if (fxCanvas.width !== Math.round(W * dpr) || fxCanvas.height !== Math.round(H * dpr)) {
+    fxCanvas.width = Math.round(W * dpr); fxCanvas.height = Math.round(H * dpr);
+  }
+  const ctx = fxCanvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  const fit = Math.min(W / 1000, H / 540) || 1;
+  ctx.translate(W / 2, H / 2);
+  ctx.scale(fit * view.k, fit * view.k);
+  ctx.translate(-view.cx, -view.cy);
+  const u = 1 / (fit * view.k);
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  const alive = [];
+  for (const item of fxItems) {
+    const t = item.dur === Infinity ? Math.min(1, (now - item.t0) / 500)
+      : Math.min(1, (now - item.t0) / item.dur);
+    try { item.draw(ctx, t, u, now - item.t0); } catch (e) { /* 特效失败不影响逻辑 */ }
+    if (item.dur === Infinity || t < 1) alive.push(item);
+    else item.resolve();
+  }
+  fxItems = alive;
+  if (fxItems.length) fxRaf = requestAnimationFrame(fxLoop);
+  else ctx.clearRect(-2000, -2000, 4000, 4000);
+}
+function strokeArc(ctx, a, c, b, tEnd) {
+  ctx.beginPath();
+  const steps = 26;
+  for (let i = 0; i <= steps; i++) {
+    const [x, y] = quadPoint(a, c, b, (i / steps) * tEnd);
+    if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+  }
+  ctx.stroke();
+}
+function travelDots(fromId, toId, { color, count, dur, r, reverse, lift }) {
+  const a = labelOf(fromId); const b = labelOf(toId);
+  const { cx, cy } = arcPath(a, b, lift);
+  const n = Math.min(12, count || 6);
+  return fxAdd(dur, (ctx, t, u) => {
+    ctx.strokeStyle = color; ctx.globalAlpha = 0.85;
+    ctx.lineWidth = 2.2 * u; ctx.setLineDash([6 * u, 5 * u]);
+    strokeArc(ctx, a, [cx, cy], b, 1);
+    ctx.setLineDash([]);
+    for (let i = 0; i < n; i++) {
+      let tt = Math.max(0, Math.min(1, t * 1.25 - i * 0.06));
+      if (reverse) tt = 1 - tt;
+      const [x, y] = quadPoint(a, [cx, cy], b, tt);
+      ctx.globalAlpha = tt <= 0 || tt >= 1 ? 0.25 : 1;
+      ctx.beginPath(); ctx.arc(x, y, (r || 3.4) * u, 0, Math.PI * 2);
+      ctx.fillStyle = color; ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = 0.8 * u; ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  });
+}
+const SHIP_PATH = new Path2D('M-14 4 L14 4 L9 10 L-9 10 Z M-6 4 L-6 -3 L4 -3 L4 4 M0 -3 L0 -9 L7 -9');
+const PLANE_PATH = new Path2D('M14 0 L3 -3 L-2 -11 L-6 -11 L-4 -3 L-11 -3 L-14 -7 L-15 0 L-14 7 L-11 3 L-4 3 L-6 11 L-2 11 L3 3 Z');
+const MISSILE_PATH = new Path2D('M16 0 L6 -4 L-10 -4 L-14 -9 L-12 0 L-14 9 L-10 4 L6 4 Z');
+const FLAME_PATH = new Path2D('M-13 0 L-26 -4 L-21 0 L-26 4 Z');
+/** 沿弧线移动的形体（舰船/飞机/导弹/符号）：航线虚线 + 形体转向 + 尾迹。 */
+function travelGlyph(fromId, toId, glyph, { dur, size, color, lift, kind, routeColor, routeWidth, trail }) {
+  const a = labelOf(fromId); const b = labelOf(toId);
+  const { cx, cy } = arcPath(a, b, lift);
+  const trailPts = [];
+  return fxAdd(dur, (ctx, t, u) => {
+    ctx.strokeStyle = routeColor || color || '#ffe9a8';
+    ctx.globalAlpha = 0.85; ctx.lineWidth = (routeWidth || 2) * u;
+    ctx.setLineDash([7 * u, 6 * u]);
+    strokeArc(ctx, a, [cx, cy], b, 1);
+    ctx.setLineDash([]); ctx.globalAlpha = 1;
+    const ease = t < 0.12 ? t * t / 0.12 : t;
+    const [x, y] = quadPoint(a, [cx, cy], b, Math.min(1, ease));
+    if (trail) {
+      trailPts.push([x, y]);
+      if (trailPts.length > 36) trailPts.shift();
+      ctx.strokeStyle = `rgba(255,200,160,${0.25 + 0.6 * t})`;
+      ctx.lineWidth = 2.4 * u;
+      ctx.beginPath();
+      trailPts.forEach(([px, py], i) => (i ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
+      ctx.stroke();
+    }
+    ctx.save();
+    ctx.translate(x, y);
+    if (kind) {
+      ctx.rotate(quadTangent(a, [cx, cy], b, Math.min(1, ease)));
+      const sc = ((size || 26) / 26) * u * 1.6;
+      ctx.scale(sc, sc);
+      if (kind === 'missile') {
+        ctx.globalAlpha = 0.65 + Math.random() * 0.35;
+        ctx.fillStyle = '#ffb03c'; ctx.fill(FLAME_PATH);
+        ctx.globalAlpha = 1;
       }
-      if (trailEl) {
-        trailPts.push(`${x},${y}`);
-        if (trailPts.length > 42) trailPts.shift();
-        trailEl.setAttribute('points', trailPts.join(' '));
-        trailEl.setAttribute('opacity', String(0.25 + 0.6 * t));
-      }
-      if (t < 1) requestAnimationFrame(step);
-      else {
-        el.remove(); path.remove();
-        if (trailEl) {
-          trailEl.style.transition = 'opacity .5s ease';
-          trailEl.setAttribute('opacity', '0');
-          setTimeout(() => trailEl.remove(), 520);
-        }
-        resolve();
-      }
-    };
-    requestAnimationFrame(step);
+      ctx.fillStyle = color || '#dfe9f5';
+      ctx.fill(kind === 'ship' ? SHIP_PATH : kind === 'plane' ? PLANE_PATH : MISSILE_PATH);
+      ctx.strokeStyle = 'rgba(0,0,0,.65)'; ctx.lineWidth = 1.1 / sc * u * 1.6;
+      ctx.stroke(kind === 'ship' ? SHIP_PATH : kind === 'plane' ? PLANE_PATH : MISSILE_PATH);
+    } else {
+      ctx.font = `900 ${(size || 24) * u}px sans-serif`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.lineWidth = 3.5 * u; ctx.strokeStyle = 'rgba(0,0,0,.85)';
+      ctx.strokeText(glyph, 0, 0);
+      ctx.fillStyle = color || '#ffe9a8';
+      ctx.fillText(glyph, 0, 0);
+    }
+    ctx.restore();
   });
 }
 /** 白色弧形进攻箭头：光晕层 + 白芯（粗细随兵力）+ 箭头头部，描边生长。 */
-function whiteArrow(fx, fromId, toId, amount, color) {
+function whiteArrow(fromId, toId, amount, color) {
   const a = labelOf(fromId); const b = labelOf(toId);
-  const { d, cx, cy } = arcPath(a, b, 0.16);
+  const { cx, cy } = arcPath(a, b, 0.16);
   const wdt = Math.min(7.5, 2.6 + (amount || 10) / 6);
-  const glow = fxEl('path', {
-    d, fill: 'none', stroke: color || '#ffffff', 'stroke-width': wdt * 2.6,
-    'stroke-linecap': 'round', opacity: 0.28,
-  });
-  const core = fxEl('path', {
-    d, fill: 'none', stroke: color || '#ffffff', 'stroke-width': wdt,
-    'stroke-linecap': 'round', opacity: 0.97,
-  });
-  const headAng = quadTangent(a, [cx, cy], b, 1);
-  const hs = 13 + wdt * 1.6;
-  const head = fxEl('polygon', {
-    points: `0,0 ${-hs},${-hs * 0.42} ${-hs * 0.72},0 ${-hs},${hs * 0.42}`,
-    fill: color || '#ffffff', opacity: 0,
-    transform: `translate(${b[0]} ${b[1]}) rotate(${headAng})`,
-  });
-  fx.appendChild(glow); fx.appendChild(core); fx.appendChild(head);
-  for (const pth of [glow, core]) {
-    const len = pth.getTotalLength ? pth.getTotalLength() : 200;
-    pth.style.strokeDasharray = String(len);
-    pth.style.strokeDashoffset = String(len);
-    pth.getBoundingClientRect();
-    pth.style.transition = 'stroke-dashoffset .5s cubic-bezier(.3,.7,.3,1)';
-    pth.style.strokeDashoffset = '0';
+  const col = color || '#ffffff';
+  const item = { t0: performance.now(), dur: Infinity, resolve: () => {},
+    draw: (ctx, t, u, elapsed) => {
+      const grow = Math.min(1, elapsed / 500);
+      ctx.strokeStyle = col; ctx.globalAlpha = 0.26; ctx.lineWidth = wdt * 2.6 * u;
+      strokeArc(ctx, a, [cx, cy], b, grow);
+      ctx.globalAlpha = 0.97; ctx.lineWidth = wdt * u;
+      strokeArc(ctx, a, [cx, cy], b, grow);
+      ctx.globalAlpha = 1;
+      if (elapsed > 380) {
+        const ang = quadTangent(a, [cx, cy], b, 1);
+        const hs = (13 + wdt * 1.6) * u;
+        ctx.save(); ctx.translate(b[0], b[1]); ctx.rotate(ang);
+        ctx.beginPath();
+        ctx.moveTo(0, 0); ctx.lineTo(-hs, -hs * 0.42);
+        ctx.lineTo(-hs * 0.72, 0); ctx.lineTo(-hs, hs * 0.42);
+        ctx.closePath(); ctx.fillStyle = col; ctx.fill();
+        ctx.restore();
+      }
+    } };
+  if (fxCanvas && fxItems.length <= 26) {
+    fxItems.push(item);
+    if (!fxRaf) fxRaf = requestAnimationFrame(fxLoop);
   }
-  setTimeout(() => { head.setAttribute('opacity', '1'); }, 380);
-  return { remove: () => { glow.remove(); core.remove(); head.remove(); } };
+  return { remove: () => { fxItems = fxItems.filter((x) => x !== item); } };
 }
-
-function burst(fx, terrId, color, count, durMs) {
+function burst(terrId, color, count, durMs) {
   const [x, y] = labelOf(terrId);
-  const parts = [];
-  const n = count || 14;
-  for (let i = 0; i < n; i++) {
-    const ang = (i / n) * Math.PI * 2;
-    const c = fxEl('circle', { cx: x, cy: y, r: 3, fill: color });
-    fx.appendChild(c);
-    parts.push({ c, dx: Math.cos(ang) * (26 + (i % 3) * 10), dy: Math.sin(ang) * (26 + (i % 3) * 10) });
-  }
-  const ring = fxEl('circle', { cx: x, cy: y, r: 6, fill: 'none', stroke: color, 'stroke-width': 3 });
-  fx.appendChild(ring);
-  const t0 = performance.now();
-  const dur = durMs || 480;
-  return new Promise((resolve) => {
-    const step = (now) => {
-      const t = Math.min(1, (now - t0) / dur);
-      parts.forEach((p) => {
-        p.c.setAttribute('cx', x + p.dx * t); p.c.setAttribute('cy', y + p.dy * t);
-        p.c.setAttribute('opacity', 1 - t);
-      });
-      ring.setAttribute('r', 6 + t * 34); ring.setAttribute('opacity', 1 - t);
-      if (t < 1) requestAnimationFrame(step);
-      else { parts.forEach((p) => p.c.remove()); ring.remove(); resolve(); }
-    };
-    requestAnimationFrame(step);
+  const n = Math.min(18, count || 14);
+  return fxAdd(durMs || 480, (ctx, t, u) => {
+    for (let i = 0; i < n; i++) {
+      const ang = (i / n) * Math.PI * 2;
+      const dist = (26 + (i % 3) * 10) * u * 1.6;
+      ctx.globalAlpha = 1 - t;
+      ctx.beginPath();
+      ctx.arc(x + Math.cos(ang) * dist * t, y + Math.sin(ang) * dist * t, 3 * u, 0, Math.PI * 2);
+      ctx.fillStyle = color; ctx.fill();
+    }
+    ctx.globalAlpha = 1 - t;
+    ctx.beginPath(); ctx.arc(x, y, (6 + t * 34) * u * 1.4, 0, Math.PI * 2);
+    ctx.strokeStyle = color; ctx.lineWidth = 3 * u; ctx.stroke();
+    ctx.globalAlpha = 1;
   });
 }
-function floatText(fx, terrId, text, color, size) {
+function ringFx(terrId, color) {
   const [x, y] = labelOf(terrId);
-  const el = fxEl('text', { x, y: y - 18, 'font-size': size || 17, class: 'world-fx-text', fill: color || '#ffe9a8' });
-  el.textContent = text;
-  fx.appendChild(el);
-  const t0 = performance.now();
-  return new Promise((resolve) => {
-    const step = (now) => {
-      const t = Math.min(1, (now - t0) / 750);
-      el.setAttribute('y', y - 18 - t * 26);
-      el.setAttribute('opacity', t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3);
-      if (t < 1) requestAnimationFrame(step);
-      else { el.remove(); resolve(); }
-    };
-    requestAnimationFrame(step);
+  return fxAdd(900, (ctx, t, u) => {
+    ctx.globalAlpha = (1 - t) * 0.9;
+    ctx.beginPath(); ctx.arc(x, y, (8 + t * 42) * u * 1.4, 0, Math.PI * 2);
+    ctx.strokeStyle = color || '#ffffff'; ctx.lineWidth = 2.6 * u; ctx.stroke();
+    ctx.globalAlpha = 1;
   });
 }
-function mushroomCloud(fx, terrId) {
+function floatText(terrId, text, color, size, dyPx) {
   const [x, y] = labelOf(terrId);
-  const parts = [];
+  return fxAdd(950, (ctx, t, u) => {
+    ctx.font = `900 ${(size || 17) * u}px "PingFang SC","Microsoft YaHei",sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.globalAlpha = t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3;
+    const yy = y - (18 + (dyPx || 0) + t * 26) * u;
+    ctx.lineWidth = 3.5 * u; ctx.strokeStyle = 'rgba(0,0,0,.88)';
+    ctx.strokeText(text, x, yy);
+    ctx.fillStyle = color || '#ffe9a8';
+    ctx.fillText(text, x, yy);
+    ctx.globalAlpha = 1;
+  });
+}
+function mushroomCloud(terrId) {
+  const [x, y] = labelOf(terrId);
   const cloud = [[0, -52, 26], [-22, -40, 19], [22, -40, 19], [0, -28, 15], [0, -10, 9], [0, 3, 12]];
-  for (const [dx, dy, r] of cloud) {
-    const c = fxEl('circle', { cx: x + dx, cy: y + dy, r: 2, fill: 'rgba(255,150,60,.92)',
-      stroke: 'rgba(90,20,10,.8)', 'stroke-width': 1.5 });
-    fx.appendChild(c);
-    parts.push({ c, dx, dy, r });
-  }
-  const flash = fxEl('circle', { cx: x, cy: y, r: 8, fill: 'rgba(255,240,180,.95)' });
-  fx.appendChild(flash);
-  const t0 = performance.now();
-  return new Promise((resolve) => {
-    const step = (now) => {
-      const t = Math.min(1, (now - t0) / 1400);
-      const grow = Math.min(1, t * 2.2);
-      parts.forEach((p) => {
-        p.c.setAttribute('r', 2 + p.r * grow);
-        p.c.setAttribute('cy', y + p.dy * grow - Math.max(0, t - 0.45) * 26);
-        p.c.setAttribute('opacity', t < 0.75 ? 1 : 1 - (t - 0.75) / 0.25);
-      });
-      flash.setAttribute('r', 8 + t * 64);
-      flash.setAttribute('opacity', Math.max(0, 0.95 - t * 1.6));
-      if (t < 1) requestAnimationFrame(step);
-      else { parts.forEach((p) => p.c.remove()); flash.remove(); resolve(); }
-    };
-    requestAnimationFrame(step);
+  return fxAdd(1400, (ctx, t, u) => {
+    const grow = Math.min(1, t * 2.2);
+    ctx.globalAlpha = Math.max(0, 0.95 - t * 1.6);
+    ctx.beginPath(); ctx.arc(x, y, (8 + t * 64) * u * 1.4, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,240,180,.95)'; ctx.fill();
+    for (const [dx, dy, r] of cloud) {
+      ctx.globalAlpha = t < 0.75 ? 0.78 : 0.78 * (1 - (t - 0.75) / 0.25);
+      ctx.beginPath();
+      ctx.arc(x + dx * u * 1.5, y + (dy * grow - Math.max(0, t - 0.45) * 26) * u * 1.5,
+        (2 + r * grow) * u * 1.5, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255,150,60,.92)'; ctx.fill();
+      ctx.strokeStyle = 'rgba(90,20,10,.8)'; ctx.lineWidth = 1.5 * u; ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
   });
-}
-function popTroops(terrId) {
-  const el = document.querySelector(`[data-troops="${terrId}"]`);
-  if (el) { el.classList.remove('world-pop'); void el.getBBox; el.classList.add('world-pop'); }
 }
 
 async function animateEvent(ev) {
-  const fx = $('#world-fx');
-  if (!fx || !ev) return;
+  if (!fxCanvas || !ev) return;
   // 结盟/解盟/贸易战/科技战逻辑事件只有 actor/target，无 from/to：
   // 以双方首都（无则首块领地）为动画起止点。
   if (['ally', 'alliance', 'breakAlliance', 'allianceBreak', 'tradeWar', 'techWar'].includes(ev.type)
@@ -1227,51 +1637,49 @@ async function animateEvent(ev) {
   if (ev.type === 'reinforce') {
     const targets = ev.targets && ev.targets.length ? ev.targets : [{ to: ev.to, amount: ev.amount }];
     await Promise.all(targets.slice(0, 4).map(async (tg) => {
-      popTroops(tg.to);
-      await floatText(fx, tg.to, `+${tg.amount}`, '#aef2b0', 16);
+      ringFx(tg.to, '#aef2b0');
+      await floatText(tg.to, `+${tg.amount}`, '#aef2b0', 16);
     }));
   } else if (ev.type === 'attack' || ev.type === 'landing') {
     if (ev.type === 'landing') {
-      // 海军登陆：蓝色虚线航线 + 舰船形体航行，再以蓝白箭头登陆
-      await travelGlyph(fx, ev.from, ev.to, '', {
+      await travelGlyph(ev.from, ev.to, '', {
         dur: 820, size: 30, color: '#cfe6ff', lift: 0.05, kind: 'ship',
         routeColor: '#4da3ff', routeWidth: 2.6,
       });
     }
-    const arrow = whiteArrow(fx, ev.from, ev.to, ev.amount,
+    const arrow = whiteArrow(ev.from, ev.to, ev.amount,
       ev.type === 'landing' ? '#bfe0ff' : '#ffffff');
     const count = Math.max(3, Math.min(12, Math.round((ev.amount || 9) / 3)));
-    await travelDots(fx, ev.from, ev.to, {
+    await travelDots(ev.from, ev.to, {
       color: ev.type === 'landing' ? '#9fd0ff' : '#ffffff', count, dur: 520, r: 3.4, lift: 0.16,
     });
     if (ev.captured) {
-      await Promise.all([burst(fx, ev.to, color, 16), floatText(fx, ev.to, '⚑', color, 26)]);
+      await Promise.all([burst(ev.to, color, 16), floatText(ev.to, '⚑', color, 26)]);
     } else {
       await Promise.all([
-        burst(fx, ev.to, '#9aa3ad', 8),
-        travelDots(fx, ev.from, ev.to, { color: '#c8ccd2', count: 4, dur: 380, r: 3, reverse: true, lift: 0.16 }),
+        burst(ev.to, '#9aa3ad', 8),
+        travelDots(ev.from, ev.to, { color: '#c8ccd2', count: 4, dur: 380, r: 3, reverse: true, lift: 0.16 }),
       ]);
     }
     arrow.remove();
   } else if (ev.type === 'airstrike') {
-    // 空军：天蓝/白色高弧线 + 飞机形体 + 尾迹
-    await travelGlyph(fx, ev.from, ev.to, '', {
+    await travelGlyph(ev.from, ev.to, '', {
       dur: 720, size: 34, color: '#eaf6ff', lift: 0.34, kind: 'plane',
       routeColor: '#8fd8ff', routeWidth: 2.2, trail: true,
     });
     await Promise.all([
-      burst(fx, ev.to, ev.intercepted ? '#9aa3ad' : '#ff9a3c', ev.intercepted ? 8 : 18, 560),
-      floatText(fx, ev.to, ev.intercepted ? '✕' : `-${ev.defenderLoss}`, '#ffb3ab', 19),
+      burst(ev.to, ev.intercepted ? '#9aa3ad' : '#ff9a3c', ev.intercepted ? 8 : 18, 560),
+      floatText(ev.to, ev.intercepted ? '✕' : `-${ev.defenderLoss}`, '#ffb3ab', 19),
     ]);
   } else if (ev.type === 'blockade') {
-    await travelGlyph(fx, ev.from, ev.to, '', {
+    await travelGlyph(ev.from, ev.to, '', {
       dur: 820, size: 30, color: '#cfe6ff', lift: 0.05, kind: 'ship',
       routeColor: '#4da3ff', routeWidth: 2.6,
     });
-    await Promise.all([burst(fx, ev.to, '#4da3ff', 10, 520),
-      floatText(fx, ev.to, '⚓', '#bfe9ff', 24)]);
+    await Promise.all([burst(ev.to, '#4da3ff', 10, 520),
+      floatText(ev.to, '⚓', '#bfe9ff', 24)]);
   } else if (ev.type === 'nukeLaunch') {
-    // 核弹：发射预警 → 导弹形体沿抛物线 + 尾焰尾迹 → 蘑菇云/冲击波/闪光
+    // 核弹：发射预警 → 导弹抛物线 + 尾焰尾迹 → 蘑菇云 → 损失数字呈现
     const stage = $('#world-stage');
     let warn = null;
     if (stage) {
@@ -1281,70 +1689,88 @@ async function animateEvent(ev) {
       stage.appendChild(warn);
     }
     const [tx, ty] = labelOf(ev.to);
-    const reticle = fxEl('circle', {
-      cx: tx, cy: ty, r: 20, fill: 'none', stroke: '#ff5a4e',
-      'stroke-width': 2.4, 'stroke-dasharray': '6 5', opacity: 0.95,
-    });
-    fx.appendChild(reticle);
+    const reticle = { t0: performance.now(), dur: Infinity, resolve: () => {},
+      draw: (ctx, t, u, elapsed) => {
+        ctx.strokeStyle = '#ff5a4e'; ctx.lineWidth = 2.4 * u;
+        ctx.setLineDash([6 * u, 5 * u]);
+        ctx.beginPath();
+        ctx.arc(tx, ty, (20 + Math.sin(elapsed / 160) * 3) * u * 1.5, 0, Math.PI * 2);
+        ctx.stroke(); ctx.setLineDash([]);
+      } };
+    fxItems.push(reticle);
+    if (!fxRaf) fxRaf = requestAnimationFrame(fxLoop);
     await sleep(520);
-    await travelGlyph(fx, ev.from, ev.to, '', {
+    await travelGlyph(ev.from, ev.to, '', {
       dur: 1150, size: 30, color: '#f2f5f9', lift: 0.62, kind: 'missile',
       routeColor: 'rgba(255,170,140,.5)', routeWidth: 1.6, trail: true,
     });
-    reticle.remove();
+    fxItems = fxItems.filter((x) => x !== reticle);
     if (warn) warn.remove();
     const flash = $('#world-flash');
     if (flash) { flash.classList.remove('go'); void flash.offsetWidth; flash.classList.add('go'); }
-    await mushroomCloud(fx, ev.to);
+    const loss = ev.defenderLoss != null ? ev.defenderLoss : ev.amount;
+    const delayed = (fn) => (async () => { await sleep(600); await fn(); })();
+    const floats = [mushroomCloud(ev.to)];
+    if (loss != null) floats.push(delayed(() => floatText(ev.to, w('nukeLossFloat', { n: loss }), '#ffffff', 26, 78)));
+    if (ev.neighborTroopsLoss) {
+      floats.push(delayed(() => floatText(ev.to, w('nukeNeighborFloat', { n: ev.neighborTroopsLoss }), '#ffb3ab', 18, 108)));
+    }
+    if (ev.infraLoss) floats.push(delayed(() => floatText(ev.to, w('nukeInfraFloat'), '#ffb03c', 17, 134)));
+    await Promise.all(floats);
+  } else if (ev.type === 'surrender') {
+    const lands = (ev.lands || []).slice(0, 6);
+    await Promise.all(lands.map((id) => ringFx(id, '#c8ccd2')));
+    if (lands[0]) await floatText(lands[0], '⚑', '#c8ccd2', 28);
   } else if (ev.type === 'trade' && ev.from && ev.to) {
     await Promise.all([
-      travelDots(fx, ev.from, ev.to, { color: '#ffd76a', count: 6, dur: 560, r: 4.6 }),
-      travelDots(fx, ev.from, ev.to, { color: '#fff3c4', count: 6, dur: 560, r: 3.8, reverse: true }),
+      travelDots(ev.from, ev.to, { color: '#ffd76a', count: 6, dur: 560, r: 4.6 }),
+      travelDots(ev.from, ev.to, { color: '#fff3c4', count: 6, dur: 560, r: 3.8, reverse: true }),
     ]);
     await Promise.all([
-      floatText(fx, ev.from, `+${ev.gain}`, '#ffd76a', 16),
-      floatText(fx, ev.to, `+${ev.gain}`, '#ffd76a', 16),
+      floatText(ev.from, `+${ev.gain}`, '#ffd76a', 16),
+      floatText(ev.to, `+${ev.gain}`, '#ffd76a', 16),
     ]);
   } else if ((ev.type === 'ally' || ev.type === 'alliance') && ev.from && ev.to) {
-    if (ev.accepted === false) { await floatText(fx, ev.to, '✕', '#ff8a7a', 24); return; }
+    if (ev.accepted === false) { await floatText(ev.to, '✕', '#ff8a7a', 24); return; }
     await Promise.all([
-      travelDots(fx, ev.from, ev.to, { color: '#8ef2b0', count: 6, dur: 560, r: 3.8 }),
-      travelDots(fx, ev.from, ev.to, { color: '#d8ffe2', count: 6, dur: 560, r: 3.2, reverse: true }),
+      travelDots(ev.from, ev.to, { color: '#8ef2b0', count: 6, dur: 560, r: 3.8 }),
+      travelDots(ev.from, ev.to, { color: '#d8ffe2', count: 6, dur: 560, r: 3.2, reverse: true }),
     ]);
-    await floatText(fx, ev.to, '🤝', '#8ef2b0', 24);
+    await floatText(ev.to, '🤝', '#8ef2b0', 24);
   } else if ((ev.type === 'breakAlliance' || ev.type === 'allianceBreak') && ev.from && ev.to) {
-    await travelDots(fx, ev.from, ev.to, { color: '#ff8a7a', count: 5, dur: 480, r: 3.4, reverse: true });
-    await floatText(fx, ev.to, '✕', '#ff8a7a', 24);
+    await travelDots(ev.from, ev.to, { color: '#ff8a7a', count: 5, dur: 480, r: 3.4, reverse: true });
+    await floatText(ev.to, '✕', '#ff8a7a', 24);
   } else if (ev.type === 'tradeWar' && ev.from && ev.to) {
-    await travelDots(fx, ev.from, ev.to, { color: '#ffb03c', count: 7, dur: 520, r: 4 });
-    await floatText(fx, ev.to, '▼', '#ffb03c', 22);
+    await travelDots(ev.from, ev.to, { color: '#ffb03c', count: 7, dur: 520, r: 4 });
+    await floatText(ev.to, '▼', '#ffb03c', 22);
   } else if (ev.type === 'techWar' && ev.from && ev.to) {
-    await travelDots(fx, ev.from, ev.to, { color: '#c792ff', count: 7, dur: 520, r: 3.6 });
-    await Promise.all([burst(fx, ev.to, '#c792ff', 10, 480),
-      floatText(fx, ev.to, '✦', '#c792ff', 22)]);
+    await travelDots(ev.from, ev.to, { color: '#c792ff', count: 7, dur: 520, r: 3.6 });
+    await Promise.all([burst(ev.to, '#c792ff', 10, 480),
+      floatText(ev.to, '✦', '#c792ff', 22)]);
   } else if (ev.type === 'invest' || ev.type === 'investDone') {
-    if (ev.to) await floatText(fx, ev.to, `▲ Lv.${ev.level}`, '#ffd76a', 16);
+    if (ev.to) await floatText(ev.to, `▲ Lv.${ev.level}`, '#ffd76a', 16);
   } else if ((ev.type === 'tech' || ev.type === 'techDone') && ev.to) {
-    await Promise.all([burst(fx, ev.to, '#7fd4ff', 12),
-      floatText(fx, ev.to, `✦ Lv.${ev.level}`, '#7fd4ff', 19)]);
+    await Promise.all([burst(ev.to, '#7fd4ff', 12),
+      floatText(ev.to, `✦ Lv.${ev.level}`, '#7fd4ff', 19)]);
   } else if (ev.type === 'truce' && ev.from && ev.to) {
     const col = ev.accepted ? '#8ef2b0' : '#ff8a7a';
-    await travelDots(fx, ev.from, ev.to, { color: col, count: 5, dur: 480, r: 3.4 });
-    await floatText(fx, ev.to, ev.accepted ? '☮' : '✕', col, 24);
+    await travelDots(ev.from, ev.to, { color: col, count: 5, dur: 480, r: 3.4 });
+    await floatText(ev.to, ev.accepted ? '☮' : '✕', col, 24);
   } else if (ev.type === 'uprising' && ev.to) {
-    await Promise.all([burst(fx, ev.to, color, 20, 650),
-      floatText(fx, ev.to, '⚑', color, 30)]);
+    await Promise.all([burst(ev.to, color, 20, 650),
+      floatText(ev.to, '⚑', color, 30)]);
   } else if (ev.type === 'depression' && ev.to) {
-    await Promise.all([burst(fx, ev.to, '#9aa3ad', 14, 650),
-      floatText(fx, ev.to, '▼▼', '#ff8a7a', 24)]);
+    await Promise.all([burst(ev.to, '#9aa3ad', 14, 650),
+      floatText(ev.to, '▼▼', '#ff8a7a', 24)]);
   } else if ((ev.type === 'airDone' || ev.type === 'navyDone' || ev.type === 'nukeDone') && ev.to) {
     const glyph = ev.type === 'airDone' ? '✈' : ev.type === 'navyDone' ? '⚓' : '☢';
-    await floatText(fx, ev.to, glyph, '#ffe9a8', 24);
+    await floatText(ev.to, glyph, '#ffe9a8', 24);
   }
 }
 
+
 function queueAnimation(ev) {
-  if (animBacklog > 6) return; // 实时制不积压动画
+  if (animBacklog > 4) return; // 实时制不积压动画（特效上限）
   animBacklog += 1;
   animChain = animChain.then(async () => {
     try { await animateEvent(ev); } catch (e) { /* 动画失败不影响逻辑 */ }
@@ -1354,12 +1780,14 @@ function queueAnimation(ev) {
 
 const MAJOR_BANNER_KINDS = new Set(['defeat', 'worldwar', 'worldwarEnd', 'depression',
   'depressionWarn', 'uprising', 'formalize', 'nuke', 'capital', 'battle', 'incident',
-  'alliance', 'allianceBreak', 'peaceEraStart', 'peaceEraEnd', 'tradeWar', 'techWar']);
-/** 重大事件左下大字的说明小字（按 kind 生成，带势力名时更具体）。 */
-function bigEventFor(ne) {
+  'alliance', 'allianceBreak', 'peaceEraStart', 'peaceEraEnd', 'tradeWar', 'techWar', 'surrender']);
+/** 重大事件说明小字（大字区与时间线共用；优先逻辑层 descZh/descEn）。 */
+function descForNamed(ne) {
   const zh = getLang() !== 'en';
   const who = ne.actor || ne.by || ne.a;
   const partner = ne.partner || ne.target || ne.b;
+  if (zh && ne.descZh) return ne.descZh;
+  if (!zh && ne.descEn) return ne.descEn;
   let desc = w('eventDesc');
   if (ne.kind === 'alliance' && who && partner) desc = zh
     ? `${fname(who)}与${fname(partner)}结成同盟，互不侵犯、共同对外。`
@@ -1388,12 +1816,22 @@ function bigEventFor(ne) {
   else if (ne.kind === 'depression') desc = zh
     ? '市场崩盘、工厂倒闭，经济寒冬席卷资本主义世界。'
     : 'Markets crash and factories close across the capitalist world.';
-  else if (ne.kind === 'nuke') desc = zh
-    ? '蘑菇云升起，人类第一次在实战中动用核武器。'
-    : 'A mushroom cloud rises — nuclear weapons used in anger.';
+  else if (ne.kind === 'nuke') {
+    const loss = ne.defenderLoss != null ? ne.defenderLoss : ne.amount;
+    const where = ne.to && TERRITORY_BY_ID[ne.to] ? tname(ne.to) : '';
+    desc = zh
+      ? `蘑菇云在${where}升起${loss != null ? `，驻军 -${loss}` : ''}${ne.neighborTroopsLoss ? `，邻近波及 -${ne.neighborTroopsLoss}` : ''}，基建清零，辐射笼罩大地。`
+      : `A mushroom cloud rises over ${where}${loss != null ? `: garrison -${loss}` : ''}${ne.neighborTroopsLoss ? `, fallout -${ne.neighborTroopsLoss} nearby` : ''}, infrastructure wiped out.`;
+  }
+  else if (ne.kind === 'surrender' && who) desc = zh
+    ? `${fname(who)}宣布投降，领土转为中立，军队解散。`
+    : `${fname(who)} surrenders; its lands become neutral and its forces disband.`;
   else if (ne.kind === 'uprising') desc = zh
     ? '人民揭竿而起，旧秩序在烈火中动摇。'
     : 'The people rise, and the old order shakes in the flames.';
+  else if (ne.kind === 'allianceAid') desc = zh
+    ? '盟友履行共同防御义务，援军抵达前线。'
+    : 'An ally honours the mutual-defence pact; reinforcements reach the front.';
   else if (ne.kind === 'defeat') desc = zh
     ? '一个势力退出历史舞台，它的土地被重新瓜分。'
     : 'A power exits the stage of history; its lands are divided anew.';
@@ -1403,10 +1841,19 @@ function bigEventFor(ne) {
   else if (ne.kind === 'battle') desc = zh
     ? '两军主力在此决战，胜负将决定整条战线的命运。'
     : 'The main armies clash here; the whole front hangs in the balance.';
+  return desc;
+}
+function bigEventFor(ne) {
   const era = eraOf();
   const range = era.sinceTick != null && (ne.kind === 'peaceEraStart' || ne.kind === 'peaceEraEnd')
     ? `${tickDateStr(era.sinceTick)} — ${bigDateStr()}` : bigDateStr();
-  queueBigEvent({ title: evName(ne), desc, range });
+  let title = evName(ne);
+  if (ne.kind === 'nuke' && ne.actor && ne.to && TERRITORY_BY_ID[ne.to]) {
+    title = getLang() === 'en'
+      ? `${fname(ne.actor)} Nuclear Strike on ${tname(ne.to)}`
+      : `${fname(ne.actor)}核打击${tname(ne.to)}事件`;
+  }
+  queueBigEvent({ title, desc: descForNamed(ne), range, fromHistory: true });
 }
 function reportLogRender(rep) {
   const by = () => fname(rep.by || rep.actor);
@@ -1418,7 +1865,13 @@ function reportLogRender(rep) {
     case 'airstrike': return () => w(rep.intercepted ? 'airstrikeIntercepted' : 'airstrikeDone',
       { by: by(), to: tname(rep.to), n: rep.defenderLoss });
     case 'blockade': return () => w('blockadeDone', { by: by(), to: tname(rep.to), n: rep.amount });
-    case 'nukeLaunch': return () => w('nukeDoneLog', { by: by(), to: tname(rep.to) });
+    case 'nukeLaunch': return () => (rep.defenderLoss != null || rep.amount != null)
+      ? w('nukeLossLog', { by: by(), to: tname(rep.to),
+          n: rep.defenderLoss != null ? rep.defenderLoss : rep.amount,
+          m: rep.neighborTroopsLoss || 0 })
+      : w('nukeDoneLog', { by: by(), to: tname(rep.to) });
+    case 'surrender': return () => evName(rep.eventNames && rep.eventNames[0]
+      ? rep.eventNames[0] : { zh: `${fname(rep.by || rep.actor)}投降`, en: `${fname(rep.by || rep.actor)} Surrenders` });
     case 'trade': return () => w('aiTrade', { by: by(), partner: fname(rep.partner), n: rep.gain });
     case 'truce': return () => w(rep.accepted ? 'aiTruce' : 'aiTruceNo', { by: by(), partner: fname(rep.partner) });
     case 'techDone': return () => w('techDone', { by: by(), n: rep.level });
@@ -1473,7 +1926,7 @@ function processReports(reports) {
     const isPlayer = (rep.by || rep.actor) === state.player && !state.spectating;
     if (render && (kind !== 'reinforce')) {
       if (!['techDone', 'investDone', 'airDone', 'navyDone', 'nukeDone'].includes(kind) || isPlayer) {
-        pushLog(render, kind === 'nukeLaunch');
+        pushLog(render, kind === 'nukeLaunch' || kind === 'surrender');
       }
     }
     handleNamedEvents(rep.eventNames);
@@ -1482,7 +1935,7 @@ function processReports(reports) {
       if (rep.against === state.player && rep.captured && !state.spectating) robotEvent('thinking');
       queueAnimation(rep);
     } else if (['airstrike', 'blockade', 'nukeLaunch', 'trade', 'truce', 'uprising', 'depression',
-      'ally', 'alliance', 'breakAlliance', 'allianceBreak', 'tradeWar', 'techWar'].includes(kind)) {
+      'ally', 'alliance', 'breakAlliance', 'allianceBreak', 'tradeWar', 'techWar', 'surrender'].includes(kind)) {
       if (kind === 'nukeLaunch') playSound('capture', true);
       queueAnimation(rep);
     } else if (isPlayer && ['techDone', 'investDone', 'airDone', 'navyDone', 'nukeDone'].includes(kind)) {
@@ -1497,7 +1950,7 @@ function startClock() {
   if (clockTimer) clearInterval(clockTimer);
   lastTickAt = performance.now();
   clockTimer = setInterval(() => {
-    if (!state || state.phase !== 'playing' || paused || defeatModalOpen) {
+    if (!state || state.phase !== 'playing' || paused || defeatModalOpen || surrenderModalOpen) {
       lastTickAt = performance.now();
       return;
     }
@@ -1571,7 +2024,12 @@ async function playerAction(action) {
     pushLog(() => w('blockadeDone', { by: fname(ev.actor), to: tname(ev.to), n: ev.amount }));
   } else if (ev.type === 'nukeLaunch') {
     playSound('capture', true); robotEvent('thinking');
-    pushLog(() => w('nukeDoneLog', { by: fname(ev.actor), to: tname(ev.to) }), true);
+    pushLog(() => w('nukeLossLog', { by: fname(ev.actor), to: tname(ev.to),
+      n: ev.defenderLoss != null ? ev.defenderLoss : ev.amount,
+      m: ev.neighborTroopsLoss || 0 }), true);
+  } else if (ev.type === 'surrender') {
+    playSound('lose', true); robotEvent('lose');
+    surrendered = true;
   } else if (ev.type === 'ally' || ev.type === 'alliance') {
     playSound('chat', true);
     if (!(ev.eventNames && ev.eventNames.length)) {
@@ -1594,6 +2052,7 @@ async function playerAction(action) {
   mode = null;
   updateDynamic();
   queueAnimation(ev);
+  if (ev.type === 'surrender') showSurrenderChoice();
   maybeDefeatChoice();
   maybeGameOver();
   return r;
@@ -1602,12 +2061,83 @@ async function playerAction(action) {
 // ---------- 战败选择 / 终局 ----------
 function closeDefeatModal() {
   defeatModalOpen = false;
-  const el = $('#world-defeat');
+  for (const id of ['#world-defeat', '#world-surrender-choice']) {
+    const el = $(id);
+    if (el) el.remove();
+  }
+  lastTickAt = performance.now();
+}
+function closeSurrenderModal() {
+  surrenderModalOpen = false;
+  const el = $('#world-surrender-confirm');
   if (el) el.remove();
   lastTickAt = performance.now();
 }
+/** 投降入口：二次确认防误触，确认期间时钟暂停。逻辑走 shared 的
+ *  applyAction(state, {type:'surrender', actor, faction})。 */
+function openSurrenderModal() {
+  if (!state || state.phase !== 'playing' || state.spectating || surrenderModalOpen) return;
+  surrenderModalOpen = true;
+  const me = state.player;
+  const overlay = document.createElement('div');
+  overlay.className = 'world-over';
+  overlay.id = 'world-surrender-confirm';
+  overlay.innerHTML = `<div class="world-over-card world-surrender-card">
+    <h2>${w('surrenderTitle')}</h2>
+    <p>${esc(w('surrenderText', { faction: fname(me), n: territoriesOf(state, me).length }))}</p>
+    <div class="world-over-btns">
+      <button class="btn primary" id="world-surrender-cancel">${w('surrenderCancel')}</button>
+      <button class="btn world-danger-btn" id="world-surrender-confirm-btn">${w('surrenderConfirm')}</button>
+    </div>
+  </div>`;
+  $('#world-root').appendChild(overlay);
+  $('#world-surrender-cancel').addEventListener('click', closeSurrenderModal);
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) closeSurrenderModal(); });
+  $('#world-surrender-confirm-btn').addEventListener('click', async () => {
+    closeSurrenderModal();
+    const r = await playerAction({ type: 'surrender', faction: me });
+    if (!r || !r.ok) {
+      // 逻辑层未就绪时的兜底：转入观战 + 大事件呈现，不假装已结算领土
+      surrendered = true;
+      state = startSpectating(state);
+      queueBigEvent({ title: `${fname(me)}${getLang() === 'en' ? ' Surrenders' : '投降'}`,
+        desc: w('surrenderChoiceText', { faction: fname(me) }) });
+      updateDynamic();
+      showSurrenderChoice();
+    }
+  });
+}
+/** 投降后选择：重开一局 / 继续观战（观战可调速、随时重开）。 */
+function showSurrenderChoice() {
+  if (!state || $('#world-surrender-choice')) return;
+  defeatModalOpen = true; // 借用时钟暂停与动作守卫
+  const me = (state.surrendered && state.surrendered.faction) || state.player;
+  const overlay = document.createElement('div');
+  overlay.className = 'world-over';
+  overlay.id = 'world-surrender-choice';
+  overlay.innerHTML = `<div class="world-over-card world-surrender-card">
+    <h2>${w('surrenderChoiceTitle')}</h2>
+    <p>${esc(w('surrenderChoiceText', { faction: fname(me) }))}</p>
+    <div class="world-over-btns">
+      <button class="btn primary" id="world-surrender-restart">${w('restartGame')}</button>
+      <button class="btn" id="world-surrender-spectate">${w('spectateGame')}</button>
+    </div>
+  </div>`;
+  $('#world-root').appendChild(overlay);
+  $('#world-surrender-restart').addEventListener('click', () => {
+    closeDefeatModal();
+    startGame(me, state.level, Date.now() % 2147483647);
+  });
+  $('#world-surrender-spectate').addEventListener('click', () => {
+    if (!state.spectating) state = startSpectating(state);
+    closeDefeatModal();
+    paused = false; lastTickAt = performance.now();
+    updateDynamic();
+  });
+}
 function maybeDefeatChoice() {
   if (!state || state.phase !== 'playing' || state.spectating || defeatModalOpen) return;
+  if (surrendered || state.playerSurrendered || state.surrendered) return; // 投降走自己的选择弹窗
   if (territoriesOf(state, state.player).length > 0) return;
   defeatModalOpen = true;
   const alive = aliveFactions(state);
@@ -1858,7 +2388,10 @@ function schedulePanelHide() {
 function openPanel(source) {
   const panel = $('#world-panel');
   if (!panel) return;
-  if (!panelOpen) { panelOpen = true; panel.classList.add('open'); panelNote('open:' + source); }
+  if (!panelOpen) {
+    panelOpen = true; panel.classList.add('open'); panelNote('open:' + source);
+    if (panelDirty) refreshPanel(true);
+  }
   schedulePanelHide();
 }
 function closePanel(source, silent) {
@@ -1905,24 +2438,30 @@ function showTooltip(terrId, clientX, clientY) {
   const tip = $('#world-tooltip');
   const stage = $('#world-stage');
   if (!tip || !stage || !state || !TERRITORY_BY_ID[terrId]) return;
-  if (tooltipTerr !== terrId) { tip.innerHTML = tooltipHtml(terrId); tooltipTerr = terrId; }
+  if (tooltipTerr !== terrId) {
+    tip.innerHTML = tooltipHtml(terrId);
+    tooltipTerr = terrId;
+    tip.classList.add('show');
+    showTooltip._w = tip.offsetWidth; showTooltip._h = tip.offsetHeight;
+  }
   tip.classList.add('show');
   const pad = 16;
-  const wpx = tip.offsetWidth; const hpx = tip.offsetHeight;
+  const wpx = showTooltip._w || 240; const hpx = showTooltip._h || 120;
   let x = clientX + pad; let y = clientY + pad;
   if (x + wpx > innerWidth - 8) x = clientX - wpx - pad;
   if (y + hpx > innerHeight - 8) y = clientY - hpx - pad;
-  tip.style.left = `${Math.max(8, x)}px`;
-  tip.style.top = `${Math.max(8, y)}px`;
+  tip.style.transform = `translate(${Math.max(8, x)}px, ${Math.max(8, y)}px)`;
 }
+
 function hideTooltip() {
   tooltipTerr = null;
   const tip = $('#world-tooltip');
   if (tip) tip.classList.remove('show');
 }
 
-// ---------- 地图平移/缩放（transform 合成层 + rAF 节流 + 惯性） ----------
+// ---------- 地图平移/缩放（位图 transform 合成 + 停稳重栅格化） ----------
 let viewRaf = 0;
+let settleTimer = null;
 function stageSize() {
   const wrap = $('#world-map-wrap');
   return wrap ? [wrap.clientWidth, wrap.clientHeight] : [innerWidth, innerHeight];
@@ -1932,45 +2471,50 @@ function mapScale() {
   const fit = Math.min(W / 1000, H / 540) || 1;
   return fit * view.k;
 }
-function applyView() {
-  const svg = $('#world-map');
-  const pan = $('#world-pan');
-  if (!svg || !pan) return;
+function clampView() {
   view.k = Math.min(4.6, Math.max(0.62, view.k));
   view.cx = Math.min(1250, Math.max(-250, view.cx));
   view.cy = Math.min(720, Math.max(-180, view.cy));
-  const sc = mapScale();
-  const fit = sc / view.k;
-  // 平移走 transform（合成层，拖拽不逐帧重绘）；缩放手势中先用 transform
-  // 缩放跟手，停稳 180ms 后把元素尺寸落到目标倍率（矢量重栅格化，
-  // 放大轮廓锐利不糊）。_sizeK 是当前元素尺寸对应的倍率。
-  if (!applyView._sizeK) applyView._sizeK = view.k;
-  const sizeK = applyView._sizeK;
+}
+/** 手势中只改 CSS transform（合成位图，不重绘路径）；缩放变化或平移
+ *  超出位图预留边距时，停稳 160ms 后按新视图重栅格化保清晰。 */
+function applyView() {
+  const pan = $('#world-pan');
+  if (!pan || !state) return;
+  clampView();
   const [W, H] = stageSize();
-  pan.style.width = `${W * sizeK}px`;
-  pan.style.height = `${H * sizeK}px`;
-  pan.style.left = `${(W - W * sizeK) / 2}px`;
-  pan.style.top = `${(H - H * sizeK) / 2}px`;
-  const tx = -(view.cx - 500) * fit * view.k;
-  const ty = -(view.cy - 270) * fit * view.k;
-  pan.style.transform = `translate(${tx}px, ${ty}px) scale(${view.k / sizeK})`;
-  // 描边恒定屏幕粗细（放大锐利不糊）、标签随缩放分级；
-  // 变量变更会触发全图样式重算，缩放过程中节流、停稳后补上。
-  const nowMs = performance.now();
-  if (Math.abs(view.k - (applyView._varK || 0)) > 0.02 && nowMs - (applyView._varAt || 0) > 140) {
-    applyView._varK = view.k; applyView._varAt = nowMs;
-    const sw = Math.min(2.4, Math.max(0.22, 1.35 / sc));
-    svg.style.setProperty('--sw', `${sw}px`);
-    svg.style.setProperty('--ls', String(Math.min(1.18, Math.max(0.52, 1 / Math.sqrt(view.k)))));
-  } else if (Math.abs(view.k - (applyView._varK || 0)) > 0.02) {
-    clearTimeout(applyView._varTimer);
-    applyView._varTimer = setTimeout(applyView, 160);
+  if (!renderedView || renderedView.W !== W || renderedView.H !== H) { rasterize(); return; }
+  const fit = Math.min(W / 1000, H / 540) || 1;
+  const rv = renderedView;
+  const s = view.k / rv.k;
+  const tx = W / 2 - s * W / 2 + (rv.cx - view.cx) * fit * view.k;
+  const ty = H / 2 - s * H / 2 + (rv.cy - view.cy) * fit * view.k;
+  pan.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`;
+  const needSettle = Math.abs(s - 1) > 0.02
+    || Math.abs(tx) > W * OVERSCAN * 0.8 || Math.abs(ty) > H * OVERSCAN * 0.8;
+  if (needSettle) {
+    clearTimeout(settleTimer);
+    settleTimer = setTimeout(rasterize, 160);
   }
-  const wrap = $('#world-map-wrap');
-  if (wrap) {
-    wrap.classList.toggle('zoom1', view.k >= 1.35);
-    wrap.classList.toggle('zoom2', view.k >= 2.3);
-  }
+}
+function rasterize() {
+  clearTimeout(settleTimer);
+  if (!state || !baseCanvas) return;
+  clampView();
+  const [W, H] = stageSize();
+  renderedView = { cx: view.cx, cy: view.cy, k: view.k, W, H };
+  const pan = $('#world-pan');
+  if (pan) pan.style.transform = '';
+  baseSig = ''; labelSig = '';
+  drawBase(); drawLabels();
+  // 重栅格化后签名与 updateDynamic 对齐，避免紧接着重复绘制
+  const conflictsKey = (Array.isArray(state.conflicts) ? state.conflicts : [])
+    .map((c) => `${c.a}|${c.b}|${c.territoryId}`).join(';');
+  baseSig = [TERRITORIES.map((t) => state.owners[t.id]).join(','), selected,
+    attackTarget, mode, state.player, state.spectating, conflictsKey, getLang()].join('#');
+  labelSig = [TERRITORIES.map((t) => state.troops[t.id]).join(','),
+    TERRITORIES.map((t) => markerOf(t.id)).join(','), conflictsKey,
+    state.player, state.spectating, getLang(), view.k.toFixed(2)].join('#');
 }
 function requestApplyView() {
   if (viewRaf) return;
@@ -1984,12 +2528,7 @@ function screenToMap(clientX, clientY) {
     view.cy + (clientY - rect.top - rect.height / 2) / sc,
   ];
 }
-let zoomSettleTimer = null;
-function settleZoom() {
-  clearTimeout(zoomSettleTimer);
-  applyView._sizeK = view.k;
-  applyView();
-}
+function settleZoom() { rasterize(); }
 function zoomAt(clientX, clientY, factor) {
   const [mx, my] = screenToMap(clientX, clientY);
   view.k = Math.min(4.6, Math.max(0.62, view.k * factor));
@@ -1998,13 +2537,12 @@ function zoomAt(clientX, clientY, factor) {
   view.cx = mx - (clientX - rect.left - rect.width / 2) / sc;
   view.cy = my - (clientY - rect.top - rect.height / 2) / sc;
   requestApplyView();
-  clearTimeout(zoomSettleTimer);
-  zoomSettleTimer = setTimeout(settleZoom, 180);
 }
 function zoom(factor) {
   zoomAt(innerWidth / 2, innerHeight / 2, factor);
   settleZoom();
 }
+
 
 function wireGame() {
   $('#world-back').addEventListener('click', () => {
@@ -2013,6 +2551,13 @@ function wireGame() {
     hooks.showView('home');
   });
   $('#world-change').addEventListener('click', () => { state = null; renderSetup(); });
+  const surrenderBtn = $('#world-surrender');
+  if (surrenderBtn) surrenderBtn.addEventListener('click', () => { sound.play('select'); openSurrenderModal(); });
+  const restartBtn = $('#world-restart');
+  if (restartBtn) restartBtn.addEventListener('click', () => {
+    const me = (state.surrendered && state.surrendered.faction) || state.player;
+    startGame(me, state.level, Date.now() % 2147483647);
+  });
   $('#world-rules-btn').addEventListener('click', () => {
     const slot = $('#world-rules-slot');
     if (!slot) return;
@@ -2066,18 +2611,16 @@ function wireGame() {
     }
   }
 
-  const svg = $('#world-map');
-  if (svg) {
+  const wrap = $('#world-map-wrap');
+  if (wrap) {
     const pointers = new Map();
     let drag = null; let pinch = null; let inertiaRaf = 0;
+    let hoverRaf = 0; let hoverEvt = null;
     const stopInertia = () => { if (inertiaRaf) cancelAnimationFrame(inertiaRaf); inertiaRaf = 0; };
-    svg.addEventListener('pointerdown', (e) => {
+    wrap.addEventListener('pointerdown', (e) => {
       stopInertia();
-      // setPointerCapture 后 pointerup 的 target 会变成 svg 本身，
-      // 先记下按下时的领地，松手未拖拽时按它处理点选。
-      const g0 = e.target.closest && e.target.closest('[data-terr]');
-      svg.dataset.downTerr = g0 ? g0.dataset.terr : '';
-      svg.setPointerCapture && e.pointerId != null && svg.setPointerCapture(e.pointerId);
+      wrap.dataset.downTerr = territoryAt(e.clientX, e.clientY) || '';
+      try { wrap.setPointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (pointers.size === 1) {
         drag = { x: e.clientX, y: e.clientY, cx: view.cx, cy: view.cy, moved: false,
@@ -2090,12 +2633,19 @@ function wireGame() {
         hideTooltip();
       }
     });
-    svg.addEventListener('pointermove', (e) => {
-      // 悬停介绍（鼠标、未拖拽时；rAF 节流）
+    wrap.addEventListener('pointermove', (e) => {
+      // 悬停介绍（鼠标、未拖拽时；rAF 节流 + Canvas 命中测试）
       if (e.pointerType === 'mouse' && pointers.size === 0) {
-        const g = e.target.closest && e.target.closest('[data-terr]');
-        if (g) showTooltip(g.dataset.terr, e.clientX, e.clientY);
-        else hideTooltip();
+        hoverEvt = e;
+        if (!hoverRaf) {
+          hoverRaf = requestAnimationFrame(() => {
+            hoverRaf = 0;
+            if (!hoverEvt) return;
+            const id = territoryAt(hoverEvt.clientX, hoverEvt.clientY);
+            if (id) showTooltip(id, hoverEvt.clientX, hoverEvt.clientY);
+            else hideTooltip();
+          });
+        }
         return;
       }
       if (!pointers.has(e.pointerId)) return;
@@ -2119,13 +2669,13 @@ function wireGame() {
         view.cx = drag.cx - dx / sc; view.cy = drag.cy - dy / sc;
         const now = performance.now();
         const dt = Math.max(1, now - drag.lastT);
-        drag.vx = (e.clientX - drag.lastX) / dt; // px/ms
+        drag.vx = (e.clientX - drag.lastX) / dt;
         drag.vy = (e.clientY - drag.lastY) / dt;
         drag.lastT = now; drag.lastX = e.clientX; drag.lastY = e.clientY;
         requestApplyView();
       }
     });
-    svg.addEventListener('pointerleave', hideTooltip);
+    wrap.addEventListener('pointerleave', hideTooltip);
     const endPointer = (e) => {
       const wasDrag = drag && drag.moved;
       const vel = drag ? { vx: drag.vx, vy: drag.vy } : null;
@@ -2133,7 +2683,6 @@ function wireGame() {
       if (pointers.size < 2) pinch = null;
       if (pointers.size === 0) drag = null;
       if (wasDrag) {
-        // 拖拽惯性：松手后按速度滑行衰减
         if (vel && Math.hypot(vel.vx, vel.vy) > 0.12) {
           let { vx, vy } = vel; let last = performance.now();
           const glide = (now) => {
@@ -2149,8 +2698,8 @@ function wireGame() {
         }
         return;
       }
-      if (!state || state.phase !== 'playing' || defeatModalOpen) return;
-      const terrId = svg.dataset.downTerr;
+      if (!state || state.phase !== 'playing' || defeatModalOpen || surrenderModalOpen) return;
+      const terrId = wrap.dataset.downTerr;
       if (!terrId) {
         if (panelOpen && e.pointerType !== 'mouse') closePanel('outside-tap');
         hideTooltip();
@@ -2158,9 +2707,9 @@ function wireGame() {
       }
       onTerritoryClick(terrId, e);
     };
-    svg.addEventListener('pointerup', endPointer);
-    svg.addEventListener('pointercancel', endPointer);
-    svg.addEventListener('wheel', (e) => {
+    wrap.addEventListener('pointerup', endPointer);
+    wrap.addEventListener('pointercancel', endPointer);
+    wrap.addEventListener('wheel', (e) => {
       e.preventDefault();
       zoomAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.16 : 0.86);
     }, { passive: false });

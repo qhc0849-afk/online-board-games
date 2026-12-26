@@ -16,6 +16,11 @@
 // （state.era，1–6 年相对和平，AI 克制大国间开战）与贸易战/科技战、
 // 世界和平胜利（state.result.kind='peace'）、活跃冲突对 state.conflicts
 // 供 UI 悬浮对仗标识。全部向后兼容：旧 state 缺新字段时 clone 补默认值。
+// 投降与核打击加强（2026-12-26 晚）：玩家可 applyAction type:'surrender'
+// 投降（全部领土中立化、关系解除、转入观战，AI 永不投降）；核打击
+// 驻军消灭约 92%、基建清零、辐射 60 月、邻近领地 fallout 波及、被打击
+// 国家整体预备队/士气/收入惩罚（state.fallout / state.nukeShock），
+// 数值集中在 NUKE_EFFECTS / SURRENDER_RULES 常量。
 
 export const WORLD_START_YEAR = 2026;
 export const WORLD_END_YEAR = 2045;
@@ -150,8 +155,51 @@ export const NAVY_COST = 14; export const NAVY_MONTHS = 4; export const NAVY_MAX
 export const BLOCKADE_MONTHS = 6; export const NAVY_COOLDOWN = 3;
 export const LANDING_RANGE = 3;     // 登陆航程（跳数，非相邻的沿海目标）
 export const NUKE_COST = 32; export const NUKE_MONTHS = 12; export const NUKE_MAX = 3;
-export const NUKE_TECH_REQ = 3; export const NUKE_COOLDOWN = 12;
-export const RADIATION_MONTHS = 24; export const SANCTION_MONTHS = 12;
+export const NUKE_TECH_REQ = 3; export const NUKE_COOLDOWN = 18; // 发射冷却拉长防连刷
+export const RADIATION_MONTHS = 60; export const SANCTION_MONTHS = 18;
+// 核打击效果（集中可调，2026-12-26 加强）：目标驻军只剩约 8%（消灭
+// 约 92%）、基建清零、辐射区持续 60 个月（该地收入归零、防守 ×0.55、
+// 增兵效率减半、起义风险大升）；相邻领地 fallout 波及 24 个月（驻军
+// 损失 30%、基建 -1 级、收入减半、防守 ×0.85，含中立与打击方自己
+// 的邻地）；被打击国家整体 18 个月「核冲击」：预备队当场损失 35%，
+// 期间收入 ×0.75、进攻 ×0.80、防守 ×0.85、全境起义风险上升。打击方
+// 仍招全球敌意 + 18 个月制裁（收入 ×0.82）。门槛不变：科技 Lv.3、
+// 研发 32 预备队/12 个月、库存 ≤3、发射冷却 18 个月，AI 使用克制
+// （绝境或世界大战中高意愿性格小概率，见 aiThink）。
+export const NUKE_EFFECTS = {
+  targetSurviveRate: 0.08,      // 目标驻军存活率（消灭约 92%）
+  radiationMonths: RADIATION_MONTHS,
+  radiationDefenseMult: 0.55,
+  radiationReinforceRate: 0.5,  // 辐射区增兵效率（驻军恢复受限）
+  radiationUnrest: 2.5,
+  falloutMonths: 24,
+  falloutTroopLossRate: 0.30,   // 邻近领地驻军损失率
+  falloutInfraLoss: 1,          // 邻近领地基建损失级数
+  falloutIncomeMult: 0.5,       // 邻近领地收入倍率
+  falloutDefenseMult: 0.85,
+  falloutReinforceRate: 0.75,
+  falloutUnrest: 1.0,
+  shockMonths: 18,              // 被打击国家整体惩罚持续（月）
+  shockReserveLossRate: 0.35,   // 预备队当场损失率
+  shockIncomeMult: 0.75,
+  shockAttackMult: 0.80,        // 士气崩溃：进攻惩罚
+  shockDefenseMult: 0.85,       // 士气崩溃：防守惩罚
+  shockUnrest: 0.7,
+  sanctionMonths: SANCTION_MONTHS,
+  sanctionIncomeMult: 0.82,     // 打击方制裁收入倍率
+};
+// 投降规则（集中可调）：仅真人玩家当前操控的势力可投降，AI 永不投降。
+// 投降后全部领土转为中立：驻军解散大部，余部转为中立地方武装（保留
+// 约 25%，每块下限 1、上限 6）；基建降 1 级保留；预备队清零，空军/
+// 海军/核弹头解散，在建队列取消；同盟/停战/贸易/记恨/交战/封锁等
+// 关系全部解除。玩家操控结束、转入观战（不可再换势力），事件史记
+// 「X投降」大事件，结算评析带投降结局标记。
+export const SURRENDER_RULES = {
+  garrisonKeepRate: 0.25,
+  garrisonMin: 1,
+  garrisonMax: 6,
+  infraLoss: 1,
+};
 // 结盟（沙盘大改）：提议花外交筹备费，被拒退大半；每势力盟友上限防超级集团；
 // 被拒/解除后同对冷却；盟友贸易收益加成、共同防御增援（见 resolveAttack）。
 export const ALLY_COST = 3;
@@ -379,7 +427,7 @@ export function emptyWorldStats() {
     trade: 0, truce: 0, truceRefused: 0,
     ally: 0, allyRefused: 0, breakAlliance: 0, tradeWar: 0, techWar: 0,
     invest: 0, tech: 0, buildAir: 0, buildNavy: 0, researchNuke: 0,
-    reinforce: 0, reinforceTroops: 0, defeatsInflicted: 0,
+    reinforce: 0, reinforceTroops: 0, defeatsInflicted: 0, surrender: 0,
   };
 }
 function clone(state) {
@@ -402,6 +450,11 @@ function clone(state) {
     occupiedSince: { ...(state.occupiedSince || {}) },
     blockades: Object.fromEntries(Object.entries(state.blockades || {}).map(([k, v]) => [k, { ...v }])),
     radiation: { ...(state.radiation || {}) },
+    fallout: { ...(state.fallout || {}) },
+    nukeShock: { ...(state.nukeShock || {}) },
+    surrendered: state.surrendered ? { ...state.surrendered,
+      lands: (state.surrendered.lands || []).slice() } : null,
+    playerSurrendered: !!state.playerSurrendered,
     sanctions: { ...(state.sanctions || {}) },
     wars: { ...(state.wars || {}) },
     grudges: { ...(state.grudges || {}) },
@@ -480,7 +533,8 @@ export function createWorldGame(options = {}) {
     owners, troops, infra, tech, reserves,
     truces: {}, hostility: {}, tradeCd: {}, tradeCount,
     extraFactions: {}, air, navy, nukes, pending: [], cooldowns: {},
-    occupiedSince, blockades: {}, radiation: {}, sanctions: {},
+    occupiedSince, blockades: {}, radiation: {}, fallout: {}, nukeShock: {},
+    surrendered: null, playerSurrendered: false, sanctions: {},
     wars: {}, grudges: {}, tradePartners: {}, defeated: {}, nextThink,
     depression: null, lastDepressionTick: -999,
     worldWar: null, worldWarCount: 0, lastWorldWarEndTick: -999,
@@ -541,6 +595,21 @@ export function terrDistance(fromId, toId, maxDist = 99) {
   const d = DIST[fromId] && DIST[fromId][toId];
   return d == null || d > maxDist ? Infinity : d;
 }
+/** 领地是否在核辐射区内（state.radiation 存截止 tick，含当月）。 */
+export function radiationActive(state, terrId) {
+  return !!(state.radiation && state.radiation[terrId] != null
+    && state.tick <= state.radiation[terrId]);
+}
+/** 领地是否受邻近核打击 fallout 波及（state.fallout 存截止 tick）。 */
+export function falloutActive(state, terrId) {
+  return !!(state.fallout && state.fallout[terrId] != null
+    && state.tick <= state.fallout[terrId]);
+}
+/** 势力是否处于被核打击后的整体冲击期（士气/收入惩罚，含当月）。 */
+export function nukeShockActive(state, faction) {
+  return !!(state.nukeShock && state.nukeShock[faction] != null
+    && state.tick <= state.nukeShock[faction]);
+}
 function depressionMult(state, faction) {
   const dep = state.depression;
   if (!dep) return 1;
@@ -556,9 +625,11 @@ export function incomeFor(state, faction) {
   if (!ids.length) return 0;
   let base = 0;
   for (const id of ids) {
-    if (state.radiation && state.radiation[id] != null && state.tick <= state.radiation[id]) continue;
+    if (radiationActive(state, id)) continue; // 辐射区收入归零（60 个月）
     if (state.blockades && state.blockades[id] && state.tick <= state.blockades[id].untilTick) continue;
-    base += TERRITORY_BY_ID[id].income + (state.infra[id] || 0);
+    let contribution = TERRITORY_BY_ID[id].income + (state.infra[id] || 0);
+    if (falloutActive(state, id)) contribution *= NUKE_EFFECTS.falloutIncomeMult;
+    base += contribution;
   }
   base += Math.floor(ids.length / 3);
   const info = factionInfo(state, faction);
@@ -579,7 +650,10 @@ export function incomeFor(state, faction) {
   }
   base = Math.round(base * depressionMult(state, faction));
   if (state.sanctions && state.sanctions[faction] != null && state.tick <= state.sanctions[faction]) {
-    base = Math.round(base * 0.85);
+    base = Math.round(base * NUKE_EFFECTS.sanctionIncomeMult);
+  }
+  if (nukeShockActive(state, faction)) {
+    base = Math.round(base * NUKE_EFFECTS.shockIncomeMult); // 被核打击国家整体收入惩罚
   }
   const embargo = state.embargoes && state.embargoes[faction];
   if (embargo && state.tick <= embargo.untilTick) {
@@ -597,6 +671,7 @@ function attackMod(state, faction, targetId) {
   if (trait === 'archipelago' && isCoastal(targetId)) m += 0.15;
   if (state.depression && state.depression.phase === 'crash'
     && state.depression.affected.includes(faction)) m *= 0.85; // 萧条战斗力下降
+  if (nukeShockActive(state, faction)) m *= NUKE_EFFECTS.shockAttackMult; // 核冲击士气崩溃
   return m;
 }
 function defenseMod(state, faction, terrId) {
@@ -613,7 +688,9 @@ function defenseMod(state, faction, terrId) {
   if (faction === state.player && !state.spectating) m *= PLAYER_DEFENSE_BONUS[state.level - 1];
   if (state.depression && state.depression.phase === 'crash'
     && state.depression.affected.includes(faction)) m *= 0.85;
-  if (state.radiation && state.radiation[terrId] != null && state.tick <= state.radiation[terrId]) m *= 0.7;
+  if (nukeShockActive(state, faction)) m *= NUKE_EFFECTS.shockDefenseMult;
+  if (radiationActive(state, terrId)) m *= NUKE_EFFECTS.radiationDefenseMult;
+  else if (falloutActive(state, terrId)) m *= NUKE_EFFECTS.falloutDefenseMult;
   return m;
 }
 
@@ -1033,9 +1110,96 @@ function resolveAttack(s, actor, from, to, send, powerMult, via) {
 }
 
 /**
+ * 玩家投降（type:'surrender'，仅真人当前操控势力，AI 永不投降）：
+ * 全部领土转为中立（驻军解散大部、余部为中立地方武装 1–6 兵，基建
+ * 降 1 级保留），预备队清零、空海核解散、在建队列取消，同盟/停战/
+ * 贸易/记恨/交战/封锁关系全部解除；登记 defeated（surrendered:true）
+ * 与 state.surrendered，玩家转入观战且不可再换势力。事件史记大事件
+ * 「X投降」（kind:'surrender', major:true，供 UI 大字呈现）。
+ * 失败原因：finished（已终局）/ alreadySurrendered（重复投降）/
+ * notPlayer（非玩家操控势力，含旁观期）/ defeated（已战败无领土）。
+ */
+function surrenderAction(state, actor) {
+  const fail = (reason) => ({ state, ok: false, reason, event: null });
+  if (state.surrendered) return fail('alreadySurrendered');
+  if (!factionInfo(state, actor) || actor === NEUTRAL) return fail('actor');
+  if (actor !== state.player || state.spectating) return fail('notPlayer');
+  const lands = territoriesOf(state, actor).slice();
+  if (!lands.length || (state.defeated && state.defeated[actor])) return fail('defeated');
+  const s = clone(state);
+  const info = factionInfo(s, actor);
+  let troopsBefore = 0; let troopsKept = 0;
+  s.owners = { ...s.owners };
+  for (const id of lands) {
+    troopsBefore += s.troops[id];
+    const kept = Math.max(SURRENDER_RULES.garrisonMin,
+      Math.min(SURRENDER_RULES.garrisonMax,
+        Math.ceil(s.troops[id] * SURRENDER_RULES.garrisonKeepRate)));
+    s.owners[id] = NEUTRAL;
+    s.troops[id] = kept;
+    troopsKept += kept;
+    s.infra[id] = Math.max(0, (s.infra[id] || 0) - SURRENDER_RULES.infraLoss);
+    s.occupiedSince[id] = -999; // 中立化后视为长期中立地
+    delete s.blockades[id];
+  }
+  const reservesLost = Math.floor(s.reserves[actor] || 0);
+  s.reserves[actor] = 0;
+  s.air[actor] = 0; s.navy[actor] = 0; s.nukes[actor] = 0;
+  s.pending = s.pending.filter((p) => p.faction !== actor);
+  // 关系全部解除：同盟（对称）、停战/贸易/记恨/交战/敌意（双边表）、
+  // 贸易战封锁（对内对外）、制裁/核冲击/科技封锁、冲突对、相关冷却。
+  for (const ally of (s.alliances[actor] || [])) {
+    if (s.alliances[ally]) s.alliances[ally] = s.alliances[ally].filter((x) => x !== actor);
+  }
+  s.alliances[actor] = [];
+  for (const table of [s.truces, s.tradeCd, s.tradePartners, s.grudges,
+    s.wars, s.hostility, s.allianceSince, s.allianceCd]) {
+    for (const key of Object.keys(table)) {
+      if (key.split('|').includes(actor)) delete table[key];
+    }
+  }
+  for (const [id, emb] of Object.entries(s.embargoes)) {
+    if (id === actor || emb.by === actor) delete s.embargoes[id];
+  }
+  for (const [id, blk] of Object.entries(s.blockades)) {
+    if (blk.by === actor) delete s.blockades[id];
+  }
+  delete s.sanctions[actor];
+  delete s.nukeShock[actor];
+  delete s.techDelay[actor];
+  s.conflicts = (s.conflicts || []).filter((c) => c.a !== actor && c.b !== actor);
+  for (const key of Object.keys(s.cooldowns)) {
+    if (key.startsWith(`${actor}|`)) delete s.cooldowns[key];
+  }
+  // 终局/观战标记：操控结束，转入观战看 AI 打完结算（不可换势力）。
+  s.surrendered = { faction: actor, tick: s.tick, year: s.year,
+    month: s.month + 1, lands: lands.slice(), landCount: lands.length };
+  s.playerSurrendered = true;
+  s.playerDefeated = true;
+  s.spectating = true;
+  s.spectateSinceTick = s.tick;
+  s.defeated[actor] = { tick: s.tick, year: s.year, month: s.month + 1,
+    by: null, surrendered: true };
+  if (s.era && s.era.kind === 'peace') s.era.defeats = (s.era.defeats || 0) + 1;
+  const ev = namedEvent('surrender', `${info.zh}投降`, `${info.en} Surrenders`, {
+    major: true, surrendered: actor, actor, lands: lands.slice(),
+    landCount: lands.length,
+    descZh: `${info.zh}宣布投降，全部 ${lands.length} 块领土转为中立，军队解散。`,
+    descEn: `${info.en} surrenders: all ${lands.length} territories become neutral and its forces disband.`,
+  });
+  recordEvents(s, [ev], { actor, against: null, major: true,
+    surrendered: actor, landCount: lands.length });
+  return { state: s, ok: true, event: { type: 'surrender', actor,
+    amount: lands.length, lands: lands.slice(), landCount: lands.length,
+    troopsDisbanded: troopsBefore - troopsKept, reservesLost,
+    surrendered: true, spectating: true, eventNames: [ev] } };
+}
+
+/**
  * 统一动作入口。action: { type, actor, from?, to?, partner?, amount? }
  * type: reinforce | attack | trade | invest | truce | tech |
- *       buildAir | buildNavy | researchNuke | airstrike | blockade | landing | nukeLaunch
+ *       buildAir | buildNavy | researchNuke | airstrike | blockade | landing | nukeLaunch |
+ *       ally | breakAlliance | tradeWar | techWar | surrender
  * invest/tech/buildAir/buildNavy/researchNuke 进入建造/研究队列，tickWorld 到期完成。
  * 返回 { state, ok, reason?, event }；非法动作 ok:false 且不改状态
  *（停战被拒是 ok:true 但 accepted:false 并收一半费用）。
@@ -1044,6 +1208,7 @@ function applyActionInner(state, action) {
   const fail = (reason) => ({ state, ok: false, reason, event: null });
   if (state.phase !== 'playing') return fail('finished');
   const { type, actor } = action || {};
+  if (type === 'surrender') return surrenderAction(state, actor);
   if (!factionInfo(state, actor) || actor === NEUTRAL || !territoriesOf(state, actor).length) return fail('actor');
 
   if (type === 'reinforce') {
@@ -1053,8 +1218,13 @@ function applyActionInner(state, action) {
     if (!amount) return fail('amount');
     const s = clone(state);
     s.reserves[actor] -= amount;
-    s.troops[to] += amount;
-    return { state: s, ok: true, event: { type, actor, to, amount, eventNames: [] } };
+    // 辐射区/fallout 区驻军恢复受限：预备队照扣，实际入驻打折。
+    const rate = radiationActive(s, to) ? NUKE_EFFECTS.radiationReinforceRate
+      : falloutActive(s, to) ? NUKE_EFFECTS.falloutReinforceRate : 1;
+    const added = rate >= 1 ? amount : Math.max(1, Math.ceil(amount * rate));
+    s.troops[to] += added;
+    return { state: s, ok: true, event: { type, actor, to, amount, added,
+      wasted: amount - added, eventNames: [] } };
   }
 
   if (type === 'attack') {
@@ -1172,20 +1342,51 @@ function applyActionInner(state, action) {
     if ((state.nukes[actor] || 0) < 1) return fail('noNuke');
     if (!cdReady(state, `${actor}|nuke`)) return fail('cooldown');
     const s = clone(state);
+    const fx = NUKE_EFFECTS;
+    const victimIncomeBefore = incomeFor(s, defFaction);
     s.nukes[actor] -= 1;
     s.cooldowns[`${actor}|nuke`] = s.tick + NUKE_COOLDOWN;
     const from = territoriesOf(s, actor)[0];
+    // 目标领地：驻军消灭约 92%、基建清零、辐射 60 个月。
     const before = s.troops[to];
-    s.troops[to] = Math.max(1, Math.floor(before * 0.2));
+    s.troops[to] = Math.max(1, Math.floor(before * fx.targetSurviveRate));
+    const infraLoss = s.infra[to] || 0;
     s.infra[to] = 0;
-    s.radiation[to] = s.tick + RADIATION_MONTHS;
-    s.sanctions[actor] = s.tick + SANCTION_MONTHS;
+    s.radiation[to] = s.tick + fx.radiationMonths;
+    delete s.fallout[to];
+    // 邻近领地 fallout 波及（不分归属，含中立与打击方自己的邻地）：
+    // 驻军损失 30%、基建 -1 级、24 个月收入减半/防守打折。
+    const neighborLosses = [];
+    let neighborTroopsLoss = 0;
+    for (const nb of ADJACENCY[to]) {
+      const nbBefore = s.troops[nb];
+      s.troops[nb] = Math.max(1, nbBefore - Math.floor(nbBefore * fx.falloutTroopLossRate));
+      const nbInfraLoss = Math.min(fx.falloutInfraLoss, s.infra[nb] || 0);
+      s.infra[nb] = (s.infra[nb] || 0) - nbInfraLoss;
+      if (!radiationActive(s, nb)) {
+        s.fallout[nb] = Math.max(s.fallout[nb] || 0, s.tick + fx.falloutMonths);
+      }
+      const loss = nbBefore - s.troops[nb];
+      neighborTroopsLoss += loss;
+      neighborLosses.push({ id: nb, owner: s.owners[nb],
+        troopsLoss: loss, infraLoss: nbInfraLoss });
+    }
+    // 被打击国家整体：预备队损失 35% + 18 个月核冲击（收入/攻防惩罚）。
+    const reservesLoss = Math.floor((s.reserves[defFaction] || 0) * fx.shockReserveLossRate);
+    s.reserves[defFaction] = (s.reserves[defFaction] || 0) - reservesLoss;
+    s.nukeShock[defFaction] = Math.max(s.nukeShock[defFaction] || 0, s.tick + fx.shockMonths);
+    s.sanctions[actor] = s.tick + fx.sanctionMonths;
+    const victimIncomeAfter = incomeFor(s, defFaction);
     const terr = TERRITORY_BY_ID[to];
     const aInfo = factionInfo(s, actor);
+    const defenderLoss = before - s.troops[to];
     const eventNames = [namedEvent('nuke',
-      `${aInfo.zh}核打击${terr.zh}事件`, `${aInfo.en} Nuclear Strike on ${terr.en} Incident`,
-      { incident: true, actor, against: defFaction, to })];
-    recordEvents(s, eventNames, { actor, against: defFaction, to });
+      `${aInfo.zh}核打击${terr.zh}事件（驻军-${defenderLoss}、基建清零、邻近波及-${neighborTroopsLoss}）`,
+      `${aInfo.en} Nuclear Strike on ${terr.en} Incident (garrison -${defenderLoss}, infrastructure wiped out, fallout -${neighborTroopsLoss} nearby)`,
+      { incident: true, major: true, actor, against: defFaction, to,
+        defenderLoss, neighborTroopsLoss, reservesLoss })];
+    recordEvents(s, eventNames, { actor, against: defFaction, to, major: true,
+      defenderLoss, neighborTroopsLoss, reservesLoss });
     for (const f of aliveFactions(s)) {
       if (f.id === actor) continue;
       s.hostility[pairKey(actor, f.id)] = s.year;
@@ -1196,7 +1397,12 @@ function applyActionInner(state, action) {
     const wwEv = maybeDeclareWorldWar(s, eventNames[0]);
     if (wwEv) eventNames.push(wwEv);
     return { state: s, ok: true, event: { type, actor, from, to, against: defFaction,
-      amount: before - s.troops[to], defenderLoss: before - s.troops[to], eventNames } };
+      amount: defenderLoss, defenderLoss,
+      targetTroopsBefore: before, targetTroopsAfter: s.troops[to],
+      infraLoss, neighborLosses, neighborTroopsLoss, reservesLoss,
+      radiationMonths: fx.radiationMonths, falloutMonths: fx.falloutMonths,
+      shockMonths: fx.shockMonths, sanctionMonths: fx.sanctionMonths,
+      victimIncomeBefore, victimIncomeAfter, eventNames } };
   }
 
   if (type === 'buildAir' || type === 'buildNavy' || type === 'researchNuke'
@@ -1476,7 +1682,8 @@ export function applyAction(state, action) {
 
 export function reinforce(state, terrId, n) {
   const r = applyAction(state, { type: 'reinforce', actor: state.player, to: terrId, amount: n });
-  return { state: r.state, ok: r.ok, amount: r.ok ? r.event.amount : 0, event: r.event };
+  return { state: r.state, ok: r.ok, amount: r.ok ? r.event.amount : 0,
+    added: r.ok ? r.event.added : 0, event: r.event };
 }
 export function attack(state, fromId, toId, commit) {
   const actor = state.owners[fromId];
@@ -1549,8 +1756,11 @@ export function worldStatus(state) {
       result: { kind: 'yearLimit', winner: ranked[0].id, tick: state.tick } };
   }
   // 玩家战败不再直接终局：UI 弹旁观/换势力选择，时间可继续。
+  // 玩家投降则操控结束、只可观战（playerSurrendered 标记）。
   return { phase: 'playing', winner: null, reason: '',
-    playerDefeated: territoriesOf(state, state.player).length === 0 };
+    playerDefeated: territoriesOf(state, state.player).length === 0,
+    playerSurrendered: !!state.surrendered,
+    surrendered: state.surrendered || null };
 }
 export function settle(state) {
   const st = worldStatus(state);
@@ -1564,8 +1774,9 @@ export function settle(state) {
   }
   return state;
 }
-/** 玩家战败后换一个存活势力继续操控。 */
+/** 玩家战败后换一个存活势力继续操控（投降后操控结束，不可换势力）。 */
 export function switchPlayer(state, factionId) {
+  if (state.surrendered) return { state, ok: false, reason: 'surrendered' };
   if (!factionInfo(state, factionId) || factionId === NEUTRAL) return { state, ok: false };
   if (!territoriesOf(state, factionId).length) return { state, ok: false };
   const s = clone(state);
@@ -1745,7 +1956,9 @@ export function unrestScore(s, terrId) {
   }
   const capitalTerr = TERRITORIES.find((t) => t.capitalOf === owner);
   if (capitalTerr && s.owners[capitalTerr.id] !== owner) score += 0.8; // 被占领方亡国之痛
-  if (s.radiation[terrId] != null && s.tick <= s.radiation[terrId]) score += 1.5;
+  if (radiationActive(s, terrId)) score += NUKE_EFFECTS.radiationUnrest;
+  else if (falloutActive(s, terrId)) score += NUKE_EFFECTS.falloutUnrest;
+  if (nukeShockActive(s, owner)) score += NUKE_EFFECTS.shockUnrest; // 被核国家全境动荡
   if (TERRITORY_BY_ID[terrId].capital) score -= 2;
   if (s.era && s.era.kind === 'peace') score *= 0.55; // 和平期克制
   return score;
@@ -1937,17 +2150,20 @@ function aiThink(s, faction, reports) {
       amount: reinforced.reduce((sum, x) => sum + x.amount, 0),
       targets: reinforced, eventNames: [] });
   }
-  // 5) 核打击：克制——绝境或世界大战中高意愿性格才小概率使用
+  // 5) 核打击：克制——绝境或世界大战中高意愿性格才小概率使用；
+  //    fallout 会波及自家邻地（驻军>=8）时放弃，避免伤敌一千自损八百。
   if ((s.nukes[faction] || 0) > 0 && cdReady(s, `${faction}|nuke`)) {
     const enemies = allFactions(s).map((f) => f.id).filter((id) => id !== faction
       && territoriesOf(s, id).length
       && (s.wars[pairKey(faction, id)] != null && s.tick - s.wars[pairKey(faction, id)] <= 12));
     const wantNuke = !peaceEra && (desperate || (s.worldWar && pers.nuke >= 0.45));
-    if (enemies.length && wantNuke && nextRand(s) < 0.04 + pers.nuke * 0.08) {
+    if (enemies.length && wantNuke && nextRand(s) < 0.03 + pers.nuke * 0.06) {
       const targetFaction = enemies.sort((a, b) => totalTroops(s, b) - totalTroops(s, a))[0];
       const target = territoriesOf(s, targetFaction).slice()
         .sort((a, b) => s.troops[b] - s.troops[a])[0];
-      doAction({ type: 'nukeLaunch', to: target });
+      const selfFallout = ADJACENCY[target].some((nb) =>
+        s.owners[nb] === faction && s.troops[nb] >= 8);
+      if (!selfFallout) doAction({ type: 'nukeLaunch', to: target });
     }
   }
   // 6) 空袭/封锁：交战中优先削弱敌边境与港口
@@ -2190,7 +2406,7 @@ const REVIEW_LEVEL_NAMES = {
   en: ['', 'Clueless', 'NPC', 'Pro', 'Master', 'Legend'],
 };
 const REVIEW_EVENT_PRIORITY = {
-  worldwar: 0, depression: 1, nuke: 2, defeat: 3, formalize: 4,
+  worldwar: 0, depression: 1, nuke: 2, surrender: 3, defeat: 3, formalize: 4,
   worldwarEnd: 5, depressionWarn: 6, uprising: 7, capital: 8,
   peaceEraStart: 9, peaceEraEnd: 10, alliance: 11, allianceBreak: 12,
   battle: 13, incident: 14, hub: 15, truce: 16, tradeWar: 17, techWar: 18,
@@ -2204,6 +2420,7 @@ export function worldReviewData(state) {
     troops: totalTroops(state, f.id),
     alive: territoriesOf(state, f.id).length > 0,
     defeated: (state.defeated && state.defeated[f.id]) || null,
+    surrendered: !!(state.surrendered && state.surrendered.faction === f.id),
   })).sort((a, b) => b.lands - a.lands || b.troops - a.troops);
   const me = ranked.find((r) => r.id === state.player) || null;
   const winner = ranked.find((r) => r.id === state.winner) || ranked[0] || null;
@@ -2236,6 +2453,8 @@ export function worldReviewData(state) {
   return {
     player: state.player, winner: state.winner, reason: state.reason || '',
     spectating: !!state.spectating, won, level: state.level,
+    surrendered: state.surrendered ? { ...state.surrendered } : null,
+    playerSurrendered: !!state.surrendered,
     endYear: Math.min(state.year, WORLD_END_YEAR),
     endMonth: state.year > WORLD_END_YEAR ? 12 : state.month + 1,
     ticks: state.tick,
@@ -2282,8 +2501,8 @@ export function buildWorldReviewPrompt(state, lang = 'zh') {
   const name = (id) => reviewName(state, id, lang);
   const h = d.human;
   const rankLine = d.ranked.map((r, i) => en
-    ? `${i + 1}. ${name(r.id)} ${r.lands} lands/${r.troops} troops${r.alive ? '' : ' (defeated)'}`
-    : `${i + 1}. ${name(r.id)} ${r.lands}领地/${r.troops}兵${r.alive ? '' : '（已灭亡）'}`).join(en ? '; ' : '；');
+    ? `${i + 1}. ${name(r.id)} ${r.lands} lands/${r.troops} troops${r.surrendered ? ' (surrendered)' : r.alive ? '' : ' (defeated)'}`
+    : `${i + 1}. ${name(r.id)} ${r.lands}领地/${r.troops}兵${r.surrendered ? '（已投降）' : r.alive ? '' : '（已灭亡）'}`).join(en ? '; ' : '；');
   const eventLine = d.majorEvents.length
     ? d.majorEvents.map((e) => `${e.year}/${e.month} ${en ? e.en : e.zh}`).join(en ? '; ' : '；')
     : (en ? 'none recorded' : '无重大事件记录');
@@ -2291,6 +2510,9 @@ export function buildWorldReviewPrompt(state, lang = 'zh') {
   const result = d.peaceWin
     ? (en ? `The player achieved a World Peace Victory: a long era of peace with no great-power war, rank #${d.myRank} and peace contribution ${d.peaceContribution}.`
       : `玩家达成世界和平胜利：和平期长期持续、无大国战争，排名第 ${d.myRank}、和平贡献分 ${d.peaceContribution}。`)
+    : d.playerSurrendered
+    ? (en ? `The player surrendered in ${d.surrendered.month}/${d.surrendered.year} with ${d.surrendered.landCount} territories left, then spectated to the end; ${name(d.winner)} won. Judge the surrender decision in the review.`
+      : `玩家于 ${d.surrendered.year} 年 ${d.surrendered.month} 月主动投降（当时还剩 ${d.surrendered.landCount} 块领地），之后旁观到终局，${name(d.winner)}获胜。评析时要点评这次投降决定。`)
     : d.spectating
     ? (en ? `The player was defeated and spectated to the end; ${name(d.winner)} won.`
       : `玩家战败后旁观到终局，${name(d.winner)}获胜。`)
@@ -2410,6 +2632,9 @@ export function localWorldReview(state, lang = 'zh') {
     const open = d.peaceWin
       ? `Fair play, you smashed it — a World Peace Victory for ${name(d.player)}: rank #${d.myRank}/${d.totalFactions}, `
         + `${myLands} lands, peace contribution ${d.peaceContribution}, without a great-power war.`
+      : d.playerSurrendered
+      ? `You surrendered in ${d.surrendered.month}/${d.surrendered.year} with ${d.surrendered.landCount} territories left and spectated to the end: `
+        + `${name(d.winner)} took the game with ${winnerLands} lands, your ${name(d.player)} finished #${d.myRank}/${d.totalFactions}.`
       : d.spectating
       ? `Spectating to the end: ${name(d.winner)} took the game with ${winnerLands} lands, `
         + `while your ${name(d.player)} finished #${d.myRank}/${d.totalFactions} on ${myLands} lands.`
@@ -2438,6 +2663,8 @@ export function localWorldReview(state, lang = 'zh') {
   }
   const open = d.peaceWin
     ? `算你牛逼——${name(d.player)}达成世界和平胜利：第 ${d.myRank}/${d.totalFactions} 名、${myLands} 块领地、和平贡献分 ${d.peaceContribution}，不战而胜。`
+    : d.playerSurrendered
+    ? `你在 ${d.surrendered.year} 年 ${d.surrendered.month} 月选择投降（当时还剩 ${d.surrendered.landCount} 块领地），之后旁观到终局：${name(d.winner)}以 ${winnerLands} 块领地赢下这局，你的${name(d.player)}最终第 ${d.myRank}/${d.totalFactions} 名。投降保住了体面，但也提前交出了翻盘的机会。`
     : d.spectating
     ? `旁观到终局：${name(d.winner)}以 ${winnerLands} 块领地赢下这局，你的${name(d.player)}最终第 ${d.myRank}/${d.totalFactions} 名、剩 ${myLands} 块。`
     : d.won
