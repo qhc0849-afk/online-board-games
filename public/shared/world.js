@@ -11,6 +11,11 @@
 // （state.stats / state.humanStats），tickWorld 每年采样领地走势
 // （state.landHistory）；worldReviewData/buildWorldReviewPrompt/
 // localWorldReview 供结算页 AI 评析与本地兜底共用同一份本局数据。
+// 沙盘大改（2026-12-26 晚）：结盟系统（state.alliances 对称表、共同防御、
+// 盟友互不进攻）、战争期起义概率增大（unrestScore 战争因子）、和平期
+// （state.era，1–6 年相对和平，AI 克制大国间开战）与贸易战/科技战、
+// 世界和平胜利（state.result.kind='peace'）、活跃冲突对 state.conflicts
+// 供 UI 悬浮对仗标识。全部向后兼容：旧 state 缺新字段时 clone 补默认值。
 
 export const WORLD_START_YEAR = 2026;
 export const WORLD_END_YEAR = 2045;
@@ -116,11 +121,11 @@ export const AI_THINK_MONTHS = [7.0, 5.6, 4.6, 3.7, 3.0]; // AI 平均思考间�
 export const PLAYER_DEFENSE_BONUS = [1.35, 1.25, 1.16, 1.08, 1.02];
 export const PLAYER_ATTACK_BONUS = [1.08, 1.05, 1.02, 1.00, 0.98];
 export const PLAYER_INCOME_COMP = {
-  china: 1.06, usa: 1.08, russia: 1.02, eu: 0.82, india: 1.08, brazil: 1.08, japan: 1.45, au: 0.80,
-  canada: 1.45, uk: 1.30, turkey: 1.30, korea: 1.55, indonesia: 1.55, australia: 1.30,
+  china: 1.28, usa: 1.18, russia: 1.02, eu: 0.82, india: 1.22, brazil: 1.32, japan: 2.15, au: 0.80,
+  canada: 1.68, uk: 1.58, turkey: 1.30, korea: 1.78, indonesia: 1.95, australia: 1.72,
 };
 export const PLAYER_LEVEL_COMP = [1, 1, 1.06, 1.30, 1.45]; // L4/L5 补贴
-export const PLAYER_GARRISON_COMP = { china: 6, usa: 4, russia: 4, india: 3, japan: 12, brazil: 6,
+export const PLAYER_GARRISON_COMP = { china: 6, usa: 4, russia: 4, india: 3, japan: 18, brazil: 6,
   canada: 8, uk: 10, turkey: 10, korea: 8, indonesia: 8, australia: 8 };
 
 // 动作规则常量（时间单位：月）
@@ -147,6 +152,31 @@ export const LANDING_RANGE = 3;     // 登陆航程（跳数，非相邻的沿�
 export const NUKE_COST = 32; export const NUKE_MONTHS = 12; export const NUKE_MAX = 3;
 export const NUKE_TECH_REQ = 3; export const NUKE_COOLDOWN = 12;
 export const RADIATION_MONTHS = 24; export const SANCTION_MONTHS = 12;
+// 结盟（沙盘大改）：提议花外交筹备费，被拒退大半；每势力盟友上限防超级集团；
+// 被拒/解除后同对冷却；盟友贸易收益加成、共同防御增援（见 resolveAttack）。
+export const ALLY_COST = 3;
+export const ALLY_MAX = 3;
+export const ALLY_REJECT_COOLDOWN = 12;  // 提议被拒后同对再提议冷却（月）
+export const ALLY_BREAK_COOLDOWN = 24;   // 主动解除后同对再结盟冷却（月）
+export const ALLY_TRADE_BONUS = 3;       // 盟友贸易双方额外收益
+export const ALLY_AID_CAP = 8;          // 单次共同防御增援总上限（兵）
+// 和平期（沙盘大改）：世界大战结束后的疲惫期或长期安静时进入 1–6 年
+// 相对和平；期间 AI 基本不在主要势力间开战，竞争转贸易战/科技战。
+export const PEACE_MIN_MONTHS = 12;
+export const PEACE_MAX_MONTHS = 72;
+export const PEACE_GAP_MONTHS = 48;      // 两段和平期最小间隔（月）
+// 贸易战/科技战：和平期效果最佳，和平期外可用但性价比打折。
+export const TRADE_WAR_COST = 6;
+export const TRADE_WAR_MONTHS = 12;      // 封锁/关税持续（月）
+export const TRADE_WAR_COOLDOWN = 24;    // 同对贸易战冷却（月）
+export const TECH_WAR_COST = 8;
+export const TECH_WAR_COOLDOWN = 24;     // 同对科技战冷却（月）
+// 世界和平胜利：和平期持续满 48 个月、期间无主要势力间战争、无势力灭亡，
+// 且玩家存活、排名前 4、外交/贸易/科技贡献分达标（挂机贡献为 0 不能赢）。
+export const PEACE_WIN_MONTHS = 48;
+export const PEACE_WIN_RANK = 4;
+export const PEACE_WIN_CONTRIBUTION = 36;
+export const CONFLICT_MONTHS = 6;        // 冲突对保留窗口（近 N 月交战）
 export const DEPRESSION_WARN_MONTHS = 3;
 export const DEPRESSION_CRASH_MONTHS = 12;
 export const DEPRESSION_RECOVER_MONTHS = 6;
@@ -347,6 +377,7 @@ export function emptyWorldStats() {
     attack: 0, landing: 0, captured: 0, repelled: 0, lostTerritories: 0,
     airstrike: 0, blockade: 0, nukeLaunch: 0,
     trade: 0, truce: 0, truceRefused: 0,
+    ally: 0, allyRefused: 0, breakAlliance: 0, tradeWar: 0, techWar: 0,
     invest: 0, tech: 0, buildAir: 0, buildNavy: 0, researchNuke: 0,
     reinforce: 0, reinforceTroops: 0, defeatsInflicted: 0,
   };
@@ -387,6 +418,22 @@ function clone(state) {
     humanStats: { ...emptyWorldStats(), ...(state.humanStats || {}) },
     landHistory: (state.landHistory || []).map((h) => ({ ...h, lands: { ...h.lands } })),
     playerPath: (state.playerPath || []).map((p) => ({ ...p })),
+    // 沙盘大改新字段（旧 state 缺失时补默认，向后兼容）
+    alliances: Object.fromEntries(Object.entries(state.alliances || {})
+      .map(([k, v]) => [k, v.slice()])),
+    allianceSince: { ...(state.allianceSince || {}) },
+    allianceCd: { ...(state.allianceCd || {}) },
+    era: state.era ? { ...state.era }
+      : { kind: 'war', sinceTick: 0, untilTick: null, majorWars: 0, defeats: 0 },
+    peaceEraCount: state.peaceEraCount || 0,
+    peaceMonths: state.peaceMonths || 0,
+    lastPeaceEndTick: state.lastPeaceEndTick != null ? state.lastPeaceEndTick : -999,
+    peaceDueTick: state.peaceDueTick != null ? state.peaceDueTick : null,
+    embargoes: Object.fromEntries(Object.entries(state.embargoes || {})
+      .map(([k, v]) => [k, { ...v }])),
+    techDelay: { ...(state.techDelay || {}) },
+    conflicts: (state.conflicts || []).map((c) => ({ ...c })),
+    result: state.result ? { ...state.result } : null,
   };
 }
 const pairKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
@@ -445,6 +492,11 @@ export function createWorldGame(options = {}) {
     stats: Object.fromEntries(FACTIONS.map((f) => [f.id, emptyWorldStats()])),
     humanStats: emptyWorldStats(),
     landHistory: [], playerPath: [{ faction: player, tick: 0 }],
+    alliances: Object.fromEntries(FACTIONS.map((f) => [f.id, []])),
+    allianceSince: {}, allianceCd: {},
+    era: { kind: 'war', sinceTick: 0, untilTick: null, majorWars: 0, defeats: 0 },
+    peaceEraCount: 0, peaceMonths: 0, lastPeaceEndTick: -999, peaceDueTick: null,
+    embargoes: {}, techDelay: {}, conflicts: [], result: null,
   };
   for (const f of FACTIONS) state.reserves[f.id] = incomeFor(state, f.id);
   state.landHistory.push(landSample(state));
@@ -529,6 +581,10 @@ export function incomeFor(state, faction) {
   if (state.sanctions && state.sanctions[faction] != null && state.tick <= state.sanctions[faction]) {
     base = Math.round(base * 0.85);
   }
+  const embargo = state.embargoes && state.embargoes[faction];
+  if (embargo && state.tick <= embargo.untilTick) {
+    base = Math.round(base * embargo.mult); // 贸易战关税/封锁削收入
+  }
   return Math.max(2, base);
 }
 function attackMod(state, faction, targetId) {
@@ -581,6 +637,8 @@ export function tradeGain(state, a, b) {
   let gain = Math.min(10, 4 + Math.floor(smaller / 2));
   const traitOf = (id) => { const i = factionInfo(state, id); return i && i.trait; };
   if (traitOf(a) === 'straits' || traitOf(b) === 'straits') gain = Math.min(12, gain + 2); // 海峡枢纽
+  if (areAllies(state, a, b)) gain = Math.min(14, gain + ALLY_TRADE_BONUS); // 盟友贸易加成
+  if (state.era && state.era.kind === 'peace') gain = Math.min(15, gain + 2); // 和平期商路繁荣
   if (state.depression && state.depression.phase === 'crash'
     && (state.depression.affected.includes(a) || state.depression.affected.includes(b))) {
     gain = Math.max(1, Math.floor(gain / 2)); // 萧条贸易大跌
@@ -595,8 +653,91 @@ export function canTrade(state, actor, partner) {
   if (state.reserves[actor] < TRADE_COST) return false;
   const cd = state.tradeCd[pairKey(actor, partner)];
   if (cd != null && state.tick < cd) return false;
-  if (recentlyHostile(state, actor, partner)) return false;
-  return factionsBorder(state, actor, partner);
+  if (recentlyHostile(state, actor, partner) && !areAllies(state, actor, partner)) return false;
+  // 贸易战封锁期间双方不可通商（盟友之间本就不可打贸易战）
+  const embA = state.embargoes && state.embargoes[actor];
+  const embB = state.embargoes && state.embargoes[partner];
+  if ((embA && embA.by === partner && state.tick <= embA.untilTick)
+    || (embB && embB.by === actor && state.tick <= embB.untilTick)) return false;
+  // 接壤可贸易；盟友可跨海通商（同盟商路）
+  return factionsBorder(state, actor, partner) || areAllies(state, actor, partner);
+}
+
+/** 是否盟友（state.alliances 对称表；旧 state 无此字段时为 false）。 */
+export function areAllies(state, a, b) {
+  return !!(state.alliances && state.alliances[a] && state.alliances[a].includes(b));
+}
+export function alliesOf(state, faction) {
+  return ((state.alliances && state.alliances[faction]) || [])
+    .filter((id) => territoriesOf(state, id).length > 0);
+}
+/**
+ * 两势力当前关系：'self' | 'ally' | 'truce' | 'war' | 'neutral'。
+ * war = 近 12 个月交战过；优先级 ally > truce > war > neutral。
+ */
+export function relationBetween(state, a, b) {
+  if (a === b) return 'self';
+  if (areAllies(state, a, b)) return 'ally';
+  if (truceActive(state, a, b)) return 'truce';
+  const t = state.wars && state.wars[pairKey(a, b)];
+  if (t != null && state.tick - t <= 12) return 'war';
+  return 'neutral';
+}
+/**
+ * 关系分（约 -1..1，供结盟判定）：贸易伙伴/停战加分，
+ * 怨恨/近期交战/贸易封锁扣分。
+ */
+export function relationScore(state, a, b) {
+  let score = 0;
+  const tp = state.tradePartners && state.tradePartners[pairKey(a, b)];
+  if (tp != null && state.tick - tp <= 36) score += 0.35;
+  if (truceActive(state, a, b)) score += 0.3;
+  const grudge = state.grudges && state.grudges[pairKey(a, b)];
+  if (grudge != null && state.tick <= grudge) score -= 0.55;
+  const war = state.wars && state.wars[pairKey(a, b)];
+  if (war != null && state.tick - war <= 12) score -= 0.9;
+  else if (war != null && state.tick - war <= 36) score -= 0.35;
+  const emb = state.embargoes && state.embargoes[b];
+  if (emb && emb.by === a && state.tick <= emb.untilTick) score -= 0.4;
+  const emb2 = state.embargoes && state.embargoes[a];
+  if (emb2 && emb2.by === b && state.tick <= emb2.untilTick) score -= 0.4;
+  return score;
+}
+/** 共同敌人：与 a、b 近 12 个月都交战过（或都记恨）的第三方数量。 */
+export function commonEnemies(state, a, b) {
+  return allFactions(state).map((f) => f.id).filter((id) => {
+    if (id === a || id === b || !territoriesOf(state, id).length) return false;
+    const hostile = (x) => {
+      const w = state.wars && state.wars[pairKey(x, id)];
+      const g = state.grudges && state.grudges[pairKey(x, id)];
+      return (w != null && state.tick - w <= 12) || (g != null && state.tick <= g);
+    };
+    return hostile(a) && hostile(b);
+  });
+}
+/**
+ * 结盟接受评分（确定性，>= 0.5 接受）：目标外交性格、双边关系、
+ * 共同敌人、实力对比（弱者愿抱团、过强者令人忌惮）、和平期加成；
+ * 扩张性格与近期交战大幅扣分。
+ */
+export function allianceScore(state, actor, target) {
+  const pers = personalityOf(state, target);
+  let score = 0.18 + pers.diplomacy * 0.5 - pers.aggression * 0.22;
+  score += relationScore(state, actor, target) * 0.45;
+  score += Math.min(2, commonEnemies(state, actor, target).length) * 0.16;
+  const mine = totalTroops(state, actor); const theirs = totalTroops(state, target);
+  if (theirs > 0) {
+    const ratio = mine / theirs;
+    if (ratio >= 0.7 && ratio <= 1.8) score += 0.1;       // 势均力敌好结盟
+    else if (ratio > 3) score -= 0.18;                    // 对方太强怕被吞
+    else if (ratio < 0.35) score -= 0.12;                 // 对方太弱没价值
+  }
+  if (state.era && state.era.kind === 'peace') score += 0.1;
+  if (alliesOf(state, target).length >= 2) score -= 0.12; // 已有盟友圈
+  return score;
+}
+export function allyAccepted(state, actor, target) {
+  return allianceScore(state, actor, target) >= 0.5;
 }
 /** 停战接受：对方不明显强于你、或已衰弱时接受；性格外交倾向调门槛。 */
 export function truceAccepted(state, actor, partner) {
@@ -650,6 +791,14 @@ function checkDefeat(s, faction, by) {
   if (s.defeated[faction]) return null;
   const info = factionInfo(s, faction);
   s.defeated[faction] = { tick: s.tick, year: s.year, month: s.month + 1, by: by || null };
+  if (s.era && s.era.kind === 'peace') s.era.defeats = (s.era.defeats || 0) + 1;
+  // 灭亡势力退出同盟网（对称清理）
+  if (s.alliances) {
+    for (const ally of (s.alliances[faction] || [])) {
+      if (s.alliances[ally]) s.alliances[ally] = s.alliances[ally].filter((x) => x !== faction);
+    }
+    s.alliances[faction] = [];
+  }
   if (faction === s.player) s.playerDefeated = true;
   const byInfo = by ? factionInfo(s, by) : null;
   const ev = namedEvent('defeat',
@@ -703,19 +852,138 @@ function maybeEndWorldWar(s) {
   recordEvents(s, [ev], { participants: s.worldWar.participants.slice() });
   s.worldWar = null;
   s.lastWorldWarEndTick = s.tick;
+  // 大战争后疲惫期：85% 概率在 3 个月后进入和平期（见 eraStep）
+  if (nextRand(s) < 0.85) s.peaceDueTick = s.tick + 3;
   return ev;
+}
+
+/** 进入和平期（1–6 年）：大事件横幅 + 事件史，重置和平胜利计数。 */
+function startPeaceEra(s, reports) {
+  const months = PEACE_MIN_MONTHS
+    + Math.floor((PEACE_MAX_MONTHS - PEACE_MIN_MONTHS + 1) * Math.pow(nextRand(s), 0.75));
+  s.era = { kind: 'peace', sinceTick: s.tick, untilTick: s.tick + months, majorWars: 0, defeats: 0 };
+  s.peaceEraCount = (s.peaceEraCount || 0) + 1;
+  s.peaceDueTick = null;
+  const years = Math.round(months / 12 * 10) / 10;
+  const ev = namedEvent('peaceEraStart',
+    `世界进入和平期（预计约 ${years} 年）：大国罢兵，竞争转入贸易与科技`,
+    `World Enters an Era of Peace (~${years} years): great powers stand down, rivalry turns to trade and technology`,
+    { months });
+  recordEvents(s, [ev], { months });
+  reports.push({ kind: 'peaceEraStart', type: 'peaceEraStart', actor: null, by: null,
+    months, eventNames: [ev] });
+}
+function endPeaceEra(s, reports, broken) {
+  const months = s.tick - s.era.sinceTick;
+  const ev = namedEvent('peaceEraEnd',
+    broken ? '和平期被战火打破，世界重回动荡' : '和平期结束，列强重新磨刀',
+    broken ? 'The Era of Peace Is Shattered by War' : 'The Era of Peace Ends; the Powers Rearm',
+    { months });
+  recordEvents(s, [ev], { months });
+  reports.push({ kind: 'peaceEraEnd', type: 'peaceEraEnd', actor: null, by: null,
+    months, broken: !!broken, eventNames: [ev] });
+  s.era = { kind: 'war', sinceTick: s.tick, untilTick: null, majorWars: 0, defeats: 0 };
+  s.lastPeaceEndTick = s.tick;
+}
+/**
+ * 和平期推进：到期结束；期间若主要势力间战争累计 >=4 次或世界大战
+ * 爆发则提前打破。触发：世界大战结束后的疲惫期（peaceDueTick），或
+ * 长期安静（近 6 月无主要势力间交战、距上段和平 >=48 月、tick>=36）
+ * 时每月 2.5% 随机进入。和平期月份累计 peaceMonths 供评析/模拟。
+ */
+function eraStep(s, reports) {
+  if (!s.era) s.era = { kind: 'war', sinceTick: 0, untilTick: null, majorWars: 0, defeats: 0 };
+  if (s.era.kind === 'peace') {
+    s.peaceMonths = (s.peaceMonths || 0) + 1;
+    if (s.worldWar || (s.era.majorWars || 0) >= 4) { endPeaceEra(s, reports, true); return; }
+    if (s.tick >= s.era.untilTick) endPeaceEra(s, reports, false);
+    return;
+  }
+  if (s.worldWar) return;
+  if (s.tick - (s.lastPeaceEndTick != null ? s.lastPeaceEndTick : -999) < PEACE_GAP_MONTHS
+    && s.peaceEraCount > 0) return;
+  if (s.peaceDueTick != null && s.tick >= s.peaceDueTick) { startPeaceEra(s, reports); return; }
+  if (s.tick < 36) return;
+  const majorPairs = Object.entries(s.wars || {}).filter(([k, t]) => {
+    if (s.tick - t > 6) return false;
+    const [a, b] = k.split('|');
+    return FACTION_BY_ID[a] && FACTION_BY_ID[b]
+      && territoriesOf(s, a).length && territoriesOf(s, b).length;
+  }).length;
+  if (majorPairs === 0 && nextRand(s) < 0.025) startPeaceEra(s, reports);
+}
+
+/**
+ * 记录一次敌对行动：维护 state.conflicts 活跃冲突对（供 UI 悬浮对仗标识，
+ * 近 CONFLICT_MONTHS 月交战对、冲突结束自动移除，见 tickWorld 清理），
+ * 并统计和平期内主要势力间战争次数（和平胜利判定用）。
+ */
+function noteHostility(s, actor, against, terrId) {
+  if (!actor || !against || actor === against || against === NEUTRAL) return;
+  if (!s.conflicts) s.conflicts = [];
+  const found = s.conflicts.find((c) =>
+    (c.a === actor && c.b === against) || (c.a === against && c.b === actor));
+  if (found) { found.territoryId = terrId; found.lastTick = s.tick; }
+  else s.conflicts.push({ a: actor, b: against, territoryId: terrId, sinceTick: s.tick, lastTick: s.tick });
+  if (s.era && s.era.kind === 'peace' && FACTION_BY_ID[actor] && FACTION_BY_ID[against]) {
+    s.era.majorWars = (s.era.majorWars || 0) + 1;
+  }
+}
+function pruneConflicts(s) {
+  s.conflicts = (s.conflicts || []).filter((c) =>
+    s.tick - c.lastTick <= CONFLICT_MONTHS
+    && territoriesOf(s, c.a).length > 0 && territoriesOf(s, c.b).length > 0);
 }
 
 /** 地面进攻结算（attack 与 landing 共用），在克隆态 s 上原地结算。 */
 function resolveAttack(s, actor, from, to, send, powerMult, via) {
   const defFaction = s.owners[to];
-  const defTroops = s.troops[to];
+  let defTroops = s.troops[to];
   const wasPeace = defFaction !== NEUTRAL
     && (s.wars[pairKey(actor, defFaction)] == null || s.tick - s.wars[pairKey(actor, defFaction)] > 12);
+  // 共同防御：守方盟友有概率参战援助——从预备队（不足则首都驻军）派出
+  // 援军加入守军，并对进攻方记恨/进入交战记录。每盟友概率
+  // 0.25 + 外交性格×0.35（上限 0.65），援军为其总兵力 6%（2–6 兵），
+  // 单次总援军上限 ALLY_AID_CAP。援助事件 kind:'allianceAid' 带 a/b。
+  const aidEvents = [];
+  if (defFaction !== NEUTRAL && defTroops < send && cdReady(s, `aid|${defFaction}`)) {
+    s.cooldowns[`aid|${defFaction}`] = s.tick + 6;
+    let aidTotal = 0;
+    for (const ally of alliesOf(s, defFaction)) {
+      if (ally === actor || aidTotal >= ALLY_AID_CAP) continue;
+      const p = Math.min(0.65, 0.25 + personalityOf(s, ally).diplomacy * 0.35);
+      if (nextRand(s) >= p) continue;
+      let aid = Math.min(6, Math.max(2, Math.round(totalTroops(s, ally) * 0.06)));
+      aid = Math.min(aid, ALLY_AID_CAP - aidTotal);
+      const fromReserves = Math.min(aid, Math.floor(s.reserves[ally] || 0));
+      s.reserves[ally] = (s.reserves[ally] || 0) - fromReserves;
+      let rest = aid - fromReserves;
+      if (rest > 0) {
+        const home = territoriesOf(s, ally).slice().sort((x, y) => s.troops[y] - s.troops[x])[0];
+        const take = Math.min(rest, Math.max(0, s.troops[home] - 1));
+        s.troops[home] -= take; rest -= take; aid -= rest;
+      }
+      if (aid < 1) continue;
+      aidTotal += aid;
+      defTroops += aid;
+      s.troops[to] += aid;
+      s.grudges[pairKey(ally, actor)] = s.tick + 12;
+      s.wars[pairKey(ally, actor)] = s.tick;
+      noteHostility(s, ally, actor, to);
+      const aInfo = factionInfo(s, ally); const dInfo = factionInfo(s, defFaction);
+      const ev = namedEvent('allianceAid',
+        `${aInfo.zh}履行同盟义务，增援${dInfo.zh} ${aid} 兵`,
+        `${aInfo.en} honours the alliance, reinforcing ${dInfo.en} with ${aid} troops`,
+        { a: ally, b: defFaction, against: actor, to, amount: aid });
+      recordEvents(s, [ev], { a: ally, b: defFaction, actor: ally, against: actor, to });
+      aidEvents.push(ev);
+    }
+  }
+  noteHostility(s, actor, defFaction, to);
   const atkPower = send * (0.85 + nextRand(s) * 0.5) * attackMod(s, actor, to) * (powerMult || 1);
   const defPower = defTroops * (0.9 + nextRand(s) * 0.45) * defenseMod(s, defFaction, to);
   s.troops[from] -= send;
-  const eventNames = [];
+  const eventNames = aidEvents.slice();
   let incidentEv = null;
   if (defFaction !== NEUTRAL) {
     s.hostility[pairKey(actor, defFaction)] = s.year;
@@ -754,8 +1022,10 @@ function resolveAttack(s, actor, from, to, send, powerMult, via) {
       incidentEv ? `Battle of ${terr.en} (spark: ${incidentEv.en})` : `Battle of ${terr.en}`));
   }
   const fresh = eventNames.filter((ev) => ev.kind === 'incident' || ev.kind === 'defeat'
+    || ev.kind === 'allianceAid'
     || !s.eventHistory.some((h) => h.kind === ev.kind && h.to === to && s.tick - h.tick < 36));
-  recordEvents(s, fresh.filter((ev) => ev.kind !== 'incident' && ev.kind !== 'defeat'),
+  recordEvents(s, fresh.filter((ev) => ev.kind !== 'incident' && ev.kind !== 'defeat'
+    && ev.kind !== 'allianceAid'),
     { actor, from, to, against: defFaction, captured });
   const wwEv = maybeDeclareWorldWar(s, incidentEv);
   if (wwEv) fresh.push(wwEv);
@@ -792,6 +1062,7 @@ function applyActionInner(state, action) {
     const defFaction = state.owners[to];
     if (state.owners[from] !== actor || !defFaction || defFaction === actor) return fail('target');
     if (!ADJACENCY[from] || !ADJACENCY[from].includes(to)) return fail('adjacent');
+    if (defFaction !== NEUTRAL && areAllies(state, actor, defFaction)) return fail('ally');
     if (defFaction !== NEUTRAL && truceActive(state, actor, defFaction)) return fail('truce');
     if (!cdReady(state, `${actor}|attack|${from}`)) return fail('cooldown');
     const send = Math.min(Math.max(0, Math.floor(action.amount) || 0), state.troops[from] - 1);
@@ -810,6 +1081,7 @@ function applyActionInner(state, action) {
     const dist = terrDistance(from, to, LANDING_RANGE);
     if (dist < 2 || dist > LANDING_RANGE) return fail('range');
     if ((state.navy[actor] || 0) < 1) return fail('noNavy');
+    if (defFaction !== NEUTRAL && areAllies(state, actor, defFaction)) return fail('ally');
     if (defFaction !== NEUTRAL && truceActive(state, actor, defFaction)) return fail('truce');
     if (!cdReady(state, `${actor}|navy`)) return fail('cooldown');
     const send = Math.min(Math.max(0, Math.floor(action.amount) || 0), state.troops[from] - 1);
@@ -826,6 +1098,7 @@ function applyActionInner(state, action) {
     const defFaction = state.owners[to];
     if (!defFaction || defFaction === actor) return fail('target');
     if ((state.air[actor] || 0) < 1) return fail('noAir');
+    if (defFaction !== NEUTRAL && areAllies(state, actor, defFaction)) return fail('ally');
     if (defFaction !== NEUTRAL && truceActive(state, actor, defFaction)) return fail('truce');
     if (!cdReady(state, `${actor}|air`)) return fail('cooldown');
     const from = territoriesOf(state, actor)
@@ -841,6 +1114,7 @@ function applyActionInner(state, action) {
         || s.tick - s.wars[pairKey(actor, defFaction)] > 12;
       s.hostility[pairKey(actor, defFaction)] = s.year;
       s.wars[pairKey(actor, defFaction)] = s.tick;
+      noteHostility(s, actor, defFaction, to);
       if (wasPeace && nextRand(s) < 0.5) { incidentEv = makeIncident(s, actor, defFaction, to); eventNames.push(incidentEv); }
     }
     const aaChance = Math.min(0.45, 0.12 + 0.05 * (s.tech[defFaction] || 0) + 0.04 * (s.air[defFaction] || 0));
@@ -867,6 +1141,7 @@ function applyActionInner(state, action) {
     if (!defFaction || defFaction === actor || defFaction === NEUTRAL) return fail('target');
     if (!isCoastal(to)) return fail('inland');
     if ((state.navy[actor] || 0) < 1) return fail('noNavy');
+    if (areAllies(state, actor, defFaction)) return fail('ally');
     if (truceActive(state, actor, defFaction)) return fail('truce');
     if (!cdReady(state, `${actor}|navy`)) return fail('cooldown');
     const from = territoriesOf(state, actor).filter((id) => isCoastal(id)
@@ -881,6 +1156,7 @@ function applyActionInner(state, action) {
       || s.tick - s.wars[pairKey(actor, defFaction)] > 12;
     s.hostility[pairKey(actor, defFaction)] = s.year;
     s.wars[pairKey(actor, defFaction)] = s.tick;
+    noteHostility(s, actor, defFaction, to);
     if (wasPeace && nextRand(s) < 0.6) eventNames.push(makeIncident(s, actor, defFaction, to));
     const wwEv = maybeDeclareWorldWar(s, eventNames[0]);
     if (wwEv) eventNames.push(wwEv);
@@ -892,6 +1168,7 @@ function applyActionInner(state, action) {
     const { to } = action;
     const defFaction = state.owners[to];
     if (!defFaction || defFaction === actor || defFaction === NEUTRAL) return fail('target');
+    if (areAllies(state, actor, defFaction)) return fail('ally');
     if ((state.nukes[actor] || 0) < 1) return fail('noNuke');
     if (!cdReady(state, `${actor}|nuke`)) return fail('cooldown');
     const s = clone(state);
@@ -915,6 +1192,7 @@ function applyActionInner(state, action) {
       s.grudges[pairKey(actor, f.id)] = s.tick + 24; // 外交后果：普遍敌意
     }
     s.wars[pairKey(actor, defFaction)] = s.tick;
+    noteHostility(s, actor, defFaction, to);
     const wwEv = maybeDeclareWorldWar(s, eventNames[0]);
     if (wwEv) eventNames.push(wwEv);
     return { state: s, ok: true, event: { type, actor, from, to, against: defFaction,
@@ -936,6 +1214,8 @@ function applyActionInner(state, action) {
       && (state.infra[to] || 0) + pendingCount(state, actor, 'invest', to) >= INVEST_MAX) return fail('maxInfra');
     if (type === 'tech'
       && (state.tech[actor] || 0) + pendingCount(state, actor, 'tech') >= TECH_MAX) return fail('maxTech');
+    if (type === 'tech' && state.techDelay && state.techDelay[actor] != null
+      && state.tick <= state.techDelay[actor]) return fail('techBlockade'); // 科技战封锁期
     if (type === 'buildAir' && (state.air[actor] || 0) + pendingCount(state, actor, 'air') >= AIR_MAX) return fail('maxAir');
     if (type === 'buildNavy') {
       if (!territoriesOf(state, actor).some((id) => isCoastal(id))) return fail('inland');
@@ -974,6 +1254,12 @@ function applyActionInner(state, action) {
       const nb = ADJACENCY[id].find((x) => s.owners[x] === partner);
       if (nb) { from = id; to = nb; break; }
     }
+    if (!from) { // 盟友跨海通商：商路走双方首都/核心领地
+      const cap = (f) => territoriesOf(s, f).slice().sort((x, y) =>
+        (TERRITORY_BY_ID[y].capital - TERRITORY_BY_ID[x].capital)
+        || (TERRITORY_BY_ID[y].income - TERRITORY_BY_ID[x].income))[0];
+      from = cap(actor); to = cap(partner);
+    }
     return { state: s, ok: true, event: { type, actor, partner, from, to, amount: gain, gain, eventNames: [] } };
   }
 
@@ -1001,6 +1287,146 @@ function applyActionInner(state, action) {
     return { state: s, ok: true, event: { type, actor, partner, from, to, amount: TRUCE_COST, accepted, eventNames } };
   }
 
+  if (type === 'ally') {
+    const target = action.target || action.partner;
+    if (!factionInfo(state, target) || target === NEUTRAL || target === actor) return fail('target');
+    if (!territoriesOf(state, target).length) return fail('target');
+    if (areAllies(state, actor, target)) return fail('alreadyAlly');
+    if (alliesOf(state, actor).length >= ALLY_MAX || alliesOf(state, target).length >= ALLY_MAX) {
+      return fail('allyLimit');
+    }
+    const cd = state.allianceCd && state.allianceCd[pairKey(actor, target)];
+    if (cd != null && state.tick < cd) return fail('allianceCooldown');
+    if (state.reserves[actor] < ALLY_COST) return fail('reserve');
+    const s = clone(state);
+    const score = allianceScore(s, actor, target);
+    const accepted = score >= 0.5;
+    s.reserves[actor] -= accepted ? ALLY_COST : 1; // 被拒只收 1 点筹备费
+    const a = factionInfo(s, actor); const b = factionInfo(s, target);
+    const eventNames = [];
+    if (accepted) {
+      if (!s.alliances[actor]) s.alliances[actor] = [];
+      if (!s.alliances[target]) s.alliances[target] = [];
+      s.alliances[actor].push(target);
+      s.alliances[target].push(actor);
+      s.allianceSince[pairKey(actor, target)] = s.tick;
+      // 结盟同时解除双方停战/怨恨记录，关系翻篇
+      delete s.grudges[pairKey(actor, target)];
+      const ev = namedEvent('alliance', `${a.zh}—${b.zh}结成同盟`, `${a.en}–${b.en} Alliance Formed`,
+        { a: actor, b: target });
+      recordEvents(s, [ev], { a: actor, b: target, actor, partner: target });
+      eventNames.push(ev);
+    } else {
+      s.allianceCd[pairKey(actor, target)] = s.tick + ALLY_REJECT_COOLDOWN;
+      s.grudges[pairKey(actor, target)] = Math.max(s.grudges[pairKey(actor, target)] || 0, s.tick + 6);
+      const ev = namedEvent('allianceReject', `${b.zh}拒绝与${a.zh}结盟`,
+        `${b.en} Declines Alliance with ${a.en}`, { a: actor, b: target });
+      recordEvents(s, [ev], { a: actor, b: target, actor, partner: target });
+      eventNames.push(ev);
+    }
+    return { state: s, ok: true, event: { type, actor, target, partner: target,
+      amount: ALLY_COST, accepted, score: Math.round(score * 100) / 100, eventNames } };
+  }
+
+  if (type === 'breakAlliance') {
+    const target = action.target || action.partner;
+    if (!areAllies(state, actor, target)) return fail('notAlly');
+    const s = clone(state);
+    s.alliances[actor] = (s.alliances[actor] || []).filter((x) => x !== target);
+    s.alliances[target] = (s.alliances[target] || []).filter((x) => x !== actor);
+    delete s.allianceSince[pairKey(actor, target)];
+    s.allianceCd[pairKey(actor, target)] = s.tick + ALLY_BREAK_COOLDOWN;
+    s.grudges[pairKey(actor, target)] = s.tick + 18; // 短期敌意：对方记恨
+    s.hostility[pairKey(actor, target)] = s.year;    // 两年内不可通商
+    const a = factionInfo(s, actor); const b = factionInfo(s, target);
+    const ev = namedEvent('allianceBreak', `${a.zh}解除与${b.zh}的同盟`,
+      `${a.en} Dissolves Alliance with ${b.en}`, { a: actor, b: target });
+    recordEvents(s, [ev], { a: actor, b: target, actor, partner: target });
+    return { state: s, ok: true, event: { type, actor, target, partner: target,
+      amount: 0, accepted: true, eventNames: [ev] } };
+  }
+
+  if (type === 'tradeWar') {
+    const target = action.target || action.partner;
+    if (!factionInfo(state, target) || target === NEUTRAL || target === actor) return fail('target');
+    if (!territoriesOf(state, target).length) return fail('target');
+    if (areAllies(state, actor, target)) return fail('ally');
+    if (!cdReady(state, `${actor}|tradeWar|${target}`)
+      || !cdReady(state, `${actor}|tradeWar`)) return fail('cooldown');
+    if (state.reserves[actor] < TRADE_WAR_COST) return fail('reserve');
+    const s = clone(state);
+    const peace = s.era && s.era.kind === 'peace';
+    // 和平期关税/封锁效果最佳：目标收入 ×0.82、己方抢市场份额 +5；
+    // 战争期效果打折（×0.90、+2）。目标已在封锁己方时属反制，
+    // 己方收益减半且双方关系进一步恶化。
+    const counter = !!(s.embargoes[actor] && s.embargoes[actor].by === target
+      && s.tick <= s.embargoes[actor].untilTick);
+    const mult = peace ? 0.82 : 0.90;
+    let gain = peace ? 5 : 2;
+    if (counter) gain = Math.floor(gain / 2);
+    s.reserves[actor] += gain - TRADE_WAR_COST;
+    s.embargoes[target] = { by: actor, untilTick: s.tick + TRADE_WAR_MONTHS, mult };
+    s.cooldowns[`${actor}|tradeWar|${target}`] = s.tick + TRADE_WAR_COOLDOWN;
+    s.cooldowns[`${actor}|tradeWar`] = s.tick + 12;
+    s.grudges[pairKey(actor, target)] = Math.max(s.grudges[pairKey(actor, target)] || 0,
+      s.tick + (counter ? 18 : 12));
+    const a = factionInfo(s, actor); const b = factionInfo(s, target);
+    const ev = namedEvent('tradeWar',
+      counter ? `${a.zh}反制${b.zh}贸易封锁` : `${a.zh}对${b.zh}发动贸易战`,
+      counter ? `${a.en} Retaliates Against ${b.en} Trade Blockade`
+        : `${a.en} Launches Trade War on ${b.en}`,
+      { a: actor, b: target, counter });
+    recordEvents(s, [ev], { a: actor, b: target, actor, partner: target });
+    return { state: s, ok: true, event: { type, actor, target, partner: target,
+      amount: TRADE_WAR_COST, gain, counter, months: TRADE_WAR_MONTHS, eventNames: [ev] } };
+  }
+
+  if (type === 'techWar') {
+    const target = action.target || action.partner;
+    if (!factionInfo(state, target) || target === NEUTRAL || target === actor) return fail('target');
+    if (!territoriesOf(state, target).length) return fail('target');
+    if (areAllies(state, actor, target)) return fail('ally');
+    if (!cdReady(state, `${actor}|techWar|${target}`)
+      || !cdReady(state, `${actor}|techWar`)) return fail('cooldown');
+    if (state.reserves[actor] < TECH_WAR_COST) return fail('reserve');
+    const s = clone(state);
+    const peace = s.era && s.era.kind === 'peace';
+    // 成功率：基础 55% + 科技差×8% + 和平期 10%（钳制 25%–85%）。
+    // 成功：窃取/封锁——己方在研科技提前 2 月（无在研且未满级则以
+    // 2 个月快速立项），目标在研科技延后 3 月（无在研则封锁其
+    // 新立项 4 月）。失败：行动暴露，对方记恨并获 +3 补偿。
+    const p = Math.min(0.85, Math.max(0.25,
+      0.55 + ((s.tech[actor] || 0) - (s.tech[target] || 0)) * 0.08 + (peace ? 0.1 : 0)));
+    const success = nextRand(s) < p;
+    s.reserves[actor] -= TECH_WAR_COST;
+    s.cooldowns[`${actor}|techWar|${target}`] = s.tick + TECH_WAR_COOLDOWN;
+    s.cooldowns[`${actor}|techWar`] = s.tick + 12;
+    const a = factionInfo(s, actor); const b = factionInfo(s, target);
+    let ev;
+    if (success) {
+      const myPending = s.pending.find((x) => x.faction === actor && x.kind === 'tech');
+      if (myPending) myPending.readyTick = Math.max(s.tick + 1, myPending.readyTick - 2);
+      else if ((s.tech[actor] || 0) < TECH_MAX) {
+        const home = territoriesOf(s, actor)[0];
+        s.pending.push({ faction: actor, kind: 'tech', to: home, readyTick: s.tick + 2 });
+      }
+      const theirPending = s.pending.find((x) => x.faction === target && x.kind === 'tech');
+      if (theirPending) theirPending.readyTick += 3;
+      else s.techDelay[target] = s.tick + 4;
+      s.grudges[pairKey(actor, target)] = Math.max(s.grudges[pairKey(actor, target)] || 0, s.tick + 12);
+      ev = namedEvent('techWar', `${a.zh}对${b.zh}发动科技战并得手`,
+        `${a.en} Wins Tech War Move Against ${b.en}`, { a: actor, b: target, success: true });
+    } else {
+      s.reserves[target] = (s.reserves[target] || 0) + 3;
+      s.grudges[pairKey(actor, target)] = Math.max(s.grudges[pairKey(actor, target)] || 0, s.tick + 18);
+      ev = namedEvent('techWar', `${a.zh}对${b.zh}的科技战行动暴露`,
+        `${a.en} Tech War Move Against ${b.en} Exposed`, { a: actor, b: target, success: false });
+    }
+    recordEvents(s, [ev], { a: actor, b: target, actor, partner: target });
+    return { state: s, ok: true, event: { type, actor, target, partner: target,
+      amount: TECH_WAR_COST, success, chance: Math.round(p * 100) / 100, eventNames: [ev] } };
+  }
+
   return fail('type');
 }
 
@@ -1019,7 +1445,7 @@ export function applyAction(state, action) {
   if (!s.stats) s.stats = {};
   if (!s.stats[actor]) s.stats[actor] = emptyWorldStats();
   if (!s.humanStats) s.humanStats = emptyWorldStats();
-  const humanTurn = actor === state.player && !state.spectating;
+  const humanTurn = actor === state.player && !state.spectating && !state.botControlled;
   const bump = (bucket) => {
     if (bucket[ev.type] != null) bucket[ev.type] += 1;
     if (ev.type === 'attack' || ev.type === 'landing') {
@@ -1029,6 +1455,9 @@ export function applyAction(state, action) {
       // type 计数已记一次：达成记 truce，被拒改记 truceRefused
       if (ev.accepted) { /* truce 已 +1 */ }
       else { bucket.truce -= 1; bucket.truceRefused += 1; }
+    }
+    if (ev.type === 'ally' && !ev.accepted) {
+      bucket.ally -= 1; bucket.allyRefused += 1;
     }
     if (ev.type === 'reinforce') bucket.reinforceTroops += ev.amount || 0;
     if ((ev.eventNames || []).some((ne) => ne.kind === 'defeat' && ne.by === actor)) {
@@ -1061,18 +1490,63 @@ export function attack(state, fromId, toId, commit) {
   };
 }
 
+/**
+ * 玩家和平贡献分（和平胜利门槛）：亲自操控期间的贸易/结盟/停战/科技/
+ * 基建/贸易战/科技战加权。挂机为 0，bot/旁观期动作不计（humanStats 口径）。
+ */
+export function peaceContribution(state) {
+  const h = { ...emptyWorldStats(), ...(state.humanStats || {}) };
+  return h.trade * 2 + h.ally * 8 + h.truce * 3 + h.tech * 3
+    + h.invest * 2 + h.tradeWar * 2 + h.techWar * 2;
+}
+/** 当前排名（领地、兵力降序）与玩家名次，供和平胜利/UI 共用。 */
+export function worldRanking(state) {
+  return allFactions(state)
+    .map((f) => ({ id: f.id, n: territoriesOf(state, f.id).length, troops: totalTroops(state, f.id) }))
+    .sort((a, b) => b.n - a.n || b.troops - a.troops);
+}
+/**
+ * 世界和平胜利判定（纯函数）：和平期持续满 PEACE_WIN_MONTHS 个月、
+ * 期间无主要势力间战争（era.majorWars=0）、无势力灭亡（era.defeats=0），
+ * 且玩家未旁观、存活、排名前 PEACE_WIN_RANK、贡献分达标。
+ * 返回进度明细供 UI 展示（met 为是否达成）。
+ */
+export function peaceVictoryProgress(state) {
+  const era = state.era || { kind: 'war', sinceTick: 0, majorWars: 0, defeats: 0 };
+  const ranked = worldRanking(state);
+  const rank = ranked.findIndex((r) => r.id === state.player) + 1;
+  const months = era.kind === 'peace' ? Math.max(0, state.tick - era.sinceTick) : 0;
+  const contribution = peaceContribution(state);
+  const alive = territoriesOf(state, state.player).length > 0;
+  const met = era.kind === 'peace' && months >= PEACE_WIN_MONTHS
+    && !(era.majorWars > 0) && !(era.defeats > 0)
+    && alive && !state.spectating
+    && rank >= 1 && rank <= PEACE_WIN_RANK
+    && contribution >= PEACE_WIN_CONTRIBUTION;
+  return { met, months, needMonths: PEACE_WIN_MONTHS,
+    majorWars: era.majorWars || 0, defeats: era.defeats || 0,
+    rank, needRank: PEACE_WIN_RANK, contribution,
+    needContribution: PEACE_WIN_CONTRIBUTION, alive };
+}
+
 export function worldStatus(state) {
   const need = Math.ceil(TERRITORIES.length * WORLD_WIN_SHARE);
   for (const f of allFactions(state)) {
     if (territoriesOf(state, f.id).length >= need) {
-      return { phase: 'finished', winner: f.id, reason: 'domination' };
+      return { phase: 'finished', winner: f.id, reason: 'domination',
+        result: { kind: 'domination', winner: f.id, tick: state.tick } };
     }
   }
+  const peace = peaceVictoryProgress(state);
+  if (peace.met) {
+    return { phase: 'finished', winner: state.player, reason: 'peace',
+      result: { kind: 'peace', winner: state.player, tick: state.tick,
+        months: peace.months, rank: peace.rank, contribution: peace.contribution } };
+  }
   if (state.tick >= WORLD_TOTAL_MONTHS || state.year > WORLD_END_YEAR) {
-    const ranked = allFactions(state)
-      .map((f) => ({ id: f.id, n: territoriesOf(state, f.id).length, troops: totalTroops(state, f.id) }))
-      .sort((a, b) => b.n - a.n || b.troops - a.troops);
-    return { phase: 'finished', winner: ranked[0].id, reason: 'yearLimit', ranked };
+    const ranked = worldRanking(state);
+    return { phase: 'finished', winner: ranked[0].id, reason: 'yearLimit', ranked,
+      result: { kind: 'yearLimit', winner: ranked[0].id, tick: state.tick } };
   }
   // 玩家战败不再直接终局：UI 弹旁观/换势力选择，时间可继续。
   return { phase: 'playing', winner: null, reason: '',
@@ -1083,6 +1557,7 @@ export function settle(state) {
   if (st.phase === 'finished' && state.phase !== 'finished') {
     const s = clone(state);
     s.phase = 'finished'; s.winner = st.winner; s.reason = st.reason;
+    s.result = st.result || { kind: st.reason, winner: st.winner, tick: s.tick };
     const last = s.landHistory[s.landHistory.length - 1];
     if (!last || last.tick !== s.tick) s.landHistory.push(landSample(s));
     return s;
@@ -1228,6 +1703,7 @@ function uprisingInternal(s, terrId, forced) {
   s.lastUprisingTick = s.tick;
   s.hostility[pairKey(id, origin)] = s.year;
   s.wars[pairKey(id, origin)] = s.tick;
+  noteHostility(s, id, origin, target);
   s.grudges[pairKey(id, origin)] = s.tick + 18;
   const oInfo = factionInfo(s, origin);
   const ev = namedEvent('uprising',
@@ -1243,32 +1719,52 @@ function uprisingInternal(s, terrId, forced) {
   return { type: 'uprising', actor: id, against: origin, from: target, to: target,
     seized: seized.slice(), eventNames };
 }
-function unrestScore(s, terrId) {
+/**
+ * 领地不安分（起义风险，导出供测试/UI）：新占领、驻军薄、萧条、辐射
+ * 之外，战争因子显著加分——交战国每条活跃战线 +0.9（封顶 2.7）、
+ * 前线领地（与交战敌国接壤）+1.2、新占领区在战争期再 +1.0、
+ * 被占领方（首都易主/领地大失）+0.8；和平期整体 ×0.55 克制。
+ */
+export function unrestScore(s, terrId) {
   const owner = s.owners[terrId];
   let score = 0;
   const since = s.occupiedSince[terrId];
-  if (since != null && since > -900 && s.tick - since < 24) score += 2.2 * (1 - (s.tick - since) / 24);
+  const newlyOccupied = since != null && since > -900 && s.tick - since < 24;
+  if (newlyOccupied) score += 2.2 * (1 - (s.tick - since) / 24);
   if (s.troops[terrId] <= 4) score += 1.4;
   else if (s.troops[terrId] <= 7) score += 0.6;
   if (s.depression && s.depression.phase === 'crash'
     && (s.depression.affected.includes(owner) || s.depression.contagion.includes(owner))) score += 1.6;
-  const activeWars = Object.entries(s.wars).filter(([k, t]) =>
-    s.tick - t <= 6 && k.split('|').includes(owner)).length;
-  if (activeWars >= 2) score += 1.1; // 战争疲惫
+  const warEnemies = Object.entries(s.wars || {})
+    .filter(([k, t]) => s.tick - t <= 6 && k.split('|').includes(owner))
+    .map(([k]) => k.split('|').find((x) => x !== owner));
+  if (warEnemies.length) {
+    score += Math.min(2.7, warEnemies.length * 0.9); // 战争疲惫：战线越多越动荡
+    if (ADJACENCY[terrId].some((nb) => warEnemies.includes(s.owners[nb]))) score += 1.2; // 前线
+    if (newlyOccupied && s.tick - since < 12) score += 1.0; // 战争期新占领区
+  }
+  const capitalTerr = TERRITORIES.find((t) => t.capitalOf === owner);
+  if (capitalTerr && s.owners[capitalTerr.id] !== owner) score += 0.8; // 被占领方亡国之痛
   if (s.radiation[terrId] != null && s.tick <= s.radiation[terrId]) score += 1.5;
   if (TERRITORY_BY_ID[terrId].capital) score -= 2;
+  if (s.era && s.era.kind === 'peace') score *= 0.55; // 和平期克制
   return score;
 }
 function maybeUprising(s, reports) {
-  if (s.tick < 24 || s.tick - s.lastUprisingTick < 42) return s;
+  // 全局间隔：战争期（尤其世界大战）缩短到 30 月，和平/常态 42 月
+  const warIntensity = Object.entries(s.wars || {})
+    .filter(([, t]) => s.tick - t <= 6).length;
+  const gap = (s.worldWar || warIntensity >= 5) ? 30 : 42;
+  if (s.tick < 24 || s.tick - s.lastUprisingTick < gap) return s;
   if (Object.values(s.extraFactions).filter((f) => territoriesOf(s, f.id).length > 0).length >= 5) return s;
+  const threshold = warIntensity >= 3 ? 2.7 : 3.2; // 战争期起义门槛降低
   const risky = TERRITORIES.filter((t) => s.owners[t.id] !== NEUTRAL && !t.capital
     && territoriesOf(s, s.owners[t.id]).length >= 4)
     .map((t) => ({ id: t.id, score: unrestScore(s, t.id) }))
-    .filter((x) => x.score >= 3.2)
+    .filter((x) => x.score >= threshold)
     .sort((a, b) => b.score - a.score);
   if (!risky.length) return s;
-  const p = Math.min(0.08, 0.007 * risky[0].score);
+  const p = Math.min(0.10, 0.006 * risky[0].score + (warIntensity >= 3 ? 0.012 : 0));
   if (nextRand(s) >= p) return s;
   const ev = uprisingInternal(s, risky[0].id, false);
   if (ev) reports.push({ kind: 'uprising', ...ev, by: ev.actor });
@@ -1341,6 +1837,59 @@ function aiThink(s, faction, reports) {
     && nextRand(s) < 0.2 + pers.diplomacy * 0.55) {
     doAction({ type: 'truce', partner: strongNeighbour[0] });
   }
+  // 2b) 结盟：外交性格主动找盟友（AI 之间；不向真人玩家提议，结盟与否
+  //     由玩家自己决定）。选接受评分最高者，评分太低不提议免吃闭门羹。
+  const peaceEra = s.era && s.era.kind === 'peace';
+  if (alliesOf(s, faction).length < 2 && s.reserves[faction] >= ALLY_COST + 4
+    && nextRand(s) < 0.03 + pers.diplomacy * 0.15) {
+    const candidates = allFactions(s).map((f) => f.id).filter((id) =>
+      id !== faction && territoriesOf(s, id).length
+      && !(id === s.player && !s.spectating && !s.botControlled)
+      && !areAllies(s, faction, id)
+      && alliesOf(s, id).length < ALLY_MAX
+      && !(s.allianceCd && s.allianceCd[pairKey(faction, id)] > s.tick))
+      .map((id) => ({ id, score: allianceScore(s, faction, id) }))
+      .filter((x) => x.score >= 0.52)
+      .sort((x, y) => y.score - x.score);
+    if (candidates.length) doAction({ type: 'ally', target: candidates[0].id });
+  }
+  // 2c) 解除同盟：盟友过强令人忌惮、或与己方记恨对象结盟时小概率退出
+  for (const ally of alliesOf(s, faction)) {
+    const threatening = territoriesOf(s, ally).length > territoriesOf(s, faction).length * 2.2
+      && pers.aggression > 0.5;
+    const betrayed = Object.entries(s.grudges || {}).some(([k, t]) =>
+      s.tick <= t && k.split('|').includes(faction)
+      && areAllies(s, ally, k.split('|').find((x) => x !== faction)));
+    if ((threatening || betrayed) && nextRand(s) < 0.015 + pers.aggression * 0.03) {
+      doAction({ type: 'breakAlliance', target: ally });
+      break;
+    }
+  }
+  // 2d) 贸易战/科技战：和平期主动竞争（打领先者/科技领先者），
+  //     战争期偶尔为之。不打盟友；被封锁时优先反制封锁者。
+  const rivals = allFactions(s).map((f) => f.id).filter((id) =>
+    id !== faction && territoriesOf(s, id).length && !areAllies(s, faction, id));
+  const embargoedBy = s.embargoes && s.embargoes[faction]
+    && s.tick <= s.embargoes[faction].untilTick ? s.embargoes[faction].by : null;
+  if (s.reserves[faction] >= TRADE_WAR_COST + 8
+    && nextRand(s) < (peaceEra ? 0.05 + pers.economy * 0.13 : 0.01 + pers.economy * 0.04)) {
+    const target = (embargoedBy && rivals.includes(embargoedBy)) ? embargoedBy
+      : rivals.filter((id) => cdReady(s, `${faction}|tradeWar|${id}`))
+        .sort((x, y) => incomeFor(s, y) - incomeFor(s, x))[0];
+    if (target && cdReady(s, `${faction}|tradeWar|${target}`)) {
+      doAction({ type: 'tradeWar', target });
+    }
+  }
+  if (s.reserves[faction] >= TECH_WAR_COST + 8
+    && nextRand(s) < (peaceEra ? 0.04 + Math.max(pers.economy, pers.military) * 0.12
+      : 0.01 + pers.military * 0.03)) {
+    const target = rivals.filter((id) => cdReady(s, `${faction}|techWar|${id}`))
+      .sort((x, y) => ((s.tech[y] || 0) - (s.tech[x] || 0))
+        || (territoriesOf(s, y).length - territoriesOf(s, x).length))[0];
+    if (target && ((s.tech[target] || 0) >= (s.tech[faction] || 0) || peaceEra)) {
+      doAction({ type: 'techWar', target });
+    }
+  }
   // 3) 经济/军备投资：按性格在基建、科技、空军、海军、核研间分配
   const reserve = () => s.reserves[faction];
   if (reserve() >= TECH_COST + 8 && (s.tech[faction] || 0) < 4
@@ -1393,7 +1942,7 @@ function aiThink(s, faction, reports) {
     const enemies = allFactions(s).map((f) => f.id).filter((id) => id !== faction
       && territoriesOf(s, id).length
       && (s.wars[pairKey(faction, id)] != null && s.tick - s.wars[pairKey(faction, id)] <= 12));
-    const wantNuke = desperate || (s.worldWar && pers.nuke >= 0.45);
+    const wantNuke = !peaceEra && (desperate || (s.worldWar && pers.nuke >= 0.45));
     if (enemies.length && wantNuke && nextRand(s) < 0.04 + pers.nuke * 0.08) {
       const targetFaction = enemies.sort((a, b) => totalTroops(s, b) - totalTroops(s, a))[0];
       const target = territoriesOf(s, targetFaction).slice()
@@ -1404,7 +1953,8 @@ function aiThink(s, faction, reports) {
   // 6) 空袭/封锁：交战中优先削弱敌边境与港口
   const warEnemies = allFactions(s).map((f) => f.id).filter((id) => id !== faction
     && territoriesOf(s, id).length && s.wars[pairKey(faction, id)] != null
-    && s.tick - s.wars[pairKey(faction, id)] <= 12 && !truceActive(s, faction, id));
+    && s.tick - s.wars[pairKey(faction, id)] <= 12 && !truceActive(s, faction, id)
+    && !areAllies(s, faction, id) && !(peaceEra && FACTION_BY_ID[id]));
   if ((s.air[faction] || 0) > 0 && warEnemies.length && nextRand(s) < 0.3 + pers.military * 0.4) {
     const targets = warEnemies.flatMap((id) => territoriesOf(s, id))
       .filter((id) => lands().some((own) => terrDistance(own, id, AIR_RANGE) <= AIR_RANGE))
@@ -1426,7 +1976,17 @@ function aiThink(s, faction, reports) {
     for (const to of ADJACENCY[from]) {
       const owner = s.owners[to];
       if (owner === faction) continue;
+      if (owner !== NEUTRAL && areAllies(s, faction, owner)) continue;
       if (owner !== NEUTRAL && truceActive(s, faction, owner)) continue;
+      // 和平期克制：主要势力间基本不开战（仅反击记恨/已交战者且门槛大涨），
+      // 中立与起义势力仍可吸收/镇压（小冲突）。
+      const peaceRestraint = peaceEra && owner !== NEUTRAL && FACTION_BY_ID[owner]
+        && FACTION_BY_ID[faction];
+      // 仅对近 6 月真正交战者反击（贸易战/科技战/摩擦的记恨不构成开战理由）
+      const retaliating = owner !== NEUTRAL
+        && s.wars[pairKey(faction, owner)] != null
+        && s.tick - s.wars[pairKey(faction, owner)] <= 6;
+      if (peaceRestraint && !retaliating) continue;
       const ratio = (s.troops[from] - 1) / Math.max(1, s.troops[to]);
       let needed = baseRatio * (1.25 - pers.aggression * 0.55);
       const grudge = owner !== NEUTRAL && s.grudges[pairKey(faction, owner)] != null
@@ -1437,6 +1997,7 @@ function aiThink(s, faction, reports) {
         && s.extraFactions[owner].origin === faction;
       if (owner === NEUTRAL) needed *= 1.05 - pers.neutralFocus * 0.25;
       else if (!atWar && !grudge) needed *= faction === 'china' ? 1.9 : 1.18; // 主动开战更谨慎
+      if (peaceRestraint) needed *= 1.8; // 和平期即便反击也克制
       if (grudge || rebelOfMine) needed /= Math.max(0.7, pers.retaliation * 0.75);
       let score = ratio - needed
         + (owner === NEUTRAL ? pers.neutralFocus * 0.35 : 0)
@@ -1459,6 +2020,8 @@ function aiThink(s, faction, reports) {
       for (const t of TERRITORIES) {
         const owner = s.owners[t.id];
         if (owner === faction || !isCoastal(t.id)) continue;
+        if (owner !== NEUTRAL && areAllies(s, faction, owner)) continue;
+        if (peaceEra && owner !== NEUTRAL && FACTION_BY_ID[owner]) continue;
         if (owner !== NEUTRAL && truceActive(s, faction, owner)) continue;
         const d = terrDistance(from, t.id, LANDING_RANGE);
         if (d < 2 || d > LANDING_RANGE) continue;
@@ -1488,6 +2051,7 @@ function aiThink(s, faction, reports) {
 export function tickWorld(state, opts = {}) {
   if (state.phase !== 'playing') return { state, reports: [] };
   let s = clone(state);
+  s.botControlled = !!opts.botPlayer; // bot 模拟动作不记真人贡献（和平胜利防挂机/误判）
   const reports = [];
   s.tick += 1;
   s.year = WORLD_START_YEAR + Math.floor(s.tick / 12);
@@ -1511,6 +2075,9 @@ export function tickWorld(state, opts = {}) {
     reports.push({ kind: type, type, actor: p.faction, by: p.faction, to: p.to, level,
       year: s.year, month: s.month + 1, eventNames: [] });
   }
+  // 和平期推进/触发（大事件进 reports 横幅队列）
+  eraStep(s, reports);
+  pruneConflicts(s);
   // 大萧条：阶段推进 + 随机爆发（2029 年后，间隔至少 5 年）
   depressionStep(s, reports);
   if (!s.depression && s.tick >= 36 && s.tick - s.lastDepressionTick >= 96
@@ -1553,11 +2120,12 @@ export function tickWorld(state, opts = {}) {
     }
   }
   // 随机导火索：接壤势力间小概率摩擦事件（不直接开战，但留怨恨）
-  if (s.tick > 12 && nextRand(s) < 0.01) {
+  if (s.tick > 12 && nextRand(s) < (s.era && s.era.kind === 'peace' ? 0.003 : 0.01)) {
     const alive = aliveFactions(s).map((f) => f.id);
     const pairs = [];
     for (const a of alive) for (const b of alive) {
-      if (a < b && factionsBorder(s, a, b) && !truceActive(s, a, b)) pairs.push([a, b]);
+      if (a < b && factionsBorder(s, a, b) && !truceActive(s, a, b)
+        && !areAllies(s, a, b)) pairs.push([a, b]);
     }
     if (pairs.length) {
       const [a, b] = pairs[Math.floor(nextRand(s) * pairs.length)];
@@ -1592,9 +2160,11 @@ export function tickWorld(state, opts = {}) {
       against: f.id, eventNames: [ev] });
   }
   if (territoriesOf(s, s.player).length === 0) s.playerDefeated = true;
+  pruneConflicts(s);
   const st = worldStatus(s);
   if (st.phase === 'finished') {
     s.phase = 'finished'; s.winner = st.winner; s.reason = st.reason;
+    s.result = st.result || { kind: st.reason, winner: st.winner, tick: s.tick };
     const last = s.landHistory[s.landHistory.length - 1];
     if (!last || last.tick !== s.tick) s.landHistory.push(landSample(s));
   }
@@ -1622,7 +2192,8 @@ const REVIEW_LEVEL_NAMES = {
 const REVIEW_EVENT_PRIORITY = {
   worldwar: 0, depression: 1, nuke: 2, defeat: 3, formalize: 4,
   worldwarEnd: 5, depressionWarn: 6, uprising: 7, capital: 8,
-  battle: 9, incident: 10, hub: 11, truce: 12,
+  peaceEraStart: 9, peaceEraEnd: 10, alliance: 11, allianceBreak: 12,
+  battle: 13, incident: 14, hub: 15, truce: 16, tradeWar: 17, techWar: 18,
 };
 
 /** 汇总一局终局评析要用的全部数据（纯函数，可单测）。 */
@@ -1679,6 +2250,14 @@ export function worldReviewData(state) {
     dead: ranked.filter((r) => !r.alive).map((r) => r.id),
     human: { ...emptyWorldStats(), ...(state.humanStats || {}) },
     winnerStats: { ...emptyWorldStats(), ...((state.stats || {})[state.winner] || {}) },
+    result: state.result || (state.reason
+      ? { kind: state.reason, winner: state.winner, tick: state.tick } : null),
+    peaceWin: state.reason === 'peace',
+    era: state.era ? { ...state.era } : { kind: 'war' },
+    peaceEraCount: state.peaceEraCount || 0,
+    peaceMonths: state.peaceMonths || 0,
+    myAllies: alliesOf(state, state.player),
+    peaceContribution: peaceContribution(state),
     myTech: (state.tech || {})[state.player] || 0,
     myAir: (state.air || {})[state.player] || 0,
     myNavy: (state.navy || {})[state.player] || 0,
@@ -1709,7 +2288,10 @@ export function buildWorldReviewPrompt(state, lang = 'zh') {
     ? d.majorEvents.map((e) => `${e.year}/${e.month} ${en ? e.en : e.zh}`).join(en ? '; ' : '；')
     : (en ? 'none recorded' : '无重大事件记录');
   const pathLine = d.playerPath.map((p) => name(p.faction)).join(' → ');
-  const result = d.spectating
+  const result = d.peaceWin
+    ? (en ? `The player achieved a World Peace Victory: a long era of peace with no great-power war, rank #${d.myRank} and peace contribution ${d.peaceContribution}.`
+      : `玩家达成世界和平胜利：和平期长期持续、无大国战争，排名第 ${d.myRank}、和平贡献分 ${d.peaceContribution}。`)
+    : d.spectating
     ? (en ? `The player was defeated and spectated to the end; ${name(d.winner)} won.`
       : `玩家战败后旁观到终局，${name(d.winner)}获胜。`)
     : d.won
@@ -1735,7 +2317,10 @@ export function buildWorldReviewPrompt(state, lang = 'zh') {
         + `tech researches ${h.tech}, air squadrons raised ${h.buildAir}, fleets raised ${h.buildNavy}, `
         + `airstrikes ${h.airstrike}, blockades ${h.blockade}, nuclear weapons researched ${h.researchNuke}, `
         + `nuclear strikes launched ${h.nukeLaunch}, reinforcements ${h.reinforce} (${h.reinforceTroops} troops), `
-        + `powers destroyed by the player ${h.defeatsInflicted}.`,
+        + `powers destroyed by the player ${h.defeatsInflicted}; alliances formed ${h.ally} (refused ${h.allyRefused}), `
+        + `alliances dissolved ${h.breakAlliance}, trade wars ${h.tradeWar}, tech wars ${h.techWar}. `
+        + `Peace eras this game: ${d.peaceEraCount} (${d.peaceMonths} months total); player's allies at the end: `
+        + `${d.myAllies.map(name).join(', ') || 'none'}; peace contribution score ${d.peaceContribution}.`,
       `Major events (chronicle): ${eventLine}`,
       'Write the review in English, 110-160 words, one or two short paragraphs, no title, no list. '
         + 'Cover: the player style of play (judge from the action counts), the turning point, why they won or lost, '
@@ -1759,7 +2344,10 @@ export function buildWorldReviewPrompt(state, lang = 'zh') {
       + `进攻被击退 ${h.repelled} 次、丢失领地 ${h.lostTerritories} 块、贸易 ${h.trade} 次、停战达成 ${h.truce} 次`
       + `（被拒 ${h.truceRefused} 次）、基建 ${h.invest} 次、科技 ${h.tech} 次、组建空军 ${h.buildAir} 次、`
       + `组建舰队 ${h.buildNavy} 次、空袭 ${h.airstrike} 次、封锁 ${h.blockade} 次、研发核武器 ${h.researchNuke} 次、`
-      + `核打击 ${h.nukeLaunch} 次、增兵 ${h.reinforce} 次（共 ${h.reinforceTroops} 兵）、亲手灭掉势力 ${h.defeatsInflicted} 个。`,
+      + `核打击 ${h.nukeLaunch} 次、增兵 ${h.reinforce} 次（共 ${h.reinforceTroops} 兵）、亲手灭掉势力 ${h.defeatsInflicted} 个；`
+      + `结盟达成 ${h.ally} 次（被拒 ${h.allyRefused} 次）、解除同盟 ${h.breakAlliance} 次、贸易战 ${h.tradeWar} 次、科技战 ${h.techWar} 次。`
+      + `本局和平期 ${d.peaceEraCount} 段共 ${d.peaceMonths} 个月；终局玩家盟友：${d.myAllies.map(name).join('、') || '无'}；`
+      + `和平贡献分 ${d.peaceContribution}。`,
     `重大事件史：${eventLine}`,
     '用中文写评析，180–280 字，一到两段，不要标题、不要列表。内容要包括：点评玩家打法（按动作计数判断风格）、'
       + '指出转折点、说明输赢原因，最后一句给下局的改进建议。语气像棋坛老友：赢了开头带一句「算你牛逼」，'
@@ -1780,12 +2368,16 @@ export function localWorldReview(state, lang = 'zh') {
   const myLands = d.me ? d.me.lands : 0;
   const winnerLands = d.winnerRow ? d.winnerRow.lands : 0;
   const aggression = h.attack + h.landing + h.airstrike + h.nukeLaunch;
-  const economy = h.trade + h.invest + h.tech;
+  const economy = h.trade + h.invest + h.tech + h.ally + h.tradeWar + h.techWar;
   const notable = d.majorEvents.find((e) => ['worldwar', 'depression', 'nuke'].includes(e.kind))
     || d.majorEvents[d.majorEvents.length - 1] || null;
   const drop = d.peak.lands - myLands;
   let suggestion;
-  if (d.won) {
+  if (d.peaceWin) {
+    suggestion = en
+      ? 'Next game, try winning the peace with a weaker power or on a harder difficulty — diplomacy clearly suits you.'
+      : '下局可以换个弱势势力或升一档难度再试一次和平胜利，你这套外交打法已经成型了。';
+  } else if (d.won) {
     suggestion = en
       ? 'Next game, try a harder difficulty or a weaker starting power — this formula clearly works for you.'
       : '下局可以升一档难度或换个弱势开局的势力，这套打法你已经玩明白了。';
@@ -1815,7 +2407,10 @@ export function localWorldReview(state, lang = 'zh') {
       : `建议：早点盯住领先的${name(d.winner)}，在它拉开差距前就通商、停战或出手牵制，别等结算才发现追不上。`;
   }
   if (en) {
-    const open = d.spectating
+    const open = d.peaceWin
+      ? `Fair play, you smashed it — a World Peace Victory for ${name(d.player)}: rank #${d.myRank}/${d.totalFactions}, `
+        + `${myLands} lands, peace contribution ${d.peaceContribution}, without a great-power war.`
+      : d.spectating
       ? `Spectating to the end: ${name(d.winner)} took the game with ${winnerLands} lands, `
         + `while your ${name(d.player)} finished #${d.myRank}/${d.totalFactions} on ${myLands} lands.`
       : d.won
@@ -1841,7 +2436,9 @@ export function localWorldReview(state, lang = 'zh') {
         : '';
     return `${open} ${style} ${turn}${extra} ${suggestion}`;
   }
-  const open = d.spectating
+  const open = d.peaceWin
+    ? `算你牛逼——${name(d.player)}达成世界和平胜利：第 ${d.myRank}/${d.totalFactions} 名、${myLands} 块领地、和平贡献分 ${d.peaceContribution}，不战而胜。`
+    : d.spectating
     ? `旁观到终局：${name(d.winner)}以 ${winnerLands} 块领地赢下这局，你的${name(d.player)}最终第 ${d.myRank}/${d.totalFactions} 名、剩 ${myLands} 块。`
     : d.won
       ? `算你牛逼——${name(d.player)}在「${REVIEW_LEVEL_NAMES.zh[d.level]}」难度下以 ${myLands}/${d.totalLands} 块领地拿下第一。`

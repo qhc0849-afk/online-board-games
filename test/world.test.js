@@ -15,6 +15,10 @@ import {
   AIR_COST, NAVY_COST, NUKE_COST, NUKE_TECH_REQ,
   WORLD_WAR_MIN_FACTIONS, WORLD_WAR_MIN_ORIGINAL,
   worldReviewData, buildWorldReviewPrompt, localWorldReview, emptyWorldStats,
+  areAllies, alliesOf, relationBetween, allianceScore, allyAccepted,
+  unrestScore, peaceContribution, peaceVictoryProgress,
+  ALLY_COST, ALLY_TRADE_BONUS, TRADE_WAR_COST, TECH_WAR_COST,
+  PEACE_WIN_MONTHS, PEACE_WIN_CONTRIBUTION,
 } from '../shared/world.js';
 
 test('地图规模 71 块与相邻对称、全图连通', () => {
@@ -606,12 +610,12 @@ test('终局评析数据：走势采样、排名与事件汇总', () => {
   s = out.state;
   assert.ok(s.landHistory.length >= 4, '每年 1 月采样');
   const d = worldReviewData(s);
-  assert.equal(d.ranked.length, 14);
+  assert.ok(d.ranked.length >= 14, '14 原势力（起义新势力另计）');
   assert.equal(d.totalLands, 71);
-  assert.ok(d.myRank >= 1 && d.myRank <= 14);
+  assert.ok(d.myRank >= 1 && d.myRank <= d.ranked.length);
   assert.equal(d.myTrend[0].year, 2026);
   assert.ok(d.peak.lands >= d.me.lands);
-  assert.equal(d.alive.length + d.dead.length, 14);
+  assert.equal(d.alive.length + d.dead.length, d.ranked.length);
 });
 
 test('终局评析提示词：中英双语、含真实数据、不带个人信息', () => {
@@ -668,4 +672,290 @@ test('本地兜底评析：引用真实排名/动作数字，中英双语，旁�
   const spec = { ...s, spectating: true };
   assert.match(localWorldReview(spec, 'zh'), /旁观到终局/);
   assert.match(localWorldReview(spec, 'en'), /Spectating to the end/);
+});
+
+// ---------- 沙盘大改：结盟 / 和平期 / 贸易科技战 / 和平胜利 ----------
+test('结盟：接受对称入表+事件入史；拒绝收1点+冷却+记恨', () => {
+  let s = createWorldGame({ player: 'china', level: 2, seed: 5 });
+  s = { ...s, reserves: { ...s.reserves, china: 50 } };
+  assert.ok(allyAccepted(s, 'china', 'canada'), `评分 ${allianceScore(s, 'china', 'canada')}`);
+  const r = applyAction(s, { type: 'ally', actor: 'china', target: 'canada' });
+  assert.equal(r.ok, true);
+  assert.equal(r.event.accepted, true);
+  assert.equal(areAllies(r.state, 'china', 'canada'), true);
+  assert.equal(areAllies(r.state, 'canada', 'china'), true, '对称结构');
+  assert.equal(r.state.reserves.china, 50 - ALLY_COST);
+  assert.ok(r.event.eventNames.some((e) => e.kind === 'alliance' && e.a === 'china' && e.b === 'canada'
+    && e.zh.includes('结成同盟') && e.en.includes('Alliance')));
+  assert.ok(r.state.eventHistory.some((e) => e.kind === 'alliance' && e.a === 'china'));
+  assert.equal(applyAction(r.state, { type: 'ally', actor: 'china', target: 'canada' }).reason, 'alreadyAlly');
+  assert.equal(r.state.humanStats.ally, 1);
+  // 日本军国主义拒绝结盟
+  assert.equal(allyAccepted(s, 'china', 'japan'), false);
+  const r2 = applyAction(s, { type: 'ally', actor: 'china', target: 'japan' });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.event.accepted, false);
+  assert.equal(r2.state.reserves.china, 49, '被拒只收 1 点');
+  assert.ok(r2.event.eventNames.some((e) => e.kind === 'allianceReject' && e.a === 'china' && e.b === 'japan'));
+  assert.equal(applyAction(r2.state, { type: 'ally', actor: 'china', target: 'japan' }).reason,
+    'allianceCooldown', '被拒冷却内不可再提议');
+  assert.equal(r2.state.humanStats.allyRefused, 1);
+  assert.equal(r2.state.humanStats.ally, 0);
+});
+
+test('结盟：盟友互不进攻（拦截给原因）、贸易加成+跨海通商、解除后果', () => {
+  let s = createWorldGame({ player: 'china', level: 2, seed: 5 });
+  s = { ...s, reserves: { ...s.reserves, china: 100 } };
+  s = applyAction(s, { type: 'ally', actor: 'china', target: 'india' }).state;
+  assert.equal(areAllies(s, 'china', 'india'), true);
+  const atk = applyAction(s, { type: 'attack', actor: 'china', from: 'china_west', to: 'india_north', amount: 5 });
+  assert.equal(atk.ok, false);
+  assert.equal(atk.reason, 'ally', '进攻盟友须先解除');
+  assert.equal(applyAction(s, { type: 'tradeWar', actor: 'china', target: 'india' }).reason, 'ally');
+  // 盟友贸易加成
+  const gainAlly = tradeGain(s, 'china', 'india');
+  const noAlly = { ...s, alliances: { ...s.alliances, china: [], korea: [] } };
+  assert.equal(gainAlly - tradeGain(noAlly, 'china', 'india'), ALLY_TRADE_BONUS);
+  // 盟友跨海通商（中国—加拿大不接壤）
+  const s2 = applyAction({ ...s, reserves: { ...s.reserves, china: 100 } },
+    { type: 'ally', actor: 'china', target: 'canada' }).state;
+  assert.equal(canTrade(s2, 'china', 'canada'), true, '盟友可跨海贸易');
+  const tr = applyAction(s2, { type: 'trade', actor: 'china', partner: 'canada' });
+  assert.equal(tr.ok, true);
+  assert.ok(tr.event.from && tr.event.to, '跨海商路起讫供动画');
+  // 主动解除：关系下降+短期敌意+不可立即再结盟
+  const br = applyAction(s, { type: 'breakAlliance', actor: 'china', target: 'india' });
+  assert.equal(br.ok, true);
+  assert.equal(areAllies(br.state, 'china', 'india'), false);
+  assert.equal(areAllies(br.state, 'india', 'china'), false);
+  assert.ok(br.event.eventNames.some((e) => e.kind === 'allianceBreak' && e.a === 'china' && e.b === 'india'));
+  assert.ok(br.state.grudges['china|india'] > br.state.tick, '短期敌意');
+  assert.equal(applyAction(br.state, { type: 'ally', actor: 'china', target: 'india' }).reason,
+    'allianceCooldown');
+  assert.equal(applyAction(br.state, { type: 'breakAlliance', actor: 'china', target: 'india' }).reason, 'notAlly');
+  assert.equal(br.state.humanStats.breakAlliance, 1);
+});
+
+test('共同防御：盟友被进攻时增援参战（事件带 a/b、记恨进攻方）', () => {
+  let aided = 0;
+  for (let seed = 1; seed <= 30; seed++) {
+    let s = createWorldGame({ player: 'china', level: 2, seed });
+    s = { ...s, reserves: { ...s.reserves, china: 100, eu: 50 },
+      troops: { ...s.troops, china_west: 40, india_north: 10 } };
+    s = applyAction(s, { type: 'ally', actor: 'india', target: 'eu' }).state;
+    if (!areAllies(s, 'india', 'eu')) continue;
+    const r = applyAction(s, { type: 'attack', actor: 'china', from: 'china_west', to: 'india_north', amount: 20 });
+    assert.equal(r.ok, true);
+    const aid = r.event.eventNames.find((e) => e.kind === 'allianceAid');
+    if (aid) {
+      aided += 1;
+      assert.equal(aid.a, 'eu');
+      assert.equal(aid.b, 'india');
+      assert.ok(aid.amount >= 2 && aid.amount <= 8);
+      assert.ok(r.state.grudges['china|eu'] > r.state.tick, '增援方对进攻方记恨');
+      assert.ok(r.state.eventHistory.some((e) => e.kind === 'allianceAid'));
+    }
+  }
+  assert.ok(aided >= 3, `30 个种子中应多次触发共同防御，实际 ${aided}`);
+});
+
+test('relationBetween：self/ally/truce/war/neutral', () => {
+  let s = createWorldGame({ player: 'china', level: 2, seed: 5 });
+  s = { ...s, reserves: { ...s.reserves, china: 100 } };
+  assert.equal(relationBetween(s, 'china', 'china'), 'self');
+  assert.equal(relationBetween(s, 'china', 'brazil'), 'neutral');
+  s = applyAction(s, { type: 'ally', actor: 'china', target: 'canada' }).state;
+  assert.equal(relationBetween(s, 'china', 'canada'), 'ally');
+  const truce = applyAction(s, { type: 'truce', actor: 'china', partner: 'india' }).state;
+  assert.equal(relationBetween(truce, 'china', 'india'), 'truce');
+  const war = { ...s, wars: { 'china|japan': s.tick } };
+  assert.equal(relationBetween(war, 'china', 'japan'), 'war');
+  const oldWar = { ...s, tick: s.tick + 13, wars: { 'china|japan': s.tick } };
+  assert.equal(relationBetween(oldWar, 'china', 'japan'), 'neutral', '交战超 12 月回中立');
+});
+
+test('战争期起义概率增大：unrestScore 战争因子可查、和平期克制', () => {
+  const s = createWorldGame({ player: 'china', level: 2, seed: 5 });
+  // 中国新占朝鲜半岛、驻军薄
+  const occupied = { ...s, owners: { ...s.owners, korea: 'china' },
+    troops: { ...s.troops, korea: 3 }, occupiedSince: { ...s.occupiedSince, korea: s.tick } };
+  const peaceScore = unrestScore(occupied, 'korea');
+  // 与日本交战（前线：朝鲜半岛邻日本南部）
+  const atWar = { ...occupied, wars: { 'china|japan': s.tick } };
+  const warScore = unrestScore(atWar, 'korea');
+  assert.ok(warScore > peaceScore + 2, `战争因子显著加分 ${peaceScore} -> ${warScore}`);
+  // 多线作战更高
+  const multiWar = { ...occupied, wars: { 'china|japan': s.tick, 'china|india': s.tick, 'china|russia': s.tick } };
+  assert.ok(unrestScore(multiWar, 'korea') > warScore);
+  // 和平期整体克制
+  const peaceEra = { ...atWar, era: { kind: 'peace', sinceTick: s.tick, untilTick: s.tick + 36, majorWars: 0, defeats: 0 } };
+  assert.ok(unrestScore(peaceEra, 'korea') < warScore * 0.7);
+  // 和平国家低风险：本土厚驻军
+  assert.ok(unrestScore(s, 'china_east') < 1);
+});
+
+test('和平期：触发大事件、AI 克制大国开战、到期结束', () => {
+  // 世界大战结束后疲惫期进入和平期
+  let s = createWorldGame({ player: 'china', level: 2, seed: 5 });
+  s = forceWorldWar(s).state;
+  s = { ...s, wars: {} };
+  let sawStart = false;
+  for (let i = 0; i < 16 && s.phase === 'playing'; i++) {
+    const out = tickWorld(s, { botPlayer: true });
+    s = out.state;
+    if (out.reports.some((r) => r.kind === 'peaceEraStart'
+      && r.eventNames[0].zh.includes('和平期') && r.eventNames[0].en.includes('Peace'))) sawStart = true;
+  }
+  assert.ok(sawStart || s.peaceEraCount > 0, '战后应进入和平期');
+  assert.ok(s.eventHistory.some((e) => e.kind === 'peaceEraStart'));
+  // 和平期 AI 不在主要势力间新开战（构造和平期跑 24 月查 wars 新增大国对）
+  let p = createWorldGame({ player: 'brazil', level: 3, seed: 9 });
+  p = { ...p, era: { kind: 'peace', sinceTick: 0, untilTick: 72, majorWars: 0, defeats: 0 } };
+  const out = advanceMonths(p, 24, { botPlayer: true });
+  const majorWars = Object.entries(out.state.wars).filter(([k]) => {
+    const [a, b] = k.split('|');
+    return FACTIONS.some((f) => f.id === a) && FACTIONS.some((f) => f.id === b);
+  });
+  assert.equal(out.state.era.majorWars, 0, '和平期无主要势力间战争');
+  assert.equal(majorWars.length, 0);
+  // 到期结束发事件
+  let e = createWorldGame({ player: 'china', level: 2, seed: 5 });
+  e = { ...e, era: { kind: 'peace', sinceTick: 0, untilTick: 3, majorWars: 0, defeats: 0 } };
+  const ended = advanceMonths(e, 4);
+  assert.equal(ended.state.era.kind, 'war');
+  assert.ok(ended.reports.some((r) => r.kind === 'peaceEraEnd'));
+  assert.ok(ended.state.eventHistory.some((x) => x.kind === 'peaceEraEnd'));
+});
+
+test('贸易战：和平期封锁削收入+抢份额、反制、冷却、不可打盟友', () => {
+  let s = createWorldGame({ player: 'china', level: 2, seed: 5 });
+  s = { ...s, reserves: { ...s.reserves, china: 100, usa: 100 },
+    era: { kind: 'peace', sinceTick: 0, untilTick: 60, majorWars: 0, defeats: 0 } };
+  const usaIncome = incomeFor(s, 'usa');
+  const r = applyAction(s, { type: 'tradeWar', actor: 'china', target: 'usa' });
+  assert.equal(r.ok, true);
+  assert.equal(r.event.gain, 5, '和平期抢市场份额 +5');
+  assert.equal(r.state.reserves.china, 100 - TRADE_WAR_COST + 5);
+  assert.ok(incomeFor(r.state, 'usa') < usaIncome, '目标收入被削');
+  assert.ok(r.event.eventNames.some((e) => e.kind === 'tradeWar' && e.a === 'china' && e.b === 'usa'));
+  assert.equal(applyAction(r.state, { type: 'tradeWar', actor: 'china', target: 'usa' }).reason, 'cooldown');
+  assert.equal(r.state.humanStats.tradeWar, 1);
+  // 目标反制：收益减半、事件标 counter
+  const counter = applyAction(r.state, { type: 'tradeWar', actor: 'usa', target: 'china' });
+  assert.equal(counter.ok, true);
+  assert.equal(counter.event.counter, true);
+  assert.equal(counter.event.gain, 2);
+  // 封锁期间双方不可通商（中国—印度先封锁再贸易）
+  const blocked = applyAction(s, { type: 'tradeWar', actor: 'china', target: 'india' }).state;
+  assert.equal(canTrade(blocked, 'china', 'india'), false);
+  // 战争期效果打折
+  const warEra = { ...s, era: { kind: 'war', sinceTick: 0, untilTick: null, majorWars: 0, defeats: 0 } };
+  const r2 = applyAction(warEra, { type: 'tradeWar', actor: 'china', target: 'usa' });
+  assert.equal(r2.event.gain, 2, '战争期性价比打折');
+});
+
+test('科技战：成功加速己方/延缓目标、失败暴露补偿、冷却', () => {
+  let successes = 0; let failures = 0;
+  for (let seed = 1; seed <= 40; seed++) {
+    let s = createWorldGame({ player: 'china', level: 2, seed });
+    s = { ...s, reserves: { ...s.reserves, china: 100, usa: 50 },
+      era: { kind: 'peace', sinceTick: 0, untilTick: 60, majorWars: 0, defeats: 0 } };
+    const r = applyAction(s, { type: 'techWar', actor: 'china', target: 'usa' });
+    assert.equal(r.ok, true);
+    assert.equal(r.state.reserves.china, 100 - TECH_WAR_COST);
+    assert.ok(r.event.eventNames.some((e) => e.kind === 'techWar' && e.a === 'china' && e.b === 'usa'));
+    if (r.event.success) {
+      successes += 1;
+      assert.ok(r.state.pending.some((x) => x.faction === 'china' && x.kind === 'tech'
+        && x.readyTick <= r.state.tick + 2), '己方科技加速立项');
+      assert.ok(r.state.techDelay.usa > r.state.tick, '目标科技被封锁延缓');
+      // 封锁期目标不可新立项科技
+      assert.equal(applyAction(
+        { ...r.state, reserves: { ...r.state.reserves, usa: 100 } },
+        { type: 'tech', actor: 'usa' }).reason, 'techBlockade');
+    } else {
+      failures += 1;
+      assert.equal(r.state.reserves.usa, 53, '失败暴露给对方补偿');
+    }
+    assert.equal(applyAction(r.state, { type: 'techWar', actor: 'china', target: 'usa' }).reason, 'cooldown');
+  }
+  assert.ok(successes >= 10 && failures >= 3, `成功 ${successes} 失败 ${failures}（成功率机制）`);
+});
+
+test('世界和平胜利：满期+无大国战争+排名+贡献才达成，挂机不能赢', () => {
+  let s = createWorldGame({ player: 'china', level: 2, seed: 5 });
+  const base = { ...s, tick: 100, year: 2034, month: 4,
+    era: { kind: 'peace', sinceTick: 100 - PEACE_WIN_MONTHS, untilTick: 160, majorWars: 0, defeats: 0 } };
+  // 挂机：贡献 0 不达成
+  assert.equal(peaceVictoryProgress(base).met, false);
+  assert.equal(peaceContribution(base), 0);
+  assert.equal(worldStatus(base).phase, 'playing');
+  // 贡献达标 + 排名靠前（中国开局领地数居前列需核对：给足领地保前 4）
+  const owners = { ...base.owners };
+  ['mongolia', 'korea', 'se_asia_mainland', 'pakistan'].forEach((id) => { owners[id] = 'china'; });
+  const contributor = { ...base, owners,
+    humanStats: { ...emptyWorldStats(), trade: 6, ally: 2, tech: 3, invest: 2, truce: 1 } };
+  assert.ok(peaceContribution(contributor) >= PEACE_WIN_CONTRIBUTION,
+    `贡献 ${peaceContribution(contributor)}`);
+  const prog = peaceVictoryProgress(contributor);
+  assert.ok(prog.rank <= 4, `排名 ${prog.rank}`);
+  assert.equal(prog.met, true);
+  const st = worldStatus(contributor);
+  assert.equal(st.phase, 'finished');
+  assert.equal(st.winner, 'china');
+  assert.equal(st.reason, 'peace');
+  assert.equal(st.result.kind, 'peace');
+  const settled = settle(contributor);
+  assert.equal(settled.result.kind, 'peace');
+  // 期间有大国战争则不达成
+  const broken = { ...contributor, era: { ...contributor.era, majorWars: 1 } };
+  assert.equal(peaceVictoryProgress(broken).met, false);
+  // 期间有势力灭亡则不达成
+  const dead = { ...contributor, era: { ...contributor.era, defeats: 1 } };
+  assert.equal(peaceVictoryProgress(dead).met, false);
+  // 时长不足不达成
+  const short = { ...contributor, era: { ...contributor.era, sinceTick: 90 } };
+  assert.equal(peaceVictoryProgress(short).met, false);
+  // 评析适配和平结局
+  const zh = buildWorldReviewPrompt(settled, 'zh');
+  assert.match(zh, /世界和平胜利/);
+  assert.match(zh, /和平贡献分/);
+  const en = buildWorldReviewPrompt(settled, 'en');
+  assert.match(en, /World Peace Victory/);
+  assert.doesNotMatch(en, /[一-鿿]/);
+  assert.match(localWorldReview(settled, 'zh'), /世界和平胜利/);
+  assert.match(localWorldReview(settled, 'en'), /World Peace Victory/);
+});
+
+test('conflicts 活跃冲突对：交战登记、过期自动移除', () => {
+  let s = createWorldGame({ player: 'china', level: 2, seed: 5 });
+  s = { ...s, troops: { ...s.troops, china_west: 40, india_north: 10 } };
+  const r = applyAction(s, { type: 'attack', actor: 'china', from: 'china_west', to: 'india_north', amount: 20 });
+  assert.equal(r.ok, true);
+  const c = r.state.conflicts.find((x) =>
+    (x.a === 'china' && x.b === 'india') || (x.a === 'india' && x.b === 'china'));
+  assert.ok(c, '冲突对登记');
+  assert.equal(c.territoryId, 'india_north');
+  assert.equal(c.sinceTick, r.state.tick);
+  // 7 个月无新交战后自动移除（旁观推进，AI 可能再战印度——只查该对 lastTick 过期逻辑）
+  const stale = { ...r.state, conflicts: [{ a: 'china', b: 'brazil', territoryId: 'brazil_north',
+    sinceTick: r.state.tick - 10, lastTick: r.state.tick - 7 }] };
+  const later = tickWorld(stale).state;
+  assert.equal(later.conflicts.some((x) => x.b === 'brazil'), false, '过期冲突移除');
+});
+
+test('AI 会结盟与打贸易/科技战（整局事件与计数）', () => {
+  let s = createWorldGame({ player: 'brazil', level: 2, seed: 42 });
+  let guard = 0;
+  while (s.phase === 'playing' && guard++ < 300) s = tickWorld(s, { botPlayer: true }).state;
+  assert.equal(s.phase, 'finished');
+  assert.ok(s.eventHistory.some((e) => e.kind === 'alliance'), 'AI 之间结盟');
+  const totals = Object.values(s.stats).reduce((acc, st) => ({
+    tradeWar: acc.tradeWar + st.tradeWar, techWar: acc.techWar + st.techWar,
+    ally: acc.ally + st.ally,
+  }), { tradeWar: 0, techWar: 0, ally: 0 });
+  assert.ok(totals.ally >= 1 && totals.tradeWar >= 1 && totals.techWar >= 1,
+    JSON.stringify(totals));
+  assert.notEqual(s.reason, 'peace', 'bot 操控不触发和平胜利（贡献只记真人）');
+  assert.ok(s.result && s.result.kind === s.reason, '终局 result 与 reason 一致');
 });
