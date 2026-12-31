@@ -29,7 +29,7 @@
 //   when 为 ctx.currentTime 时间轴上的绝对时间（秒），缺省为立即。
 // noteParams(midi, vel) 为纯函数，导出供测试断言参数单调性。
 
-import { midiToFreq } from './piano-score.js?v=20261231b';
+import { midiToFreq } from './piano-score.js?v=20261231c';
 
 const clamp01 = (v) => Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0));
 
@@ -70,9 +70,21 @@ function harmProfile(midi) {
   return A.at(-1)[1];
 }
 
+// 参数缓存：示范/连弹时同一音高+近似力度反复触发，避免每音重算谐波轮廓
+// （exp/log 插值）占用主线程。返回对象只读使用，noteOn 不修改它。
+const paramsCache = new Map();
 export function noteParams(midi, vel = 0.8) {
-  const m = Math.min(108, Math.max(21, midi));
+  const m = Math.min(108, Math.max(21, Math.round(midi)));
   const v = clamp01(vel);
+  const cacheKey = m * 128 + Math.round(v * 64);
+  const cached = paramsCache.get(cacheKey);
+  if (cached) return cached;
+  const params = computeNoteParams(m, v);
+  if (paramsCache.size > 1024) paramsCache.clear();
+  paramsCache.set(cacheKey, params);
+  return params;
+}
+function computeNoteParams(m, v) {
   const freq = midiToFreq(m);
   const t = (m - 21) / 87; // 0 低音 … 1 高音
 
@@ -179,8 +191,34 @@ export function createPianoAudio(options = {}) {
     for (let i = 0; i < d.length; i++) d[i] = rnd() * (1 - i / d.length);
   }
 
-  let pedalDown = false;
+  // 踏板按来源（user/demo…）各一条时间轴：示范可提前把踏板事件排进
+  // 音频时钟（when 为未来时刻），noteOff 按「该时刻踏板是否踩下」判定，
+  // 不再是旧版 setPedal 立即翻转全局标志（提前调度会串扰当前音）。
+  const pedalSources = new Map(); // source -> [{t, down}] 按 t 升序
+  function pedalDownAt(t) {
+    for (const events of pedalSources.values()) {
+      let down = false;
+      for (const e of events) { if (e.t <= t) down = e.down; else break; }
+      if (down) return true;
+    }
+    return false;
+  }
+  function prunePedalEvents() {
+    const horizon = ctx.currentTime - 2;
+    for (const [source, events] of pedalSources) {
+      let keepFrom = 0;
+      for (let i = 0; i < events.length; i++) if (events[i].t < horizon) keepFrom = i;
+      if (keepFrom > 0) pedalSources.set(source, events.slice(keepFrom));
+    }
+  }
   const voices = new Map(); // midi -> Set<voice>（同音可重叠，旧音快速止音）
+  let voiceSeq = 0;
+  const MAX_VOICES = 42; // 并发声部上限：超限偷最旧声部，防节点堆积卡顿
+  function voiceCount() {
+    let n = 0;
+    for (const set of voices.values()) n += set.size;
+    return n;
+  }
 
   function makeImpulse(c, seconds, decayPow) {
     const len = Math.ceil(c.sampleRate * seconds);
@@ -200,30 +238,56 @@ export function createPianoAudio(options = {}) {
   }
 
   function releaseVoice(voice, when, fast = false) {
-    if (voice.released) return;
-    voice.released = true;
     const t = Math.max(when, ctx.currentTime);
+    // 已排了未来释放（示范 noteOff 提前调度）的声部仍可被提前取消
+    // （暂停/跳段）；旧版一标记 released 就再也取消不掉。
+    if (voice.released && t >= voice.releaseAt) return;
+    voice.released = true;
+    voice.releaseAt = t;
     const rel = fast ? 0.03 : voice.params.release;
     const g = voice.gain.gain;
-    if (typeof g.cancelScheduledValues === 'function') g.cancelScheduledValues(t);
-    if (typeof g.setValueAtTime === 'function') {
-      // 从当前值指数衰减到近零（setTargetAtTime 时间常数取 rel/3）
-      const cur = typeof g.value === 'number' && g.value > 0 ? g.value : voice.peak;
-      g.setValueAtTime(Math.max(cur, 0.0001), t);
-      g.setTargetAtTime(0.0001, t, rel / 3);
+    if (t <= voice.startAt) {
+      // 取消尚未发声的提前调度音（暂停/跳段时）：增益压零 + 振荡器
+      // 在 start 之前 stop，保证不发声。
+      if (typeof g.cancelScheduledValues === 'function') g.cancelScheduledValues(ctx.currentTime);
+      if (typeof g.setValueAtTime === 'function') g.setValueAtTime(0.0001, ctx.currentTime);
+      voice.oscs.forEach((o) => { try { o.stop(voice.startAt); } catch { /* 已停 */ } });
+      if (voice.noise) { try { voice.noise.stop(voice.startAt); } catch { /* 已停 */ } }
+    } else {
+      if (typeof g.cancelScheduledValues === 'function') g.cancelScheduledValues(t);
+      if (typeof g.setValueAtTime === 'function') {
+        // 从当前值指数衰减到近零（setTargetAtTime 时间常数取 rel/3）
+        const cur = typeof g.value === 'number' && g.value > 0 ? g.value : voice.peak;
+        g.setValueAtTime(Math.max(cur, 0.0001), t);
+        g.setTargetAtTime(0.0001, t, rel / 3);
+      }
+      const stopAt = t + rel + 0.1;
+      voice.oscs.forEach((o) => { try { o.stop(stopAt); } catch { /* 已停 */ } });
     }
-    const stopAt = t + rel + 0.1;
-    voice.oscs.forEach((o) => { try { o.stop(stopAt); } catch { /* 已停 */ } });
-    const set = voices.get(voice.midi);
-    if (set) { set.delete(voice); if (!set.size) voices.delete(voice.midi); }
+    // 立即释放才移出登记；未来释放保留登记（声部上限计数、踏板、
+    // 暂停取消都要找得到它），振荡器 ended 时由 onended 清理。
+    if (t <= ctx.currentTime + 0.001) {
+      const set = voices.get(voice.midi);
+      if (set) { set.delete(voice); if (!set.size) voices.delete(voice.midi); }
+    }
   }
 
-  function noteOn(midi, vel = 0.8, when) {
+  function noteOn(midi, vel = 0.8, when, tag) {
     const t0 = Math.max(when ?? ctx.currentTime, ctx.currentTime);
     const params = noteParams(midi, vel);
-    // 同音重触发：旧音快速止音（制音器落下再抬起），防叠加爆音
+    // 同音重触发：旧音快速止音（制音器落下再抬起），防叠加爆音。
+    // 只止已发声的旧音；同音的未来调度音（重叠乐句）保留各自时序。
     const existing = voices.get(midi);
-    if (existing) [...existing].forEach((v) => releaseVoice(v, t0, true));
+    if (existing) [...existing].forEach((v) => { if (v.startAt <= t0) releaseVoice(v, t0, true); });
+    // 声部上限：偷最旧的已发声声部（快速释放），防密集段节点堆积
+    while (voiceCount() >= MAX_VOICES) {
+      let oldest = null;
+      for (const set of voices.values()) for (const v of set) {
+        if (v.startAt <= t0 && (!oldest || v.seq < oldest.seq)) oldest = v;
+      }
+      if (!oldest) break;
+      releaseVoice(oldest, t0, true);
+    }
 
     const voiceGain = ctx.createGain();
     const peak = params.gain;
@@ -292,7 +356,9 @@ export function createPianoAudio(options = {}) {
     noise.connect(bp); bp.connect(ng); ng.connect(panner);
     noise.start(t0); noise.stop(t0 + 0.12);
 
-    const voice = { midi, params, gain: voiceGain, oscs, peak, heldByPedal: false, released: false };
+    const voice = { midi, params, gain: voiceGain, oscs, peak, heldByPedal: false,
+      released: false, releaseAt: Infinity, startAt: t0, noteOffAt: Infinity,
+      seq: voiceSeq++, tag: tag || null, noise };
     if (!voices.has(midi)) voices.set(midi, new Set());
     voices.get(midi).add(voice);
     // 自然衰减结束自动清理登记（离线渲染时 onended 可能在渲染后触发，无副作用）
@@ -307,19 +373,59 @@ export function createPianoAudio(options = {}) {
     const t = Math.max(when ?? ctx.currentTime, ctx.currentTime);
     const set = voices.get(midi);
     if (!set) return;
-    for (const voice of [...set]) {
-      if (pedalDown) voice.heldByPedal = true; // 踏板下松键不衰减，等抬踏板统一释放
-      else releaseVoice(voice, t);
+    // 一次松键只对应一个声部：同音重叠（示范重叠乐句/双源同音）时取
+    // 最旧的、尚未分配松键时刻的声部，避免误杀后触发的同音。
+    let target = null;
+    for (const voice of set) {
+      if (voice.startAt > t || voice.noteOffAt !== Infinity) continue;
+      if (!target || voice.seq < target.seq) target = voice;
+    }
+    if (!target) return;
+    target.noteOffAt = t;
+    if (pedalDownAt(t)) target.heldByPedal = true; // 踏板下松键不衰减，等抬踏板统一释放
+    else releaseVoice(target, t);
+  }
+
+  // setPedal(down, when?, source?)：when 可为未来时刻（示范提前调度），
+  // source 区分用户踏板与示范踏板，任一来源踩下即延音。
+  function setPedal(down, when, source = 'user') {
+    const t = Math.max(when ?? ctx.currentTime, ctx.currentTime);
+    const events = pedalSources.get(source) || [];
+    events.push({ t, down: !!down });
+    events.sort((a, b) => a.t - b.t);
+    pedalSources.set(source, events);
+    prunePedalEvents();
+    if (!down && !pedalDownAt(t)) {
+      // 抬踏板：释放此前已松键、被踏板延住的声部（noteOffAt 在抬踏板
+      // 之后才到的声部此刻仍按住，不释放；其 noteOff 会自行判定）。
+      for (const set of [...voices.values()]) {
+        for (const voice of [...set]) {
+          if (voice.heldByPedal && voice.noteOffAt <= t + 1e-6) releaseVoice(voice, t);
+        }
+      }
     }
   }
 
-  function setPedal(down, when) {
-    pedalDown = !!down;
-    if (!pedalDown) {
-      const t = Math.max(when ?? ctx.currentTime, ctx.currentTime);
+  // 取消某来源未来的踏板调度（示范暂停/跳段），该来源回到抬起状态。
+  function clearPedalSchedule(source = 'demo') {
+    const now = ctx.currentTime;
+    const events = (pedalSources.get(source) || []).filter((e) => e.t <= now);
+    events.push({ t: now, down: false });
+    pedalSources.set(source, events);
+    if (!pedalDownAt(now)) {
       for (const set of [...voices.values()]) {
-        for (const voice of [...set]) if (voice.heldByPedal) releaseVoice(voice, t);
+        for (const voice of [...set]) {
+          if (voice.heldByPedal && voice.noteOffAt <= now + 1e-6) releaseVoice(voice, now);
+        }
       }
+    }
+  }
+
+  // 只释放带 tag 的声部（含未来调度音），不误伤用户正按住的音。
+  function releaseTagged(tag, when) {
+    const t = Math.max(when ?? ctx.currentTime, ctx.currentTime);
+    for (const set of [...voices.values()]) {
+      for (const voice of [...set]) if (voice.tag === tag) releaseVoice(voice, t);
     }
   }
 
@@ -337,6 +443,8 @@ export function createPianoAudio(options = {}) {
     noteOn,
     noteOff,
     setPedal,
+    clearPedalSchedule,
+    releaseTagged,
     setVolume(v) { setParam(master.gain, v); },
     setReverb(v) { setParam(wet.gain, clamp01(v) * 0.62); },
     allNotesOff(when) {
@@ -344,9 +452,10 @@ export function createPianoAudio(options = {}) {
       for (const set of [...voices.values()]) {
         for (const voice of [...set]) releaseVoice(voice, t);
       }
-      pedalDown = false;
+      pedalSources.clear();
     },
-    get pedalDown() { return pedalDown; },
+    get pedalDown() { return pedalDownAt(ctx.currentTime); },
     get activeNotes() { return [...voices.keys()]; },
+    get voiceCount() { return voiceCount(); },
   };
 }
