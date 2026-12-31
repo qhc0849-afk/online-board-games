@@ -20,9 +20,9 @@ import {
   personalityOf, cooldownLeft, buildWorldReviewPrompt, localWorldReview, peaceVictoryProgress,
 } from './shared/world.js';
 import * as WorldShared from './shared/world.js';
-import { getLang, onLangChange, t } from './i18n.js';
+import { getLang, onLangChange, t } from './i18n.js?v=20261231a';
 import { sound } from './sound.js';
-import { robotEvent } from './robot.js?v=20261226f';
+import { robotEvent } from './robot.js?v=20261231a';
 import { showGameOverSplash } from './gameover-splash.js';
 
 const L = {
@@ -276,7 +276,7 @@ let fxItems = []; let fxRaf = 0;
 const perfStats = { baseMs: 0, baseN: 0, labelMs: 0, labelN: 0, updateMs: 0, updateN: 0 };
 const OVERSCAN = 0.15; // 位图四周预留 15% 平移余量
 async function ensureMap() {
-  if (!MAP) MAP = await import('./world-map-data.js?v=20261226f');
+  if (!MAP) MAP = await import('./world-map-data.js?v=20261231a');
   return MAP;
 }
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -2184,7 +2184,7 @@ function maybeDefeatChoice() {
  */
 async function fetchWorldReview(prompt, lang) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12000);
+  const timer = setTimeout(() => controller.abort(), 30000);
   try {
     const res = await fetch('/api/ai/chat', {
       method: 'POST',

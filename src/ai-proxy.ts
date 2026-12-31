@@ -23,7 +23,7 @@ export interface AiChatEnv {
 const MODEL = 'deepseek/deepseek-chat-v3';
 const TIMEOUT_MS = 60_000;
 const MAX_MESSAGES = 30;
-const MAX_CONTENT_CHARS = 4000;
+const MAX_CONTENT_CHARS = 5000;
 
 // 三种模式（请求体 mode 字段，缺省/未知一律按 chat）：
 // - chat：悬浮窗聊天，人设风趣、回答简短生动；

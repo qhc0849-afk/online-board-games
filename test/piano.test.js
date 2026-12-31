@@ -1,0 +1,278 @@
+// piano.test.js —— 网页钢琴乐谱/映射/跟弹/合成参数单测
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  NOTE_NAMES, midiToName, nameToMidi, midiToFreq,
+  KEY_LAYOUT, PRESETS, SCORE,
+  createFollowState, followAdvance, validateMapping,
+} from '../public/piano-score.js';
+import { noteParams, createPianoAudio } from '../public/piano-audio.js';
+
+test('midiToName / nameToMidi 往返（含升降号拼写）', () => {
+  assert.equal(NOTE_NAMES.length, 12);
+  assert.equal(midiToName(60), 'C4');
+  assert.equal(midiToName(66), 'F#4');
+  assert.equal(midiToName(69), 'A4');
+  for (let m = 21; m <= 108; m++) assert.equal(nameToMidi(midiToName(m)), m, `midi ${m}`);
+  assert.equal(nameToMidi('Bb3'), 58);
+  assert.equal(nameToMidi('Eb5'), 75);
+  assert.equal(nameToMidi('Gb2'), 42);
+  assert.ok(Number.isNaN(nameToMidi('H4')));
+  assert.ok(Number.isNaN(nameToMidi('C')));
+});
+
+test('midiToFreq：A4=440、八度翻倍', () => {
+  assert.ok(Math.abs(midiToFreq(69) - 440) < 1e-9);
+  assert.ok(Math.abs(midiToFreq(81) - 880) < 1e-9);
+  assert.ok(Math.abs(midiToFreq(60) - 261.6256) < 0.001);
+  assert.ok(midiToFreq(61) > midiToFreq(60));
+});
+
+test('KEY_LAYOUT 覆盖完整键盘且 code 唯一', () => {
+  const codes = KEY_LAYOUT.map((k) => k.code);
+  assert.equal(new Set(codes).size, codes.length, 'code 不得重复');
+  for (const c of [
+    'Escape', 'F1', 'F12', 'Backquote', 'Digit1', 'Digit0', 'Backspace',
+    'Tab', 'KeyQ', 'KeyP', 'CapsLock', 'KeyA', 'KeyL', 'Enter',
+    'ShiftLeft', 'KeyZ', 'KeyM', 'ShiftRight',
+    'ControlLeft', 'MetaLeft', 'AltLeft', 'Space', 'AltRight', 'MetaRight', 'ControlRight',
+    'Insert', 'Home', 'PageUp', 'Delete', 'End', 'PageDown',
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    'NumLock', 'NumpadDivide', 'NumpadMultiply', 'NumpadSubtract',
+    'Numpad7', 'Numpad8', 'Numpad9', 'NumpadAdd', 'Numpad4', 'Numpad5', 'Numpad6',
+    'Numpad1', 'Numpad2', 'Numpad3', 'NumpadEnter', 'Numpad0', 'NumpadDecimal',
+  ]) assert.ok(codes.includes(c), `缺键 ${c}`);
+  const by = Object.fromEntries(KEY_LAYOUT.map((k) => [k.code, k]));
+  assert.ok(by.Space.w > 4, 'Space 应为大宽键');
+  assert.ok(by.ShiftLeft.w > 1 && by.Enter.w > 1 && by.Backspace.w > 1);
+  assert.equal(by.NumpadAdd.h, 2);
+  assert.equal(by.NumpadEnter.h, 2);
+  assert.equal(by.Numpad0.w, 2);
+  assert.equal(by.MetaRight.label, 'Opt');
+  for (const k of KEY_LAYOUT) {
+    assert.ok(['main', 'nav', 'numpad'].includes(k.cluster), k.code);
+    assert.ok(k.row >= 0 && k.row <= 5 && k.w >= 1 && k.label, k.code);
+  }
+});
+
+test('三套预设：全键覆盖、无越界、关键映射符合契约', () => {
+  assert.deepEqual(Object.keys(PRESETS).sort(), ['chromatic', 'jianpu', 'standard']);
+  for (const [id, preset] of Object.entries(PRESETS)) {
+    assert.ok(preset.name.zh && preset.name.en && preset.desc.zh && preset.desc.en, id);
+    for (const k of KEY_LAYOUT) assert.ok(k.code in preset.map, `${id} 未映射 ${k.code}`);
+    const bad = validateMapping(preset.map).filter((i) => i.type !== 'duplicate');
+    assert.deepEqual(bad, [], `${id} 有非法映射`);
+    for (const midi of Object.values(preset.map)) {
+      assert.ok(Number.isInteger(midi) && midi >= 36 && midi <= 96, `${id} 越界 ${midi}`);
+    }
+  }
+  const s = PRESETS.standard.map;
+  assert.equal(s.KeyZ, 36, 'standard Z=C2');
+  assert.equal(s.KeyA, 48, 'standard A=C3');
+  assert.equal(s.KeyQ, 60, 'standard Q=C4');
+  assert.equal(s.Digit1, 72, 'standard 数字行 C5 起');
+  assert.equal(s.Space, 60, 'standard Space=C4');
+  assert.deepEqual([s.ArrowUp, s.ArrowDown, s.ArrowRight, s.ArrowLeft], [64, 65, 67, 62]);
+  // standard 字母行白键上行
+  const qRow = ['KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyT', 'KeyY', 'KeyU'].map((c) => s[c]);
+  assert.deepEqual(qRow, [60, 62, 64, 65, 67, 69, 71]);
+
+  const c = PRESETS.chromatic.map;
+  // Z S X D C V 连续半音
+  assert.deepEqual(['KeyZ', 'KeyS', 'KeyX', 'KeyD', 'KeyC', 'KeyV'].map((k) => c[k]),
+    [48, 49, 50, 51, 52, 53]);
+  assert.equal(c.KeyQ, 60);
+  assert.equal(c.Digit2, 61, '数字行作黑键');
+
+  const j = PRESETS.jianpu.map;
+  assert.deepEqual(['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7'].map((k) => j[k]),
+    [60, 62, 64, 65, 67, 69, 71], '1-7 = 中音 do-si');
+  assert.deepEqual([j.Digit8, j.Digit9, j.Digit0], [72, 74, 76], '8/9/0 接高音');
+  assert.equal(j.KeyQ, 48, '字母行低八度');
+  assert.equal(j.Numpad1, 60);
+});
+
+test('validateMapping：越界/未知/冲突检出，合法映射为空', () => {
+  assert.deepEqual(validateMapping({ KeyQ: 60, KeyW: 62 }), []);
+  const issues = validateMapping({ KeyQ: 20, KeyW: 120, Nope: 60, KeyE: 60.5, KeyR: 64, KeyT: 64 });
+  const types = issues.map((i) => i.type);
+  assert.ok(types.includes('out-of-range'));
+  assert.ok(types.includes('unknown-code'));
+  assert.ok(types.includes('invalid-midi'));
+  const dup = issues.find((i) => i.type === 'duplicate');
+  assert.deepEqual(dup.codes.sort(), ['KeyR', 'KeyT']);
+});
+
+test('SCORE 结构：64 小节、双手、排序、旋律音域与动机', () => {
+  assert.equal(SCORE.bars, 64);
+  assert.ok(SCORE.bars >= 48);
+  assert.equal(SCORE.totalBeats, SCORE.bars * 4);
+  assert.ok(SCORE.notes.length > 600, `音符数 ${SCORE.notes.length}`);
+  assert.match(SCORE.keySignature, /Bb minor/);
+  assert.ok(SCORE.tempo > 0 && SCORE.tempoMap.length >= 4);
+  assert.ok(SCORE.pedalEvents.length >= SCORE.bars);
+  assert.ok(SCORE.pedalEvents.every((e) => typeof e.down === 'boolean' && e.beat >= 0));
+
+  // 段落首尾相接覆盖全曲
+  assert.equal(SCORE.sections[0].startBar, 1);
+  assert.equal(SCORE.sections.at(-1).endBar, SCORE.bars);
+  for (let i = 1; i < SCORE.sections.length; i++) {
+    assert.equal(SCORE.sections[i].startBar, SCORE.sections[i - 1].endBar + 1);
+  }
+
+  const hands = new Set(SCORE.notes.map((n) => n.hand));
+  assert.deepEqual([...hands].sort(), ['L', 'R']);
+  for (let i = 1; i < SCORE.notes.length; i++) {
+    assert.ok(SCORE.notes[i].start >= SCORE.notes[i - 1].start, 'notes 须按 start 排序');
+  }
+  for (const n of SCORE.notes) {
+    assert.ok(Number.isInteger(n.midi) && n.midi >= 36 && n.midi <= 96, `midi ${n.midi}`);
+    assert.ok(n.dur > 0 && n.start >= 0 && n.start < SCORE.totalBeats);
+    assert.ok(n.vel > 0 && n.vel <= 1);
+    assert.equal(n.bar, Math.floor(n.start / 4) + 1);
+  }
+  // 旋律（右手）音域与左手伴奏力度层次
+  const rh = SCORE.notes.filter((n) => n.hand === 'R');
+  const lh = SCORE.notes.filter((n) => n.hand === 'L');
+  assert.ok(Math.min(...rh.map((n) => n.midi)) <= 53);
+  assert.ok(Math.max(...rh.map((n) => n.midi)) >= 82, '应有高音区主题');
+  const avg = (a) => a.reduce((s, n) => s + n.vel, 0) / a.length;
+  assert.ok(avg(rh) > avg(lh) + 0.2, '旋律应明显强于伴奏');
+
+  // 主题动机：第 9 小节右手首五音 Eb4 F4 Eb4 Bb3 Eb4
+  const themeStart = rh.filter((n) => n.bar === 9).sort((a, b) => a.start - b.start);
+  assert.deepEqual(themeStart.map((n) => n.midi), [63, 65, 63, 58, 63]);
+  // 高八度主题（17 小节）同动机 +12
+  const themeOct = rh.filter((n) => n.bar === 17).sort((a, b) => a.start - b.start);
+  assert.deepEqual(themeOct.map((n) => n.midi), [75, 77, 75, 70, 75]);
+  // 末小节主和弦含 Bb 与 Db
+  const last = SCORE.notes.filter((n) => n.bar === 64).map((n) => n.midi);
+  assert.ok(last.includes(58 + 12) && last.includes(61), `末和弦 ${last}`);
+});
+
+test('follow 跟弹：对/错/和弦部分/完成/手过滤', () => {
+  const notes = [
+    { midi: 60, start: 0, dur: 1, hand: 'R' },
+    { midi: 64, start: 1, dur: 1, hand: 'R' },
+    { midi: 67, start: 1, dur: 1, hand: 'R' }, // 与 64 同 start 成和弦
+    { midi: 48, start: 1, dur: 1, hand: 'L' },
+    { midi: 62, start: 2, dur: 1, hand: 'R' },
+  ];
+  const st = createFollowState(notes, 'R'); // 只跟右手，左手 48 不入目标
+  assert.equal(st.groups.length, 3);
+  assert.deepEqual(st.target, [60]);
+
+  let r = followAdvance(st, [61]); // 弹错不前进
+  assert.equal(r.status, 'wrong');
+  assert.deepEqual(r.wrong, [61]);
+  assert.equal(st.index, 0);
+  assert.equal(st.mistakes, 1);
+
+  r = followAdvance(st, new Set([60])); // 弹对前进
+  assert.equal(r.status, 'correct');
+  assert.deepEqual(r.expected, [64, 67]);
+
+  r = followAdvance(st, [64]); // 和弦只弹一部分
+  assert.equal(r.status, 'partial');
+  assert.deepEqual(r.remaining, [67]);
+  assert.equal(st.index, 1);
+
+  r = followAdvance(st, [65]); // 部分后弹错仍不前进、已对部分保留
+  assert.equal(r.status, 'wrong');
+  assert.deepEqual(r.remaining, [67]);
+
+  r = followAdvance(st, [67]);
+  assert.equal(r.status, 'correct');
+  assert.deepEqual(r.expected, [62]);
+
+  r = followAdvance(st, [62]);
+  assert.equal(r.status, 'done');
+  assert.equal(st.done, true);
+  assert.equal(followAdvance(st, [62]).status, 'done', '完成后重复调用仍 done');
+
+  // 双手模式：同 start 左右手合成一组
+  const both = createFollowState(notes, 'both');
+  assert.deepEqual(both.groups[1].midis, [48, 64, 67]);
+  // 空乐谱直接 done
+  assert.equal(createFollowState([], 'R').done, true);
+  // 真实乐谱右手可建组且首组为引子首音 F5
+  const real = createFollowState(SCORE.notes, 'R');
+  assert.deepEqual(real.target, [77]);
+  assert.ok(real.groups.length > 200);
+});
+
+test('noteParams 单调性与谐波结构', () => {
+  const soft = noteParams(60, 0.3), loud = noteParams(60, 0.9);
+  assert.ok(loud.gain > soft.gain, '力度大音量大');
+  assert.ok(loud.cutoff > soft.cutoff, '力度大更亮');
+  assert.ok(loud.noiseLevel > soft.noiseLevel);
+  assert.ok(soft.attack > loud.attack, '轻弹起音更柔');
+
+  const low = noteParams(40, 0.8), high = noteParams(88, 0.8);
+  assert.ok(high.cutoff > low.cutoff, '高音截止更高');
+  assert.ok(high.duration < low.duration, '高音延音短');
+  assert.ok(high.decaySlow < low.decaySlow);
+  assert.ok(low.harmonics.length >= high.harmonics.length, '低音谐波更丰富');
+
+  for (const p of [soft, loud, low, high]) {
+    assert.ok(Math.abs(p.freq - midiToFreq(p.midi)) < 1e-9);
+    const amps = p.harmonics.map((h) => h.amp);
+    for (let i = 1; i < amps.length; i++) assert.ok(amps[i] < amps[i - 1], '泛音振幅递减');
+    assert.ok(Math.abs(amps.reduce((a, b) => a + b, 0) - 1) < 1e-9, '振幅归一');
+    assert.ok(p.harmonics[0].ratio === 1);
+    assert.ok(p.harmonics.at(-1).ratio > p.harmonics.length - 1, '非谐性使高阶泛音略 sharp');
+    assert.ok(p.gain > 0 && p.cutoff <= 12000 && p.duration > 0);
+  }
+  // vel 越界被钳制
+  assert.equal(noteParams(60, 5).vel, 1);
+  assert.equal(noteParams(60, -1).vel, 0);
+});
+
+test('createPianoAudio 可注入假 context：noteOn/踏板/释放不依赖 DOM', () => {
+  // 最小假 AudioContext：记录节点创建，参数对象支持调度方法
+  const param = (v = 0) => ({
+    value: v,
+    setValueAtTime(x) { this.value = x; },
+    exponentialRampToValueAtTime(x) { this.value = x; },
+    setTargetAtTime(x) { this.value = x; },
+    cancelScheduledValues() {},
+  });
+  const node = (extra = {}) => ({ connect() {}, disconnect() {}, ...extra });
+  let oscCount = 0;
+  const fakeCtx = {
+    currentTime: 0, sampleRate: 44100, destination: node(),
+    createGain: () => node({ gain: param(1) }),
+    createDynamicsCompressor: () => node({
+      threshold: param(), knee: param(), ratio: param(), attack: param(), release: param(),
+    }),
+    createAnalyser: () => node({ fftSize: 0 }),
+    createConvolver: () => node({ buffer: null }),
+    createBuffer: (ch, len) => ({
+      getChannelData: () => new Float32Array(len),
+    }),
+    createBiquadFilter: () => node({ type: '', Q: param(), frequency: param(1000) }),
+    createDelay: () => node({ delayTime: param() }),
+    createOscillator: () => {
+      oscCount++;
+      return node({ type: '', frequency: param(440), start() {}, stop() {}, onended: null });
+    },
+    createBufferSource: () => node({ buffer: null, start() {}, stop() {} }),
+    resume: () => Promise.resolve(),
+  };
+  const audio = createPianoAudio({ context: fakeCtx });
+  assert.equal(audio.ctx, fakeCtx);
+  assert.ok(audio.analyser);
+  audio.noteOn(63, 0.8);
+  audio.noteOn(65, 0.8);
+  audio.noteOn(63, 0.9); // 同音重触发不抛错
+  assert.ok(oscCount > 10, '多谐波振荡器应被创建');
+  assert.deepEqual(audio.activeNotes.sort(), [63, 65]);
+  audio.setPedal(true);
+  audio.noteOff(63); // 踏板下不释放
+  assert.ok(audio.activeNotes.includes(63));
+  audio.setPedal(false); // 抬踏板统一释放
+  assert.ok(!audio.activeNotes.includes(63));
+  audio.setVolume(0.5); audio.setReverb(0.2);
+  audio.allNotesOff();
+  assert.deepEqual(audio.activeNotes, []);
+});

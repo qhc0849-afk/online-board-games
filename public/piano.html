@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="description" content="网页钢琴：电脑键盘弹奏、自定义键位映射、示范演奏与跟弹教学。">
+<title>网页钢琴 · 棋友汇</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='6' width='26' height='20' rx='3' fill='%23f5f0e6'/%3E%3Crect x='8' y='6' width='4' height='12' fill='%23222'/%3E%3Crect x='15' y='6' width='4' height='12' fill='%23222'/%3E%3Crect x='22' y='6' width='4' height='12' fill='%23222'/%3E%3C/svg%3E">
+<script>
+/* 首帧前应用主题/语言，避免闪烁。默认暗色深邃舞台。 */
+(function () {
+  try {
+    var th = localStorage.getItem('obg_piano_theme');
+    document.documentElement.dataset.theme = th === 'light' ? 'light' : 'dark';
+    var lang = localStorage.getItem('obg_lang');
+    if (lang !== 'zh' && lang !== 'en') {
+      lang = /^zh/i.test(navigator.language || 'zh') ? 'zh' : 'en';
+    }
+    document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+    document.documentElement.dataset.lang = lang;
+  } catch (e) { /* 忽略 */ }
+  /* 模块加载失败时也别让页面一直隐形 */
+  setTimeout(function () { document.documentElement.classList.add('piano-ready'); }, 1500);
+})();
+</script>
+<link rel="stylesheet" href="piano.css?v=20261231a">
+</head>
+<body>
+<header class="p-topbar">
+  <a class="p-btn ghost" href="index.html" data-t="backHome">‹ 首页</a>
+  <div class="p-title">
+    <span class="p-title-mark" aria-hidden="true">♪</span>
+    <h1 data-t="title">网页钢琴</h1>
+    <span class="p-title-sub" data-t="subtitle">电脑键盘 · 88 键 · 跟弹教学</span>
+  </div>
+  <div class="p-top-right">
+    <button id="btn-lang" class="p-btn ghost" type="button" title="Switch to English">EN</button>
+    <button id="btn-theme" class="p-btn ghost" type="button" aria-pressed="false">☀</button>
+  </div>
+</header>
+
+<main class="p-main">
+  <!-- 上：电脑键盘图 -->
+  <section class="p-panel p-kb-panel" aria-label="computer keyboard">
+    <div class="p-panel-head">
+      <h2 data-t="kbTitle">电脑键盘</h2>
+      <span class="p-legend">
+        <span class="p-dot dot-left"></span><span data-t="leftHand">左手</span>
+        <span class="p-dot dot-right"></span><span data-t="rightHand">右手</span>
+        <span class="p-hint" data-t="kbHint">直接敲键盘就能弹，按住 Shift 升半音</span>
+      </span>
+    </div>
+    <div id="kb-scroll" class="p-kb-scroll">
+      <div id="kb" class="p-kb" role="group" aria-label="keyboard map"></div>
+    </div>
+    <p id="edit-status" class="p-status" aria-live="polite"></p>
+  </section>
+
+  <div class="p-cols">
+    <!-- 中：控制区 -->
+    <section class="p-panel" aria-label="controls">
+      <div class="p-panel-head"><h2 data-t="ctlTitle">键位与音色</h2></div>
+
+      <div class="p-row wrap">
+        <span data-t="editLead">你可以</span>
+        <button id="btn-edit" class="p-btn primary" type="button" aria-pressed="false" data-t="edit">编辑</button>
+        <span data-t="editTrail">上面的映射</span>
+        <button id="btn-restore-preset" class="p-btn" type="button" data-t="restorePreset">恢复当前预设</button>
+      </div>
+
+      <div id="edit-box" class="p-edit-box" hidden>
+        <div class="p-row wrap">
+          <strong id="edit-selected" data-t="editPickKey">先点一个电脑键</strong>
+          <span class="p-hint" data-t="editThen">然后点下方钢琴键，或用这里选音：</span>
+        </div>
+        <div class="p-row wrap">
+          <label class="p-field"><span data-t="octave">八度</span>
+            <select id="note-octave"></select>
+          </label>
+          <div id="note-picker" class="p-note-picker" role="group" aria-label="note picker"></div>
+          <button id="btn-clear-key" class="p-btn danger" type="button" data-t="clearKey">清除此键</button>
+        </div>
+      </div>
+
+      <div class="p-row wrap">
+        <span data-t="saveLead">或者用</span>
+        <input id="save-name" class="p-input" type="text" maxlength="40" data-tph="saveNamePh" placeholder="未命名的存档" autocomplete="off">
+        <span data-t="saveAs">作为名称</span>
+        <button id="btn-save-local" class="p-btn primary" type="button" data-t="save">保存</button>
+        <span data-t="saveToLocal">到下方本地存档，也可以</span>
+        <button id="btn-export" class="p-btn primary" type="button" data-t="exportXkmp">另存为</button>
+        <span data-t="exportTrail">本地 .xkmp 文件，还可以</span>
+        <button id="btn-import" class="p-btn primary" type="button" data-t="importXkmp">读取</button>
+        <span data-t="importTrail">本地保存的 .xkmp 文件。</span>
+        <input id="file-import" type="file" accept=".xkmp,application/json" hidden>
+      </div>
+
+      <h3 class="p-subhead" data-t="localSaves">本地存档</h3>
+      <div id="save-list" class="p-save-list"></div>
+
+      <h3 class="p-subhead" data-t="presetsTitle">系统默认键盘配置：</h3>
+      <div id="preset-list" class="p-preset-list"></div>
+
+      <div class="p-sliders">
+        <label class="p-slider"><span data-t="volume">音量</span>
+          <input id="rng-volume" type="range" min="0" max="100" value="80">
+          <output id="out-volume">80</output>
+        </label>
+        <label class="p-slider"><span data-t="reverb">混响</span>
+          <input id="rng-reverb" type="range" min="0" max="100" value="35">
+          <output id="out-reverb">35</output>
+        </label>
+      </div>
+
+      <div class="p-row wrap">
+        <button id="btn-pedal" class="p-btn pedal" type="button" aria-pressed="false" data-t="pedal">延音踏板</button>
+        <label class="p-check"><input id="chk-space-pedal" type="checkbox" checked>
+          <span data-t="spacePedal">空格作踏板（开启时空格不弹音）</span></label>
+      </div>
+      <p id="ctl-status" class="p-status" aria-live="polite"></p>
+    </section>
+
+    <!-- 中：教学区 -->
+    <section class="p-panel" aria-label="lesson">
+      <div class="p-panel-head">
+        <h2 data-t="lessonTitle">示范与跟弹</h2>
+        <span id="score-title" class="p-score-title"></span>
+      </div>
+
+      <div class="p-row wrap">
+        <button id="btn-demo" class="p-btn primary big" type="button" data-t="playDemo">▶ 示范播放</button>
+        <button id="btn-demo-stop" class="p-btn" type="button" data-t="stop">停止</button>
+        <span class="p-seg" role="group" aria-label="speed">
+          <button type="button" class="p-seg-btn" data-speed="0.5">0.5×</button>
+          <button type="button" class="p-seg-btn" data-speed="0.75">0.75×</button>
+          <button type="button" class="p-seg-btn active" data-speed="1">1×</button>
+        </span>
+      </div>
+
+      <div class="p-progress-row">
+        <input id="rng-progress" type="range" min="0" max="1000" value="0" aria-label="progress">
+        <span id="progress-label" class="p-progress-label">0 / 0</span>
+      </div>
+
+      <div class="p-row wrap">
+        <label class="p-field"><span data-t="section">分段</span>
+          <select id="sel-section"></select>
+        </label>
+        <label class="p-check"><input id="chk-loop" type="checkbox"><span data-t="loop">循环本段</span></label>
+        <label class="p-field"><span data-t="hand">手</span>
+          <select id="sel-hand">
+            <option value="both" data-t="bothHands">双手</option>
+            <option value="left" data-t="leftHand">左手</option>
+            <option value="right" data-t="rightHand">右手</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="p-row wrap">
+        <button id="btn-follow" class="p-btn primary" type="button" aria-pressed="false" data-t="followOff">跟弹模式：关</button>
+        <button id="btn-follow-restart" class="p-btn" type="button" data-t="followRestart">从本段重来</button>
+        <label class="p-check"><input id="chk-metronome" type="checkbox"><span data-t="metronome">节拍器</span></label>
+        <label class="p-check"><input id="chk-countin" type="checkbox"><span data-t="countIn">预备拍</span></label>
+      </div>
+
+      <p id="lesson-status" class="p-status lesson" aria-live="polite"></p>
+      <p class="p-phrase"><span data-t="nowPlaying">当前</span>：<span id="phrase-label">—</span></p>
+    </section>
+  </div>
+
+  <!-- FAQ -->
+  <section class="p-panel p-faq" aria-label="FAQ">
+    <div class="p-panel-head"><h2>FAQ</h2></div>
+    <div id="faq-list"></div>
+  </section>
+</main>
+
+<!-- 下：钢琴键盘（固定底部，音柱浮在其上） -->
+<section id="piano-dock" class="p-piano-dock" aria-label="piano">
+  <div class="p-piano-bar">
+    <span class="p-piano-bar-title" data-t="pianoTitle">钢琴键盘 · 88 键</span>
+    <span id="now-note" class="p-now-note" aria-live="polite"></span>
+    <span class="p-spacer"></span>
+    <button id="btn-center-c" class="p-btn small" type="button" data-t="centerC">定位中央 C</button>
+  </div>
+  <div id="piano-scroll" class="p-piano-scroll">
+    <div id="piano-inner" class="p-piano-inner">
+      <canvas id="note-canvas" class="p-note-canvas" aria-hidden="true"></canvas>
+      <div id="piano" class="p-piano" role="group" aria-label="88 keys"></div>
+    </div>
+  </div>
+</section>
+
+<div id="toast" class="p-toast" aria-live="polite" hidden></div>
+
+<script type="module" src="piano.js?v=20261231a"></script>
+</body>
+</html>
