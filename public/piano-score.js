@@ -4,9 +4,13 @@
 // 调性依据（乐理核实）：原曲为 B♭ 小调（调号五降号），主旋律建立在
 // B♭ 小调五声音阶（B♭ D♭ E♭ F A♭）上，标志性动机 E♭–F–E♭–B♭–E♭；
 // 左手为德彪西式分解和弦，核心和声循环 G♭maj7 → A♭7 → B♭m7（→ Fm7 / D♭maj7），
-// 中段经 A♭m7–G♭maj7–F7sus–F7 回到主题。本文件按上述乐理与对该曲的听觉记忆
-// 原创编码（引子三连音织体、主题低/高八度、桥段、重复音高潮、尾声），
-// 未抓取或照抄任何曲谱文件、音频样本或参考站代码。
+// 中段经 A♭m7–G♭maj7–F7sus–F7 回到主题。本文件按上述乐理原创编码，
+// 2026-12-31 按用户上传参考录音的实测分析校准（只用测量数字，未嵌入录音/
+// 采样/逐音转录）：84 小节、引子 16 小节高八度（F6/E♭6/D♭6/A♭6+B♭5）
+// 约 69BPM、主题乐句停顿至约 2–3s、音区两极化（高引子+低高潮 ostinato）、
+// 力度弧引子/主题轻→高潮强（段间约 12dB）、踏板按乐句（2 小节）换、
+// 尾声保持高潮电平后收束；示范总时长约 289s（录音 288.7s）。录音 170s 后
+// 含 pad/低音层且转录低置信，该段用乐理+原编码兜底（见 fit/REPORT.md）。
 //
 // 接口契约（UI 按此调用）：
 //   NOTE_NAMES, midiToName, nameToMidi, midiToFreq
@@ -311,9 +315,11 @@ export function validateMapping(map) {
 }
 
 /* ---------------- 乐谱编码 ----------------
- * 64 小节 4/4。右手主旋律（五声音阶动机），左手分解和弦伴奏。
- * 乐句呼吸：tempoMap 分段速度 + 每音 timing 微偏移（乐句尾音略拖、句首略推）；
- * 力度：旋律 vel 0.7–0.9 突出，伴奏 0.2–0.4 轻柔；踏板每小节一换（和声一小节一变）。 */
+ * 84 小节 4/4（录音校准版）。右手主旋律（五声音阶动机），左手分解和弦/
+ * 低音 ostinato 伴奏。乐句呼吸：tempoMap 分段速度（含乐句尾慢拍停顿）+
+ * 每音 timing 偏移（乐句级，句首略推、长音/句尾拖）；力度弧：引子 R 约
+ * 0.3、主题约 0.42、高潮 0.85–0.98（录音 velocity 中位 32–61→27–59→
+ * 90–102/127）；踏板近全程融合、按 2 小节乐句换（长停顿处抬起）。 */
 
 // 和弦字典：root 为左手根音 MIDI，iv 为和弦音半音间隔（根/三/五/七）
 const CHORDS = {
@@ -408,17 +414,21 @@ function buildScore() {
   function leftHand(chordName, style, velBase) {
     const { root, iv } = CHORDS[chordName];
     const t0 = bar * 4;
-    if (style === 'sparse') { // 引子/尾声：四分音符疏落琶音
+    if (style === 'sparse') { // 引子：四分音符疏落琶音（低音区，与高引子两极化）
       const seq = [root, root + iv[2], root + 12 + iv[1], root + 12 + iv[3]];
-      seq.forEach((m, i) => push(m, t0 + i, 1.9, 'L', velBase + (i === 0 ? 0.1 : 0), -0.01));
-    } else if (style === 'half') { // 尾声后半：二分音符根–五
-      push(root, t0, 3.9, 'L', velBase + 0.08, -0.01);
-      push(root + iv[2], t0 + 2, 1.9, 'L', velBase, -0.01);
+      seq.forEach((m, i) => push(m, t0 + i, 1.9, 'L', velBase + (i === 0 ? 0.06 : 0), -0.02));
+    } else if (style === 'ostinato') { // 高潮/尾声：低八度根–五重复音（录音高潮低音层，钢琴化）
+      const seq = [root, root + iv[2], root, root + iv[2],
+                   root, root + iv[2], root + 12, root + iv[2]]; // 根音 37–46 已在低音区
+      seq.forEach((m, i) => push(m, t0 + i * 0.5, 0.92, 'L',
+        velBase + (i % 2 === 0 ? 0.07 : 0), -0.02));
     } else { // 标准八分琶音
-      const seq = [root, root + iv[2], root + 12 + iv[1], root + 12 + iv[3],
-                   root + 12 + iv[2], root + 12 + iv[1], root + 12 + iv[3], root + 12 + iv[2]];
+      // 低声部 voicing（最高约 MIDI 56）：与高音旋律拉开音区（录音两极化），
+      // 不再挤在中音区
+      const seq = [root, root + iv[2], root + iv[1], root + iv[3],
+                   root + iv[2], root + iv[1], root + iv[3], root + iv[2]];
       seq.forEach((m, i) => push(m, t0 + i * 0.5, 0.95, 'L',
-        velBase + (i === 0 ? 0.12 : i % 2 === 0 ? 0.04 : 0), -0.01));
+        velBase + (i === 0 ? 0.07 : i % 2 === 0 ? 0.03 : 0), -0.02));
     }
   }
 
@@ -428,8 +438,9 @@ function buildScore() {
     seq.forEach(([name, dur], i) => {
       const midi = nameToMidi(name) + transpose;
       const isLast = i === seq.length - 1;
-      const timing = i === 0 ? -0.02 : isLast && dur >= 1 ? 0.035 : dur >= 1.5 ? 0.02 : 0;
-      const v = vel + (i === 0 ? 0.05 : 0) - (isLast && dur >= 2 ? 0.06 : 0);
+      // 乐句级 rubato：句首略推、长音拖、句尾长音明显拖（配合 tempoMap 慢拍停顿）
+      const timing = i === 0 ? -0.03 : isLast && dur >= 1 ? 0.12 : dur >= 1.5 ? 0.06 : dur >= 1 ? 0.02 : 0;
+      const v = vel + (i === 0 ? 0.04 : 0) - (isLast && dur >= 2 ? 0.04 : 0);
       push(midi, t, dur * 0.96, 'R', v, timing, pedal);
       if (harmony) push(midi - 5, t, dur * 0.96, 'R', v - 0.34, timing, pedal); // 纯四度下方和声
       t += dur;
@@ -437,64 +448,89 @@ function buildScore() {
   }
 
   function nextBar(chordName, lhStyle, lhVel) {
-    pedalEvents.push({ beat: bar * 4, down: true }, { beat: bar * 4 + 3.92, down: false });
+    // 踏板近全程融合：按 2 小节乐句换踏板（句首踩下、句末 +3.96 抬起），
+    // 不再每小节生硬抬；和声在乐句内融合与录音残响融合一致。
+    if (bar % 2 === 0) pedalEvents.push({ beat: bar * 4, down: true });
+    else pedalEvents.push({ beat: bar * 4 + 3.96, down: false });
     if (chordName) leftHand(chordName, lhStyle, lhVel);
   }
   const endBar = () => { bar++; };
 
-  // 1–8 引子：三连音织体渐入
-  INTRO_BARS.forEach((seq, i) => {
-    nextBar(INTRO_CHORDS[i], 'sparse', 0.2);
-    seq.forEach((name, j) => {
-      push(nameToMidi(name), bar * 4 + j / 3, 0.62, 'R',
-        0.34 + i * 0.02 + (j % 3 === 0 ? 0.14 : 0), j === 0 ? -0.015 : 0);
+  // 1–16 引子：三连音织体两轮（录音引子约 56s ≈16 小节 @69BPM），
+  // 右手高八度 F6/E♭6/D♭6/A♭6（B♭5 保持原位，录音实测），力度弧轻起伏
+  const INTRO_VEL = [0.34, 0.30, 0.27, 0.30, 0.38, 0.34, 0.30, 0.28,
+                     0.36, 0.32, 0.29, 0.33, 0.42, 0.36, 0.31, 0.29];
+  for (let cycle = 0; cycle < 2; cycle++) {
+    INTRO_BARS.forEach((seq, i) => {
+      const idx = cycle * 8 + i;
+      nextBar(INTRO_CHORDS[i], 'sparse', 0.15);
+      seq.forEach((name, j) => {
+        const midi = nameToMidi(name) + (name === 'Bb5' ? 0 : 12);
+        push(midi, bar * 4 + j / 3, 0.62, 'R',
+          INTRO_VEL[idx] + (j % 3 === 0 ? 0.09 : 0), j === 0 ? -0.02 : 0);
+      });
+      endBar();
     });
-    endBar();
-  });
+  }
 
   // 主题段生成器（8 小节：7 小节主题 + 结尾小节）
-  function themeSection(endSeq, endChord, { transpose = 0, vel = 0.8, harmony = false } = {}) {
+  function themeSection(endSeq, endChord, { transpose = 0, vel = 0.5, harmony = false, lhVel = 0.2 } = {}) {
     THEME.forEach((seq, i) => {
-      nextBar(THEME_CHORDS[i], 'arp', 0.26);
+      nextBar(THEME_CHORDS[i], 'arp', lhVel);
       melodyBar(seq, { transpose, vel, harmony });
       endBar();
     });
-    nextBar(endChord, 'arp', 0.26);
+    nextBar(endChord, 'arp', lhVel);
     melodyBar(endSeq, { transpose: endSeq === THEME_END_FALL ? 0 : transpose, vel, harmony });
     endBar();
   }
 
-  themeSection(THEME_END_DOM, 'F7', { vel: 0.78 });                    // 9–16 主题 A（低）
-  themeSection(THEME_END_LEAD, 'Ab7', { transpose: 12, vel: 0.82 });   // 17–24 主题 A 高八度
+  themeSection(THEME_END_DOM, 'F7', { vel: 0.42, lhVel: 0.17 });                    // 17–24 主题 A（中音区，录音主题稀疏轻）
+  themeSection(THEME_END_LEAD, 'Ab7', { transpose: 12, vel: 0.52, lhVel: 0.20 });   // 25–32 主题 A 高八度（回归爬升）
 
-  // 25–32 桥段 B
+  // 33–40 桥段 B
   BRIDGE.forEach((seq, i) => {
-    nextBar(BRIDGE_CHORDS[i], 'arp', 0.27);
-    melodyBar(seq, { vel: 0.8 });
+    nextBar(BRIDGE_CHORDS[i], 'arp', 0.21);
+    melodyBar(seq, { vel: 0.55 });
     endBar();
   });
 
-  themeSection(THEME_END_FALL, 'Dbmaj7', { transpose: 12, vel: 0.86 }); // 33–40 主题再现（明亮）
-  themeSection(THEME_END_SOFT, 'Bbm7', { vel: 0.8, harmony: true });    // 41–48 主题变奏（四度和声）
+  themeSection(THEME_END_FALL, 'Dbmaj7', { transpose: 12, vel: 0.62, lhVel: 0.24 }); // 41–48 主题再现（明亮爬升）
+  themeSection(THEME_END_SOFT, 'Bbm7', { vel: 0.58, harmony: true, lhVel: 0.23 });  // 49–56 主题变奏（四度和声）
 
-  // 49–56 高潮：重复音渐强，踏板仍逐小节换、音符本身略断奏
-  CLIMAX.forEach((seq, i) => {
-    nextBar(CLIMAX_CHORDS[i], 'arp', 0.3 + i * 0.012);
-    melodyBar(seq, { vel: 0.62 + i * 0.045, pedal: i >= 6 });
+  // 57–76 高潮（20 小节）：重复音 ostinato 两轮+收束 4 小节，左手低八度
+  // ostinato、右手第二轮高八度（音区两极化）；力度强（录音 velocity 90–102）。
+  // 170s 后录音含 pad 且转录低置信，此段为乐理兜底的钢琴化高潮。
+  for (let cycle = 0; cycle < 2; cycle++) {
+    CLIMAX.forEach((seq, i) => {
+      nextBar(CLIMAX_CHORDS[i], 'ostinato', 0.44 + cycle * 0.12 + i * 0.015);
+      melodyBar(seq, {
+        transpose: cycle === 1 && i >= 2 ? 12 : 0,
+        vel: cycle === 0 ? 0.74 + i * 0.025 : 0.88 + i * 0.012,
+      });
+      endBar();
+    });
+  }
+  [rep('F5', 8), rep('Ab5', 8), [...rep('C5', 4), ...rep('Db5', 2), ...rep('Eb5', 2)],
+   [['F5', 1], ['Eb5', 1], ['Db5', 1], ['C5', 1]]].forEach((seq, i) => {
+    nextBar(CLIMAX_CHORDS[4 + i], 'ostinato', 0.62);
+    melodyBar(seq, { vel: 0.93 });
     endBar();
   });
 
-  // 57–64 尾声
+  // 77–84 尾声：保持高潮电平（录音尾声不渐弱，281s 后 3 秒内收束+淡出），
+  // 主题片段强奏 + 低音 ostinato，末两小节收束到主和弦长音。
   CODA.forEach((seq, i) => {
-    if (seq === null) { // 末小节：B♭m 主和弦（左手低根音 + 右手和弦）长音收束
-      pedalEvents.push({ beat: bar * 4, down: true }, { beat: bar * 4 + 3.95, down: false });
-      push(nameToMidi('Bb2'), bar * 4, 4, 'L', 0.42, 0);
-      push(nameToMidi('F3'), bar * 4, 4, 'L', 0.34, 0.01);
-      push(nameToMidi('Db4'), bar * 4, 4, 'R', 0.5, 0.02);
-      push(nameToMidi('Bb4'), bar * 4, 4, 'R', 0.56, 0.03);
+    if (seq === null) { // 末小节：B♭m 主和弦长音收束（强而不渐弱）
+      pedalEvents.push({ beat: bar * 4, down: true }, { beat: bar * 4 + 3.98, down: false });
+      push(nameToMidi('Bb2'), bar * 4, 4, 'L', 0.82, 0);
+      push(nameToMidi('F3'), bar * 4, 4, 'L', 0.70, 0.01);
+      push(nameToMidi('Db4'), bar * 4, 4, 'R', 0.78, 0.02);
+      push(nameToMidi('Bb4'), bar * 4, 4, 'R', 0.85, 0.03);
+      push(nameToMidi('F5'), bar * 4, 4, 'R', 0.80, 0.04);
     } else {
-      nextBar(CODA_CHORDS[i], i < 2 ? 'arp' : i < 4 ? 'sparse' : 'half', 0.22);
-      melodyBar(seq, { vel: 0.74 - i * 0.03 });
+      nextBar(CODA_CHORDS[i], i < 2 ? 'arp' : 'ostinato', i < 2 ? 0.34 : 0.55);
+      melodyBar(seq, { vel: i < 6 ? 0.86 : 0.82 });
     }
     endBar();
   });
@@ -509,27 +545,32 @@ export const SCORE = {
   title: 'Merry Christmas, Mr. Lawrence',
   composer: 'Ryuichi Sakamoto（坂本龙一）',
   keySignature: 'Bb minor（五降号）',
-  tempo: 88, // 基准速度 BPM，实际呼吸见 tempoMap
+  tempo: 69, // 基准速度 BPM（录音引子三连音 IOI 0.29s → 拍 0.87s），呼吸见 tempoMap
   timeSignature: [4, 4],
   beatsPerBar: 4,
-  // rubato：引子稍慢、主题流动、乐句尾收、高潮推进、尾声渐慢
+  // rubato：引子 69 稳定三连音；主题慢+乐句尾慢拍停顿（beat79/95 的
+  // 26–30BPM 单拍 = 2.0–2.3s 停顿，录音最大间隙 4.39s 含残响）；回归/
+  // 高潮推进至 76–80；尾声保持电平、末拍放慢收束。总时长约 289s。
   tempoMap: [
-    { beat: 0, bpm: 82 }, { beat: 16, bpm: 86 }, { beat: 32, bpm: 88 },
-    { beat: 60, bpm: 83 }, { beat: 64, bpm: 90 }, { beat: 96, bpm: 92 },
-    { beat: 124, bpm: 86 }, { beat: 128, bpm: 90 }, { beat: 160, bpm: 86 },
-    { beat: 192, bpm: 96 }, { beat: 216, bpm: 102 }, { beat: 224, bpm: 78 },
-    { beat: 240, bpm: 70 }, { beat: 252, bpm: 58 },
+    { beat: 0, bpm: 69 }, { beat: 64, bpm: 62 }, { beat: 79, bpm: 30 },
+    { beat: 80, bpm: 64 }, { beat: 95, bpm: 26 }, { beat: 96, bpm: 67 },
+    { beat: 127, bpm: 38 }, { beat: 128, bpm: 70 }, { beat: 143, bpm: 44 },
+    { beat: 144, bpm: 72 }, { beat: 159, bpm: 42 }, { beat: 160, bpm: 73 },
+    { beat: 191, bpm: 46 }, { beat: 192, bpm: 71 }, { beat: 223, bpm: 48 },
+    { beat: 224, bpm: 76 }, { beat: 256, bpm: 79 }, { beat: 288, bpm: 80 },
+    { beat: 303, bpm: 54 }, { beat: 304, bpm: 74 }, { beat: 328, bpm: 68 },
+    { beat: 335, bpm: 42 },
   ],
   pedalEvents: built.pedalEvents,
   sections: [
-    { id: 'intro', name: { zh: '引子', en: 'Intro' }, startBar: 1, endBar: 8 },
-    { id: 'theme-a', name: { zh: '主题 A', en: 'Theme A' }, startBar: 9, endBar: 16 },
-    { id: 'theme-a-oct', name: { zh: '主题 A（高八度）', en: 'Theme A (octave up)' }, startBar: 17, endBar: 24 },
-    { id: 'bridge', name: { zh: '桥段', en: 'Bridge' }, startBar: 25, endBar: 32 },
-    { id: 'theme-return', name: { zh: '主题再现', en: 'Theme return' }, startBar: 33, endBar: 40 },
-    { id: 'theme-variation', name: { zh: '主题变奏', en: 'Theme variation' }, startBar: 41, endBar: 48 },
-    { id: 'climax', name: { zh: '高潮', en: 'Climax' }, startBar: 49, endBar: 56 },
-    { id: 'coda', name: { zh: '尾声', en: 'Coda' }, startBar: 57, endBar: 64 },
+    { id: 'intro', name: { zh: '引子', en: 'Intro' }, startBar: 1, endBar: 16 },
+    { id: 'theme-a', name: { zh: '主题 A', en: 'Theme A' }, startBar: 17, endBar: 24 },
+    { id: 'theme-a-oct', name: { zh: '主题 A（高八度）', en: 'Theme A (octave up)' }, startBar: 25, endBar: 32 },
+    { id: 'bridge', name: { zh: '桥段', en: 'Bridge' }, startBar: 33, endBar: 40 },
+    { id: 'theme-return', name: { zh: '主题再现', en: 'Theme return' }, startBar: 41, endBar: 48 },
+    { id: 'theme-variation', name: { zh: '主题变奏', en: 'Theme variation' }, startBar: 49, endBar: 56 },
+    { id: 'climax', name: { zh: '高潮', en: 'Climax' }, startBar: 57, endBar: 76 },
+    { id: 'coda', name: { zh: '尾声', en: 'Coda' }, startBar: 77, endBar: 84 },
   ],
   notes: built.notes,
   totalBeats: built.bars * 4,

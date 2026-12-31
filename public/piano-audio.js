@@ -1,7 +1,11 @@
 // piano-audio.js —— 网页钢琴 WebAudio 纯合成音色（无样本、无 DOM 依赖）
 //
-// 音色目标：坂本龙一《Merry Christmas, Mr. Lawrence》式钢琴——明亮清透、
-// 柔和起音、长延音、大厅混响、弱音踏板般温润。设计理由：
+// 音色目标（2026-12-31 对用户上传参考录音实测校准，测量数字见
+// workspace/proactivity/20261231-piano-calibration/{analysis,fit}/REPORT.md；
+// 只用测量数字调合成参数，未嵌入录音/采样）：极暗、极柔、极湿、右重——
+// 高音近正弦（H2≈-30dB）、中音 H2/H3≈-8dB、85% 能量 <1kHz、起音几乎无
+// >6kHz 锤击噪声、混响尾 3–4s、高音偏右 3–5dB。录音后半含 pad/低音层
+// 配器成分，音色以 0–115s 钢琴段为准，不拟合 pad。设计理由：
 //  · 多谐波振荡器组：钢琴弦振动以基频为主、泛音随阶次衰减；低音弦长、
 //    泛音丰富（谐波多、衰减慢）显丰满，高音泛音少而衰减快显清透。
 //    加入微量弦非谐性（inharmonicity，高阶泛音略 sharp）模拟真实琴弦刚度，
@@ -25,7 +29,7 @@
 //   when 为 ctx.currentTime 时间轴上的绝对时间（秒），缺省为立即。
 // noteParams(midi, vel) 为纯函数，导出供测试断言参数单调性。
 
-import { midiToFreq } from './piano-score.js?v=20261231a';
+import { midiToFreq } from './piano-score.js?v=20261231b';
 
 const clamp01 = (v) => Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0));
 
@@ -36,45 +40,88 @@ const clamp01 = (v) => Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0));
  *   duration、decaySlow 随 midi 增大而减小（高音延音短）；
  *   harmonics 振幅随阶次递减，低音谐波数 >= 高音。
  */
+// 谐波轮廓锚点（相对基频振幅，H1=1）：由参考录音孤立音实测中位轮廓
+// （timbre-targets.json）整理——高音（82–92）H2 -30.3dB/H3 -34.1dB/H4 起
+// <-60dB 近正弦；中音（60–77）H2 -9.0/H3 -7.9/H4 -14.7/H5 -16.2/H6 -18.6/
+// H7 -20.6/H8 -32.5dB（注意 H3 略强于 H2，是该录音中音区的实测特征）；
+// 低音实测含 pad 污染，按中音轮廓外推（H2/H3 加强、高阶缓滚降）。
+// 锚点间对数插值；力度亮度再对高阶泛音做小幅增益（见下）。
+const HARM_ANCHORS = [
+  // midi, [H1..H12] 相对振幅
+  [33, [1, .42, .50, .26, .20, .16, .13, .10, .075, .055, .04, .028]],
+  [45, [1, .38, .47, .23, .18, .14, .11, .075, .05, .034, .022, .014]],
+  [57, [1, .40, .48, .24, .21, .17, .14, .06, .04, .022, .015, .010]],
+  [69, [1, .42, .50, .26, .24, .19, .16, .05, .04, .016, .02, .013]],
+  [77, [1, .23, .20, .09, .055, .034, .02, .010, .006, .004, .0025, .002]],
+  [85, [1, .055, .058, .006, .003, .0018, .0012, .0008, .0006, .0005, .0004, .0003]],
+  [92, [1, .031, .038, .0008, .0006, .0005, .0003, .0002, .0002, .0002, .0002, .0002]],
+];
+function harmProfile(midi) {
+  const A = HARM_ANCHORS;
+  if (midi <= A[0][0]) return A[0][1];
+  if (midi >= A.at(-1)[0]) return A.at(-1)[1];
+  for (let i = 1; i < A.length; i++) {
+    if (midi <= A[i][0]) {
+      const [m0, p0] = A[i - 1], [m1, p1] = A[i];
+      const f = (midi - m0) / (m1 - m0);
+      return p0.map((a, j) => Math.exp(Math.log(a) + f * (Math.log(p1[j]) - Math.log(a))));
+    }
+  }
+  return A.at(-1)[1];
+}
+
 export function noteParams(midi, vel = 0.8) {
   const m = Math.min(108, Math.max(21, midi));
   const v = clamp01(vel);
   const freq = midiToFreq(m);
   const t = (m - 21) / 87; // 0 低音 … 1 高音
 
-  // 谐波数：低音最多 10 个，高音 4 个；振幅按 1/n^p 衰减，
-  // p 随音高与力度变化（高音/轻弹衰减陡→清透温润，重弹衰减缓→明亮）
-  const count = Math.round(10 - 6 * t);
-  const p = 1.55 - 0.55 * v + 0.35 * t;
-  // 非谐性系数 B：低音弦粗、B 大；f_n = n*f0*sqrt(1+B*n^2)
-  const B = 0.00035 * Math.pow(2, (60 - m) / 18);
+  // 谐波数：低音 12 个、高音 6 个（高音 H4 起已沉入噪声底）
+  const count = m < 55 ? 12 : m < 75 ? 10 : m < 85 ? 8 : 6;
+  // 力度→亮度：高阶泛音随 vel 小幅抬升（vel .35→.9 时 H8 约 +3.5dB、H2 约 +0.5dB）
+  const bright = 0.8 + 0.5 * v;
+  const profile = harmProfile(m);
+  // 非谐性系数 B：中音区实测 H8 约 +42 音分（Bb4），B≈6e-4 量级；低音更大、封顶防过拉伸
+  const B = Math.min(0.0009, 0.0008 * Math.pow(2, (60 - m) / 20));
+  // 谐波衰减基数：高音 τ1≈0.25s、中音 ≈0.9s、低音 ≈1.5s（录音双指数拟合）
+  const tauBase = m >= 82 ? 0.28 : m >= 60 ? 0.55 + (82 - m) * 0.02 : 0.99 + (60 - m) * 0.025;
   const harmonics = [];
   for (let n = 1; n <= count; n++) {
     harmonics.push({
       n,
       ratio: n * Math.sqrt((1 + B * n * n) / (1 + B)), // 基频严格为 1，高阶略 sharp
-      amp: Math.pow(n, -p),
+      amp: profile[n - 1] * (n === 1 ? 1 : Math.pow(bright, (n - 1) / 4)),
       // 高阶泛音衰减更快（秒，指数时间常数）
-      decay: (2.6 - 1.9 * t) / (1 + 0.55 * (n - 1)),
+      decay: Math.max(0.07, tauBase / (1 + 0.30 * (n - 1))),
     });
   }
   const ampSum = harmonics.reduce((s, h) => s + h.amp, 0);
   harmonics.forEach((h) => { h.amp /= ampSum; });
 
+  // 双段衰减（对齐录音 -20dB 时间：高音 ≈0.44s、中音 ≈1.2–1.5s）：
+  // 先快衰到 sustainLevel，再慢拖尾；duration 延长到包络 <-60dB 之后，
+  // 末端另有淡出（见 noteOn fade），不再硬停悬崖。
+  const decayFast = m >= 82 ? 0.16 : 0.34 - 0.16 * t;
+  const decaySlow = m >= 82 ? 0.55 : 2.6 - 1.9 * t;
   return {
     midi: m, vel: v, freq, harmonics,
-    // 音量：vel 的近似感知曲线，低音略补偿、高音略收（防刺耳）
-    gain: Math.pow(v, 1.35) * (0.62 - 0.14 * t),
-    // 低通截止：随音高与力度升高，封顶 12kHz 保清透不毛糙
-    cutoff: Math.min(12000, freq * (5 + 9 * v) + 700 + 2600 * v),
-    attack: 0.004 + 0.005 * (1 - v), // 轻弹起音更柔（4–9ms）
-    decayFast: 0.32 - 0.18 * t,      // 第一段快速衰减时间常数
-    sustainLevel: 0.34,              // 快速衰减后落到的比例
-    decaySlow: 3.4 - 2.5 * t,        // 第二段拖尾时间常数（低音长延音）
-    duration: 7.5 - 5.2 * t,         // 振荡器总存活时长（秒）
-    noiseLevel: 0.05 + 0.16 * v,     // 锤击噪声强度
-    noiseDecay: 0.028 + 0.02 * (1 - t),
-    release: 0.16 + 0.1 * (1 - t),   // 松键/抬踏板释放时间（低音略长）
+    // 音量：vel^1.6 拉大动态（vel .35 与 .9 差约 13dB，对齐录音段间约 12dB），
+    // 低音略补偿、高音略收
+    gain: Math.pow(v, 1.6) * (0.68 - 0.16 * t),
+    // 低通截止：录音 99% 能量 <2.5kHz、>4kHz 大幅滚降，封顶 5.2kHz；
+    // 随音高与力度升高（轻弹更暗）
+    cutoff: Math.min(5200, freq * (6 + 6 * v) + 800),
+    attack: 0.003 + 0.006 * (1 - v), // 柔和起音 3–9ms（录音无槌击噪声、软斜坡）
+    decayFast,
+    sustainLevel: m >= 82 ? 0.16 : 0.24,
+    decaySlow,
+    duration: m >= 82 ? 5.5 : 11 - 4.5 * t, // 振荡器存活时长（末端淡出到不可闻）
+    // 锤击噪声：录音起音 >6kHz 能量≈0，大幅降低并柔化（带通下移，见 noteOn）
+    noiseLevel: 0.004 + 0.02 * v,
+    noiseDecay: 0.02 + 0.012 * (1 - t),
+    release: 0.18 + 0.12 * (1 - t),   // 松键/抬踏板释放时间（低音略长）
+    // 声像随音高：高音偏右约 3–5dB、低音略左（录音右重 1.9dB、高音 L-R -3~-5dB）
+    pan: Math.max(-0.32, Math.min(0.3, (m - 64) * 0.011)),
   };
 }
 
@@ -95,22 +142,34 @@ export function createPianoAudio(options = {}) {
   /* ---- 主链：voices -> master -> compressor -> destination；混响并联送入 ---- */
   const master = ctx.createGain();
   master.gain.value = clamp01(options.volume ?? 0.9);
+  // 母线 EQ：录音极暗（85% 能量 <1kHz、99% <2.5kHz、>8kHz≈0）——
+  // 4kHz 高架 -9dB + 6.5kHz 低通柔和滚降，保留低中频厚度、不加存在感。
+  const shelf = ctx.createBiquadFilter();
+  shelf.type = 'highshelf'; shelf.frequency.value = 4000; shelf.gain.value = -9;
+  const masterLp = ctx.createBiquadFilter();
+  masterLp.type = 'lowpass'; masterLp.frequency.value = 6500; masterLp.Q.value = 0.5;
+  // 压缩更温和：录音 LRA 14.1LU、波峰因数 20.3dB，动态大——只兜底防爆音，
+  // 不压平段间约 12dB 的力度弧线。
   const comp = ctx.createDynamicsCompressor();
-  comp.threshold.value = -14; comp.knee.value = 18; comp.ratio.value = 6;
-  comp.attack.value = 0.004; comp.release.value = 0.24;
-  master.connect(comp); comp.connect(destination);
+  comp.threshold.value = -12; comp.knee.value = 24; comp.ratio.value = 3;
+  comp.attack.value = 0.01; comp.release.value = 0.3;
+  master.connect(shelf); shelf.connect(masterLp); masterLp.connect(comp);
+  comp.connect(destination);
 
   const analyser = typeof ctx.createAnalyser === 'function' ? ctx.createAnalyser() : null;
   if (analyser) { analyser.fftSize = 2048; master.connect(analyser); }
 
   const dry = ctx.createGain(); dry.gain.value = 1; dry.connect(master);
   const wet = ctx.createGain();
-  wet.gain.value = clamp01(options.reverb ?? 0.35) * 0.9;
+  // 湿度：默认 reverb=0.35 时湿声约 -15dB 相对干声（录音估计 -18~-12dB）
+  wet.gain.value = clamp01(options.reverb ?? 0.35) * 0.62;
   const convolver = ctx.createConvolver();
-  convolver.buffer = makeImpulse(ctx, 3.2, 2.6); // 大厅约 3.2s
+  convolver.buffer = makeImpulse(ctx, 4.5, 2.05); // 大厅：尾音可闻 3–4s（RT60 外推 4–6s）
   convolver.connect(wet); wet.connect(master);
   const reverbSend = ctx.createGain(); reverbSend.gain.value = 1;
-  reverbSend.connect(convolver);
+  // 预延迟约 30ms：干声起音先到、混响随后，保清晰度（录音测不出，取常规值）
+  const preDelay = ctx.createDelay(0.1); preDelay.delayTime.value = 0.03;
+  reverbSend.connect(preDelay); preDelay.connect(convolver);
 
   /* ---- 锤击噪声共享缓冲（0.12s 白噪声，各音带通后取用） ---- */
   const noiseBuf = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * 0.12), ctx.sampleRate);
@@ -132,7 +191,7 @@ export function createPianoAudio(options = {}) {
       let lp = 0; // 一阶低通：高频随时间先衰减，模拟大厅空气吸收
       for (let i = 0; i < len; i++) {
         const t = i / len;
-        const a = 0.32 * (1 - t) + 0.04; // 低通系数随时间减小→越拖越暗
+        const a = 0.26 * (1 - t) + 0.03; // 低通系数随时间减小→越拖越暗（录音尾极暗）
         lp += a * (rnd() - lp);
         d[i] = lp * Math.pow(1 - t, decayPow) * 1.6;
       }
@@ -184,17 +243,28 @@ export function createPianoAudio(options = {}) {
     filter.frequency.setTargetAtTime(Math.max(params.cutoff * 0.45, params.freq * 2.2),
       t0 + params.attack, params.decayFast);
 
+    // 声像随音高（高音偏右/低音略左）；无 StereoPanner 的假 context 回落增益节点
+    const panner = typeof ctx.createStereoPanner === 'function'
+      ? ctx.createStereoPanner() : ctx.createGain();
+    if (panner.pan) panner.pan.value = params.pan;
+    // 末端淡出：duration 到期前 1.2s 起以 τ=0.25s 淡到近零，修硬停悬崖
+    // （基线包络 -34dB 一帧跌没）；自然包络先到不可闻时此淡出无可闻作用。
+    const fade = ctx.createGain();
+    fade.gain.setValueAtTime(1, t0);
+    fade.gain.setTargetAtTime(0.0001, t0 + Math.max(0.1, params.duration - 1.2), 0.25);
     voiceGain.connect(filter);
-    filter.connect(dry);
-    filter.connect(reverbSend);
+    filter.connect(fade); fade.connect(panner);
+    panner.connect(dry);
+    panner.connect(reverbSend);
 
-    // 共鸣：极短延迟反馈梳状（琴体/同情弦），量小只添厚度
+    // 共鸣：极短延迟反馈梳状（琴体/同情弦），量小只添厚度（无跨音同情共鸣，
+    // 是合成天花板之一，见 fit/REPORT.md）
     const resDelay = ctx.createDelay(0.05);
     resDelay.delayTime.value = Math.min(0.03, 1 / params.freq);
-    const resFb = ctx.createGain(); resFb.gain.value = 0.16;
-    const resOut = ctx.createGain(); resOut.gain.value = 0.12;
+    const resFb = ctx.createGain(); resFb.gain.value = 0.08;
+    const resOut = ctx.createGain(); resOut.gain.value = 0.06;
     filter.connect(resDelay); resDelay.connect(resFb); resFb.connect(resDelay);
-    resDelay.connect(resOut); resOut.connect(dry);
+    resDelay.connect(resOut); resOut.connect(panner);
 
     const oscs = [];
     for (const h of params.harmonics) {
@@ -203,7 +273,7 @@ export function createPianoAudio(options = {}) {
       osc.frequency.value = params.freq * h.ratio;
       const hg = ctx.createGain();
       hg.gain.setValueAtTime(h.amp, t0);
-      hg.gain.setTargetAtTime(h.amp * 0.18, t0 + params.attack, h.decay);
+      hg.gain.setTargetAtTime(h.amp * 0.08, t0 + params.attack, h.decay);
       osc.connect(hg); hg.connect(voiceGain);
       osc.start(t0);
       osc.stop(t0 + params.duration);
@@ -214,12 +284,12 @@ export function createPianoAudio(options = {}) {
     const noise = ctx.createBufferSource();
     noise.buffer = noiseBuf;
     const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass'; bp.Q.value = 0.9;
-    bp.frequency.value = Math.min(6500, params.freq * 4 + 900);
+    bp.type = 'bandpass'; bp.Q.value = 0.7;
+    bp.frequency.value = Math.min(3200, params.freq * 2.2 + 500); // 柔化：避开 >6kHz
     const ng = ctx.createGain();
-    ng.gain.setValueAtTime(params.noiseLevel * peak * 1.6, t0);
+    ng.gain.setValueAtTime(params.noiseLevel * peak, t0);
     ng.gain.setTargetAtTime(0.0001, t0, params.noiseDecay / 3);
-    noise.connect(bp); bp.connect(ng); ng.connect(dry); ng.connect(reverbSend);
+    noise.connect(bp); bp.connect(ng); ng.connect(panner);
     noise.start(t0); noise.stop(t0 + 0.12);
 
     const voice = { midi, params, gain: voiceGain, oscs, peak, heldByPedal: false, released: false };
@@ -268,7 +338,7 @@ export function createPianoAudio(options = {}) {
     noteOff,
     setPedal,
     setVolume(v) { setParam(master.gain, v); },
-    setReverb(v) { setParam(wet.gain, clamp01(v) * 0.9); },
+    setReverb(v) { setParam(wet.gain, clamp01(v) * 0.62); },
     allNotesOff(when) {
       const t = Math.max(when ?? ctx.currentTime, ctx.currentTime);
       for (const set of [...voices.values()]) {
