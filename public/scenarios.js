@@ -9,7 +9,7 @@
 import { createBoard, ludoPlaneXY } from './boards.js';
 import { sound } from './sound.js';
 import { loadShared } from './tutorial.js';
-import { getLang } from './i18n.js?v=20270101e';
+import { getLang } from './i18n.js?v=20270101f';
 
 const PROGRESS_KEY = 'obg_scenario_done';
 const AI_LEVEL_NAMES = { 1: '拉完了', 2: 'NPC', 3: '人上人', 4: '顶级', 5: '夯' };

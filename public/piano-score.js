@@ -2698,6 +2698,25 @@ const SECTIONS = [
  *  8. 和弦展开：同起音组按音高低→高微错开（每音 +0.005 拍、
  *     封顶 0.02 拍，约 3–11ms 快速琶音，非绝对齐奏），叠加在
  *     rubato timing 上且不破同手单调（组间距 ≥0.125 拍）。
+ * 2027-01-01 深夜音调修正（用户「示范音调对不上」；两路分析见
+ * proactivity/20270101-piano-pitch/{REPORT,SCORE-VS-REC}.md）：
+ * 编码音高无误（六段 chroma 最佳移调全 0、录音调音 +3.9 音分），
+ * 听感主因是 66 小节起编码顶声部在录音中缺失/极弱（高八度段顶音
+ * 中位 -23.4dB、主导音在其下方四度；C 段顶音 -23dB、差值峰 -12；
+ * 顶音 ≥90 在 66–129 小节 97% 弱于 -20dB），示范全力度弹顶声部
+ * 必然比录音高、亮、尖。采样拉伸调律另在 piano-audio.js 校正。
+ *  9. 声部再平衡（只改演奏层 vel，谱面/跟弹/A 段 1–58 与桥段
+ *     59–65 不动，踏板/停连不回归）：66 小节起顶声部（每组最高音
+ *     且 ≥84，以及 ≥90 全部）按段压低到录音量级（采样增益
+ *     ∝vel^1.45，vel×0.15–0.18≈-20dB 上下）——高八度 66–81
+ *     顶音 ×0.18、≥90 ×0.15，C 113–127 顶音 ×0.15、≥90 ×0.12
+ *     最狠；高潮 82–112 顶音 87–89 是旋律保留不压，≥90 只
+ *     ×0.30（82–104）/×0.40（105–112，录音有 89 加倍层勿压
+ *     过头）；128–129 的 89 是录音主导层（顶音 101 已压 0.07）
+ *     不再压。内声部旋律区 72–80 适度提升（+0.08；高潮 75–78
+ *     +0.12 前置、其余 72–80 +0.06），高八度段内声部 81–86
+ *     +0.05（顶音压下后下方四度的主导层）。已压至 0.07 的
+ *     ≥94 音不重复处理，压低地板 0.07。
  * 全部由音符数据确定性生成，无随机数。 */
 
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
@@ -2828,6 +2847,7 @@ function buildScore() {
     const roleOf = new Map();
     rh.forEach((n, i) => roleOf.set(n, i === 0 ? 'melody' : 'innerR'));
     lh.forEach((n, i) => roleOf.set(n, i === 0 ? 'bass' : 'innerL'));
+    const groupTopMidi = Math.max(...group.map((n) => n.midi)); // 声部再平衡判顶声部
     // 和弦展开次序：同组低→高依次落键（快速琶音，见停连层注释 8）
     const staggerOf = new Map();
     [...group].sort((a, b) => a.midi - b.midi)
@@ -2890,6 +2910,35 @@ function buildScore() {
         vel = n.vel + smoothAnchors(VEL_ARC, barFloat) + roleVel * 0.6 + 0.02;
       }
       n.vel = suppressHi ? 0.07 : roundTo(clamp(vel, 0.18, 0.95), 3);
+
+      /* ---- 声部再平衡（见演奏层注释 9）：顶声部压到录音量级、
+         内声部旋律区前置。只动 66–127 小节 vel，A/桥段/128–129
+         与已压 0.07 的音不动；谱面音高/跟弹/踏板/停连不变。 ---- */
+      if (n.bar >= 66 && n.bar <= 127 && n.vel > 0.07) {
+        const isTopVoice = n.midi === groupTopMidi;
+        let topFactor = null;
+        if (n.bar <= 81) { // 高八度：顶音录音中位 -23.4dB
+          if (n.midi >= 90) topFactor = 0.15;
+          else if (isTopVoice && n.midi >= 84) topFactor = 0.18;
+        } else if (n.bar <= 104) { // 高潮前段：顶音 87–89 是旋律保留
+          if (n.midi >= 90) topFactor = 0.30;
+        } else if (n.bar <= 112) { // 高潮后段：录音有 89 加倍，勿压过头
+          if (n.midi >= 90) topFactor = 0.40;
+        } else { // C 113–127：顶音录音 -23dB、主导低八度，最狠
+          if (n.midi >= 90) topFactor = 0.12;
+          else if (isTopVoice && n.midi >= 84) topFactor = 0.15;
+        }
+        if (topFactor !== null) {
+          n.vel = roundTo(Math.min(n.vel, Math.max(0.07, n.vel * topFactor)), 3);
+        } else if (role === 'innerR' && n.midi >= 72 && n.midi <= 80) {
+          const add = n.bar >= 82 && n.bar <= 112
+            ? (n.midi >= 75 && n.midi <= 78 ? 0.12 : 0.06) // 高潮内声部旋律层前置
+            : 0.08;
+          n.vel = roundTo(Math.min(0.92, n.vel + add), 3);
+        } else if (n.bar <= 81 && role === 'innerR' && n.midi >= 81 && n.midi <= 86) {
+          n.vel = roundTo(Math.min(0.92, n.vel + 0.05), 3); // 顶音下方四度主导层
+        }
+      }
 
       /* ---- rubato timing（平滑函数，无锯齿） ---- */
       const amp = smoothAnchors(RUBATO_AMP, barFloat);

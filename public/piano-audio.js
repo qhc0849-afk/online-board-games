@@ -50,7 +50,7 @@
 //   when 为 ctx.currentTime 时间轴上的绝对时间（秒），缺省为立即。
 // noteParams(midi, vel) 为纯函数，导出供测试断言参数单调性。
 
-import { midiToFreq } from './piano-score.js?v=20270101e';
+import { midiToFreq } from './piano-score.js?v=20270101f';
 
 const clamp01 = (v) => Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0));
 
@@ -62,12 +62,36 @@ export const SAMPLE_LAYOUT = {
   layers: ['pp', 'ff'],
   total: 52,
   chunks: [
-    { id: 'core-pp', file: './piano-samples-core-pp.js?v=20270101e', weight: 686596 },
-    { id: 'core-ff', file: './piano-samples-core-ff.js?v=20270101e', weight: 698036 },
-    { id: 'ext', file: './piano-samples-ext.js?v=20270101e', weight: 1262756 },
+    { id: 'core-pp', file: './piano-samples-core-pp.js?v=20270101f', weight: 686596 },
+    { id: 'core-ff', file: './piano-samples-core-ff.js?v=20270101f', weight: 698036 },
+    { id: 'ext', file: './piano-samples-ext.js?v=20270101f', weight: 1262756 },
   ],
 };
 const SAMPLE_TOTAL_WEIGHT = SAMPLE_LAYOUT.chunks.reduce((s, c) => s + c.weight, 0);
+
+/* 采样音分校正（2027-01-01 实测，proactivity/20270101-piano-pitch/）：
+   52 个采样无错音级/无层错位，但呈真钢琴拉伸调律（Railsback 曲线）：
+   低音偏低、高音偏高，示范逐音继承偏差 -11.4..+21.6 音分（中位 +3.84），
+   与录音的等律调音（中位 +3.9 音分）对照时高音发飘、低音发闷。
+   下表为逐根音实测偏差（PP/FF 两层均值，音分，正=偏高）；播放时
+   playbackRate 乘 2^(-(cents-目标)/1200) 把拉伸拉回，目标保留全局
+   +4 音分与录音调音对齐（合成兜底为严格等律，不变）。校正后示范
+   2187 音逐音偏差由 -11.4..+21.6（跨度 33.0）收窄到 +1.9..+6.7
+   音分（跨度 4.8，中位 +4.08；残差来自 PP/FF 层间差，最大根音
+   93 两层差 5.45 音分），相对录音 +3.9 在 -2.0..+2.8 音分内。 */
+export const SAMPLE_CENTS = {
+  23: -13.51, 27: -11.34, 31: -6.04, 35: -6.35, 38: -3.27, 41: -2.98,
+  45: -1.72, 48: 2.72, 52: 1.76, 55: 2.23, 58: 1.76, 62: 3.85,
+  65: 4.93, 69: 4.21, 72: 3.83, 76: 4.18, 79: 5.71, 83: 6.04,
+  86: 8.19, 89: 11.28, 93: 15.78, 96: 20.80, 100: 23.71, 103: 33.32,
+  106: 38.84, 108: 51.60,
+};
+export const SAMPLE_TUNE_TARGET_CENTS = 4;
+/** 纯函数：采样播放速率 = 半音移调 × 音分校正（未知根音不校正）。 */
+export function samplePlaybackRate(midi, root) {
+  const cents = SAMPLE_CENTS[root] ?? SAMPLE_TUNE_TARGET_CENTS;
+  return Math.pow(2, (midi - root) / 12 - (cents - SAMPLE_TUNE_TARGET_CENTS) / 1200);
+}
 
 function base64ToArrayBuffer(b64) {
   const bin = atob(b64);
@@ -598,7 +622,7 @@ export function createPianoAudio(options = {}) {
       if (!sample || weight <= 0.001) return;
       const src = ctx.createBufferSource();
       src.buffer = sample.buf;
-      const rate = Math.pow(2, (midi - sample.root) / 12);
+      const rate = samplePlaybackRate(midi, sample.root); // 移调+拉伸调律校正
       src.playbackRate.value = rate;
       const lg = ctx.createGain();
       lg.gain.value = peak * weight;

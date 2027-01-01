@@ -6,7 +6,10 @@ import {
   KEY_LAYOUT, PRESETS, SCORE,
   createFollowState, followAdvance, validateMapping,
 } from '../public/piano-score.js';
-import { noteParams, createPianoAudio, SAMPLE_LAYOUT } from '../public/piano-audio.js';
+import {
+  noteParams, createPianoAudio, SAMPLE_LAYOUT,
+  SAMPLE_CENTS, SAMPLE_TUNE_TARGET_CENTS, samplePlaybackRate,
+} from '../public/piano-audio.js';
 
 test('midiToName / nameToMidi 往返（含升降号拼写）', () => {
   assert.equal(NOTE_NAMES.length, 12);
@@ -377,6 +380,35 @@ test('演奏层示范：总时长/谱面速度标记/timing rubato/力度分层/
     'A 段 vel 地板不变（不回归）');
   assert.ok(SCORE.notes.filter((n) => n.bar >= 59 && n.midi >= 94)
     .every((n) => n.vel === 0.07), 'B/C ≥94 音示范近乎不出声、谱面保留');
+  /* 声部再平衡（2027-01-01 音调修正）：66 起顶声部压到录音量级、
+     内声部旋律区前置；A 段顶音不压、高潮顶音 87–89 保留 */
+  const medOf = (ns) => {
+    const vs = ns.map((n) => n.vel).sort((x, y) => x - y);
+    return vs[Math.floor(vs.length / 2)];
+  };
+  const topNotes = (a, b) => [...groups.values()].flatMap((g) => {
+    const top = Math.max(...g.map((n) => n.midi));
+    return g.filter((n) => n.bar >= a && n.bar <= b && n.midi === top && n.midi >= 84);
+  });
+  const innerNotes = (a, b, lo = 72, hi = 80) => [...groups.values()].flatMap((g) => {
+    const rh = g.filter((n) => n.hand === 'R').sort((x, y) => y.midi - x.midi);
+    return rh.slice(1).filter((n) => n.bar >= a && n.bar <= b && n.midi >= lo && n.midi <= hi);
+  });
+  assert.ok(medOf(topNotes(66, 81)) < 0.16,
+    `高八度顶音压低（中位 ${medOf(topNotes(66, 81))}，旧 0.727）`);
+  assert.ok(medOf(topNotes(113, 127)) < 0.16,
+    `C 段顶音压低（中位 ${medOf(topNotes(113, 127))}）`);
+  assert.ok(medOf(SCORE.notes.filter((n) => n.bar >= 105 && n.bar <= 112 && n.midi >= 90)) > 0.3,
+    '105–112 ≥90 勿压过头（录音有 89 加倍层）');
+  assert.ok(medOf(topNotes(105, 112).filter((n) => n.midi >= 84 && n.midi <= 89)) > 0.9,
+    '高潮顶音 87–89 是旋律保留');
+  assert.ok(medOf(innerNotes(82, 112, 75, 78)) > 0.8,
+    `高潮内声部 75–78 前置（中位 ${medOf(innerNotes(82, 112, 75, 78))}，旧约 0.72）`);
+  assert.ok(medOf(innerNotes(66, 81)) > 0.68, '高八度内声部 72–80 提升');
+  assert.ok(medOf(topNotes(1, 58)) > 0.3 && medOf(topNotes(1, 58)) < 0.45,
+    'A 段顶音不压（不回归）');
+  assert.ok(SCORE.notes.filter((n) => n.bar >= 128 && n.midi === 89)
+    .every((n) => n.vel > 0.2), '128–129 的 89 是录音主导层不压');
   assert.ok(new Set(SCORE.notes.map((n) => n.vel)).size > 100, 'vel 不再只有三档');
   const medVel = (a, b, hand) => {
     const vs = SCORE.notes.filter((n) => n.bar >= a && n.bar <= b && (!hand || n.hand === hand))
@@ -388,9 +420,12 @@ test('演奏层示范：总时长/谱面速度标记/timing rubato/力度分层/
   assert.ok(medVel(1, 32) < medVel(33, 58), '段落弧：引子最柔（录音RMS弧）');
   assert.ok(medVel(113, 120) > medVel(82, 112) - 0.12, '段落弧：尾声前段不降档');
   assert.ok(medVel(125, 129) < medVel(113, 117) - 0.1, '段落弧：尾声渐收');
-  // 同起音组内角色分离：右手最高音（旋律）> 内声部、> 左手低音
+  // 同起音组内角色分离：右手最高音（旋律）> 内声部、> 左手低音。
+  // 声部再平衡后 66–81/113–127 顶音故意压到内声部之下（录音量级），
+  // 故角色分离只在 A/桥段/高潮（旋律保留段）断言。
   let topInner = [], topBass = [];
   for (const g of groups.values()) {
+    if ((g[0].bar >= 66 && g[0].bar <= 81) || (g[0].bar >= 113 && g[0].bar <= 127)) continue;
     const rh = g.filter((n) => n.hand === 'R').sort((a, b) => b.midi - a.midi);
     const lh = g.filter((n) => n.hand === 'L').sort((a, b) => a.midi - b.midi);
     if (rh.length > 1) topInner.push(rh[0].vel - Math.max(...rh.slice(1).map((n) => n.vel)));
@@ -462,6 +497,23 @@ test('采样布局：根音覆盖/分片/假 context 兜底/音色切换/偷声�
   }
   assert.equal(SAMPLE_LAYOUT.total, SAMPLE_LAYOUT.roots.length * SAMPLE_LAYOUT.layers.length);
   assert.ok(SAMPLE_LAYOUT.chunks.length >= 2);
+  /* 音分校正：逐根音实测偏差表（PP/FF 均值）与根音一一对应，
+     playbackRate 把拉伸调律拉回全局 +4 音分（对齐录音调音） */
+  assert.deepEqual(Object.keys(SAMPLE_CENTS).map(Number).sort((a, b) => a - b),
+    SAMPLE_LAYOUT.roots, 'cents 表根音与采样布局一致');
+  assert.equal(SAMPLE_TUNE_TARGET_CENTS, 4);
+  for (const root of SAMPLE_LAYOUT.roots) {
+    // 根音自身播放：速率只剩音分校正，校正后偏差恰为目标 +4
+    const rate = samplePlaybackRate(root, root);
+    const corrected = SAMPLE_CENTS[root] + 1200 * Math.log2(rate);
+    assert.ok(Math.abs(corrected - SAMPLE_TUNE_TARGET_CENTS) < 1e-9,
+      `根音 ${root} 校正后 ${corrected} 音分`);
+    // 移调一八度速率翻倍（校正因子不变）
+    assert.ok(Math.abs(samplePlaybackRate(root + 12, root) / rate - 2) < 1e-12);
+  }
+  assert.ok(samplePlaybackRate(108, 108) < 0.98, '极高音 108 偏高 51.6 音分须降速');
+  assert.ok(samplePlaybackRate(23, 23) > 1.01, '极低音 23 偏低 13.5 音分须升速');
+  assert.ok(Math.abs(samplePlaybackRate(69, 69) - 1) < 0.001, 'A4 接近目标几乎不校正');
   // 假 context 无 decodeAudioData：loadSamples resolve unsupported，合成照常发声
   const { ctx } = makeRecordingCtx();
   delete ctx.decodeAudioData;
