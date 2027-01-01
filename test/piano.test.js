@@ -103,13 +103,21 @@ test('validateMapping：越界/未知/冲突检出，合法映射为空', () => 
   assert.deepEqual(dup.codes.sort(), ['KeyR', 'KeyT']);
 });
 
-test('SCORE 结构：129 小节（严格逐音转录版）、双手、排序、动机', () => {
+test('SCORE 结构：129 小节（严格逐音转录版）、双手、排序、动机', async () => {
   assert.equal(SCORE.bars, 129);
   assert.equal(SCORE.totalBeats, 580, '引子 32 小节×6 拍 + 其余 97 小节×4 拍');
   assert.equal(SCORE.notes.length, 2161, '高清图复核版音数 A529+B1245+C387');
   assert.match(SCORE.keySignature, /Bb minor/);
   assert.equal(SCORE.tempo, 100, '主题基准速度照谱面 ♩=100');
-  assert.equal(SCORE.pedalEvents.length, 0, '谱面无踏板标记，严格版不推断踏板');
+  assert.ok(SCORE.pedalEvents.length > 300, '演奏层踏板事件非空');
+  // 演奏层只改 vel/timing/pedal：谱面音符（midi/start/dur/hand/bar）
+  // 与严格版逐音一致，哈希锁定防误改一音。
+  const { createHash } = await import('node:crypto');
+  const notesHash = createHash('sha256')
+    .update(JSON.stringify(SCORE.notes.map((n) => [n.midi, n.start, n.dur, n.hand, n.bar])))
+    .digest('hex');
+  assert.equal(notesHash, '77b2515f0a749bf82d218ebd325bef9776968d9da497ae92571f7f8177f36541',
+    '谱面音符一音不改');
 
   // 段落首尾相接覆盖全曲（小节与拍双定位一致）
   assert.equal(SCORE.sections[0].startBar, 1);
@@ -139,7 +147,7 @@ test('SCORE 结构：129 小节（严格逐音转录版）、双手、排序、�
   const lh = SCORE.notes.filter((n) => n.hand === 'L');
   assert.ok(Math.max(...rh.map((n) => n.midi)) >= 89, '应有高音区引子 F6');
   const avg = (a) => a.reduce((x, n) => x + n.vel, 0) / a.length;
-  assert.ok(Math.abs(avg(rh) - avg(lh)) < 0.05, '力度只按谱面标记，不做旋律/伴奏分层调整');
+  assert.ok(avg(rh) > avg(lh), '演奏层力度分层：右手旋律整体强于左手伴奏');
 
   // 引子首音 F6；主题首小节（33）动机 Eb F Eb Bb Eb
   assert.equal(rh[0].midi, 89, '引子首音 F6');
@@ -199,7 +207,10 @@ test('follow 跟弹：对/错/和弦部分/完成/手过滤', () => {
   // 真实乐谱右手可建组且首组为引子首音 F6（录音校准高八度）
   const real = createFollowState(SCORE.notes, 'R');
   assert.deepEqual(real.target, [89]);
-  assert.ok(real.groups.length > 200);
+  // 演奏层不改跟弹目标：组数与严格版一致
+  assert.equal(real.groups.length, 782, '右手跟弹组数不变');
+  assert.equal(createFollowState(SCORE.notes, 'L').groups.length, 564, '左手跟弹组数不变');
+  assert.equal(createFollowState(SCORE.notes, 'both').groups.length, 932, '双手跟弹组数不变');
 });
 
 test('noteParams 单调性与谐波结构', () => {
@@ -295,7 +306,7 @@ test('createPianoAudio 可注入假 context：noteOn/踏板/释放不依赖 DOM'
   assert.deepEqual(audio.activeNotes, []);
 });
 
-test('严格转录版示范：总时长/仅谱面速度/无 timing/三档力度/无踏板', () => {
+test('演奏层示范：总时长/谱面速度标记/timing rubato/力度分层/踏板', () => {
   const segs = []; let sec = 0;
   SCORE.tempoMap.forEach((cur, i) => {
     const nb = i + 1 < SCORE.tempoMap.length ? SCORE.tempoMap[i + 1].beat : Infinity;
@@ -307,32 +318,91 @@ test('严格转录版示范：总时长/仅谱面速度/无 timing/三档力度/
     return x.sec + (beat - x.beat) * 60 / x.bpm;
   };
   const totalSec = beatToSec(SCORE.totalBeats);
-  assert.ok(totalSec > 275 && totalSec < 295, `示范总时长 ${totalSec}s 应约 282.6s`);
-  // 速度照谱面标记：引子 206、主题 100、桥段 96、高八度 102、高潮 111、尾声 97
-  // 速度只有谱面 6 个标记，标记处直接换速，无渐变档
+  assert.ok(totalSec > 280 && totalSec < 290, `示范总时长 ${totalSec}s 应约 282.6s`);
+  // 速度照谱面 6 个标记原样（rubato 走 timing，不加 tempo 渐变档）
   assert.deepEqual(SCORE.tempoMap, [
     { beat: 0, bpm: 206 }, { beat: 192, bpm: 100 }, { beat: 296, bpm: 96 },
     { beat: 324, bpm: 102 }, { beat: 388, bpm: 111 }, { beat: 512, bpm: 97 },
   ]);
-  assert.ok(SCORE.notes.every((n) => n.timing === 0), '无 timing 微偏移');
+
+  /* timing rubato：非零、幅度 ≤0.06 拍、平滑不锯齿、乐句尾拖 */
+  assert.ok(SCORE.notes.every((n) => Math.abs(n.timing) <= 0.06), 'timing 幅度 ≤0.06 拍');
+  assert.ok(SCORE.notes.filter((n) => n.timing !== 0).length > 2000, 'timing 普遍生效');
+  assert.ok(Math.max(...SCORE.notes.map((n) => n.timing)) > 0.04, '有乐句尾拖拍');
+  assert.ok(Math.min(...SCORE.notes.map((n) => n.timing)) < -0.015, '有句中微推');
   for (const hand of ['R', 'L']) {
     const ns = SCORE.notes.filter((n) => n.hand === hand);
     for (let i = 1; i < ns.length; i++) {
       assert.ok(ns[i].start + ns[i].timing >= ns[i - 1].start + ns[i - 1].timing - 1e-9,
-        `${hand} onBeat 单调`);
+        `${hand} onBeat 单调（timing 不打乱次序）`);
     }
   }
-  // 力度照谱面标记映射（mp≈0.44/mf≈0.58/f≈0.74）：高潮强于主题/尾声
-  const medVel = (a, b, hand = 'R') => {
-    const vs = SCORE.notes.filter((n) => n.bar >= a && n.bar <= b && n.hand === hand)
+  // 相邻起音组 timing 均值变化平滑（间距 ≤1 拍时步进 <0.03 拍）
+  const groups = new Map();
+  for (const n of SCORE.notes) {
+    if (!groups.has(n.start)) groups.set(n.start, []);
+    groups.get(n.start).push(n);
+  }
+  const groupTiming = [...groups.entries()].sort((a, b) => a[0] - b[0])
+    .map(([start, g]) => [start, g.reduce((x, n) => x + n.timing, 0) / g.length]);
+  for (let i = 1; i < groupTiming.length; i++) {
+    if (groupTiming[i][0] - groupTiming[i - 1][0] <= 1) {
+      assert.ok(Math.abs(groupTiming[i][1] - groupTiming[i - 1][1]) < 0.03,
+        `timing 平滑 @beat ${groupTiming[i][0]}`);
+    }
+  }
+  const avgTiming = (bars) => {
+    const ns = SCORE.notes.filter((n) => bars.includes(n.bar));
+    return ns.reduce((x, n) => x + n.timing, 0) / ns.length;
+  };
+  assert.ok(avgTiming([36, 40, 44, 48, 52]) > avgTiming([33, 37, 41, 45, 49]) + 0.015,
+    '主题乐句尾小节比句首更拖（rubato 呼吸）');
+
+  /* 力度分层：谱面三档之上按角色/段落弧线展开 */
+  assert.ok(SCORE.notes.every((n) => n.vel >= 0.18 && n.vel <= 0.95), 'vel 钳制 0.18–0.95');
+  assert.ok(new Set(SCORE.notes.map((n) => n.vel)).size > 100, 'vel 不再只有三档');
+  const medVel = (a, b, hand) => {
+    const vs = SCORE.notes.filter((n) => n.bar >= a && n.bar <= b && (!hand || n.hand === hand))
       .map((n) => n.vel).sort((x, y) => x - y);
     return vs[Math.floor(vs.length / 2)];
   };
-  assert.ok(medVel(82, 112) > medVel(33, 58), '高潮强于主题');
-  assert.equal(medVel(113, 129), 0.58, '尾声 mf 照谱面');
-  assert.ok(SCORE.notes.every((n) => [0.44, 0.58, 0.74].includes(n.vel)), '力度只有 mp/mf/f 三档');
-  assert.equal(SCORE.pedalEvents.length, 0, '谱面无踏板标记不推断');
-  assert.ok(SCORE.notes.every((n) => n.pedal === false));
+  assert.ok(medVel(82, 112) > medVel(33, 58) + 0.15, '段落弧：高潮明显强于主题');
+  assert.ok(medVel(1, 32) < medVel(82, 112) - 0.1, '段落弧：引子清亮不吵、弱于高潮');
+  assert.ok(medVel(1, 32) < medVel(33, 58), '段落弧：引子最柔（录音RMS弧）');
+  assert.ok(medVel(113, 120) > medVel(82, 112) - 0.12, '段落弧：尾声前段不降档');
+  assert.ok(medVel(125, 129) < medVel(113, 117) - 0.1, '段落弧：尾声渐收');
+  // 同起音组内角色分离：右手最高音（旋律）> 内声部、> 左手低音
+  let topInner = [], topBass = [];
+  for (const g of groups.values()) {
+    const rh = g.filter((n) => n.hand === 'R').sort((a, b) => b.midi - a.midi);
+    const lh = g.filter((n) => n.hand === 'L').sort((a, b) => a.midi - b.midi);
+    if (rh.length > 1) topInner.push(rh[0].vel - Math.max(...rh.slice(1).map((n) => n.vel)));
+    if (rh.length && lh.length) topBass.push(rh[0].vel - lh[0].vel);
+  }
+  const avg = (a) => a.reduce((x, y) => x + y, 0) / a.length;
+  assert.ok(avg(topInner) > 0.08, `旋律突出于内声部（均差 ${avg(topInner).toFixed(3)}）`);
+  assert.ok(avg(topBass) > 0.05, `旋律突出于低音（均差 ${avg(topBass).toFixed(3)}）`);
+
+  /* 踏板：按和声换、交替有序、密集段半小节、末尾抬起 */
+  const pe = SCORE.pedalEvents;
+  assert.ok(pe.length > 300, `踏板事件数 ${pe.length}`);
+  assert.deepEqual(pe[0], { beat: 0, down: true }, '开局踩踏板');
+  assert.equal(pe.at(-1).down, false, '末尾抬踏板收束');
+  assert.ok(pe.at(-1).beat > 575 && pe.at(-1).beat < SCORE.totalBeats,
+    '末尾抬踏板在调度范围内可实际触发');
+  for (let i = 1; i < pe.length; i++) {
+    assert.ok(pe[i].beat >= pe[i - 1].beat, '踏板事件按拍排序');
+    assert.notEqual(pe[i].down, pe[i - 1].down, '踏板踩/抬交替');
+  }
+  const spans = [];
+  pe.forEach((p, i) => { if (p.down) spans.push([p.beat, pe[i + 1].beat - p.beat]); });
+  assert.ok(Math.max(...spans.map((s) => s[1])) <= 12, '最长踏板跨度 ≤12 拍（引子长和弦）');
+  assert.ok(Math.min(...spans.map((s) => s[1])) >= 1, '无踏板闪烁短跨度');
+  assert.ok(spans.filter((s) => s[0] < 192).every((s) => s[1] >= 6),
+    '引子按和声跨 1–2 小节换踏板');
+  assert.ok(spans.filter((s) => s[0] >= 388 && s[0] < 512).every((s) => s[1] <= 2),
+    '高潮密集段半小节换踏板不糊');
+  assert.ok(SCORE.notes.filter((n) => n.pedal).length > 2000, '绝大多数音在踏板下起音');
   const frac = (f) => SCORE.notes.filter(f).length / SCORE.notes.length;
   assert.ok(frac((n) => n.midi >= 84) > 0.08, '高音区占比');
   assert.ok(frac((n) => n.midi < 48) > 0.08, '低音区占比');

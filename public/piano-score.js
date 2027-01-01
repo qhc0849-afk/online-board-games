@@ -3,8 +3,10 @@
 // 曲目：《Merry Christmas, Mr. Lawrence》坂本龙一（1983）
 // 2027-01-01 严格逐音转录版：按用户 7 页乐谱图逐音照谱（A 引子
 // 6/4 ♩=206→主题 ♩=100 / B ♩=96→102→高潮 111 / C ♩=97），全局
-// 129 小节 2161 音，休止照谱不填补、无推断音，总时长约 285s。
+// 129 小节 2161 音，休止照谱不填补、无推断音，总时长约 283s。
 // 调性 B♭ 小调（五降号），速度/力度标记照谱面。
+// 同日晚加演奏层（见 buildScore 前注释）：谱面音符一音不改，
+// 只在其上加踏板/力度分层/timing rubato，解决严格版机械死板。
 //
 // 接口契约（UI 按此调用）：
 //   NOTE_NAMES, midiToName, nameToMidi, midiToFreq
@@ -313,10 +315,10 @@ export function validateMapping(map) {
  * 转录，不自己编。A 58 小节（引子 6/4 ♩=206 → 主题 4/4 ♩=100）+
  * B 54 小节（♩=96 → ♩=102（谱面标在 B8）→ 高潮 ♩=111）+
  * C 17 小节（♩=97），全局 129 小节 / 580 拍 / 2161 音。
- * 谱上休止照谱保留（不填补），和弦符号不补内声部，无织体模板、
- * 无 timing 微偏移（全 0）、速度只有谱面 6 个标记（无渐变档）、
- * 力度只有谱面 mp/mf/f 三档（0.44/0.58/0.74）、谱面无踏板标记
- * 故 pedalEvents 为空。连音线合并为一音（时值相加），8va 已计入
+ * 谱上休止照谱保留（不填补），和弦符号不补内声部，无织体模板。
+ * 下表 vel 为谱面 mp/mf/f 三档（0.44/0.58/0.74）基准值，演奏层
+ * 在 buildScore 里按角色/段落弧线调整（不回写下表）；timing 与
+ * pedalEvents 同样由演奏层生成。连音线合并为一音（时值相加），8va 已计入
  * 实际音高，临时记号照谱。2027-01-01 晚用户重发高清图后逐段复核修正（A529/B1245/C387），
  * 复核底稿与 diff 见 workspace/proactivity/20270101-piano-hd/。
  * 下表每行一音：[start拍, midi, dur拍, hand, vel, 全局小节]。 */
@@ -2613,21 +2615,240 @@ const STRICT_NOTES = [
   [576, 101, 4, 'R', 0.58, 129],
 ];
 
+const SECTIONS = [
+  { id: 'intro', name: { zh: '引子', en: 'Intro' }, startBar: 1, endBar: 32 },
+  { id: 'theme-a', name: { zh: '主题 A', en: 'Theme A' }, startBar: 33, endBar: 58 },
+  { id: 'bridge', name: { zh: '桥段', en: 'Bridge' }, startBar: 59, endBar: 65 },
+  { id: 'theme-a-oct', name: { zh: '主题 A（高八度）', en: 'Theme A (octave up)' }, startBar: 66, endBar: 81 },
+  { id: 'climax', name: { zh: '高潮', en: 'Climax' }, startBar: 82, endBar: 112 },
+  { id: 'coda', name: { zh: '尾声', en: 'Coda' }, startBar: 113, endBar: 129 },
+];
+
+/* ---------------- 演奏层（示范表现，不改谱面音符） ----------------
+ * 2027-01-01 晚：严格版音符（midi/start/dur/hand/bar）一音不改、
+ * 跟弹目标不变，只在其上加三层演奏处理，解决删掉踏板/力度分层/
+ * rubato 后机械死板的问题：
+ *  1. 踏板 pedalEvents：按和声换踏板（抬起再踩下），见 buildPedalEvents。
+ *  2. 力度 vel：在谱面 mp/mf/f 三档基准上按角色分层（右手最高音
+ *     旋律突出、内声部退后、左手低音稳但不轰）+ 段落弧线
+ *     （引子清亮不吵、主题柔、高潮强、尾声渐收）+ 乐句/节拍重音
+ *     + 重复伴奏音型渐弱呼吸，钳制 0.18–0.95。
+ *  3. rubato timing：平滑微偏移（乐句尾拖、乐句中段微推、强拍
+ *     微前、旋律略领先伴奏），幅度 ≤0.06 拍。查 piano.js 调度：
+ *     onBeat = start + timing 实际生效、pedalEvents 完整排入音频
+ *     时钟，故 rubato 走 timing；tempoMap 保持谱面 6 个标记不加
+ *     渐变档（其分段恒速积分下渐变档本也可生效，但与 timing 叠加
+ *     会双重拖拍，二选一取 timing，总时长仍约 282.6s）。
+ * 全部由音符数据确定性生成，无随机数。 */
+
+const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
+const roundTo = (x, d) => Math.round(x * 10 ** d) / 10 ** d;
+
+/** 锚点 [[bar, value], ...] 间 smoothstep 平滑插值（bar 可为小数） */
+function smoothAnchors(anchors, bar) {
+  if (bar <= anchors[0][0]) return anchors[0][1];
+  for (let i = 1; i < anchors.length; i++) {
+    if (bar <= anchors[i][0]) {
+      const [b0, v0] = anchors[i - 1], [b1, v1] = anchors[i];
+      const t = (bar - b0) / (b1 - b0);
+      return v0 + (v1 - v0) * t * t * (3 - 2 * t);
+    }
+  }
+  return anchors[anchors.length - 1][1];
+}
+
+// 段落力度弧线（加到谱面三档基准上）：引子压低保清亮、主题柔、
+// 高八度渐起、高潮 +0.23~0.25 强奏、尾声一路收至 -0.10（末小节
+// 略回 -0.07 让收束和弦站得住）。锚点间平滑，段界无台阶。
+const VEL_ARC = [
+  [1, -0.34], [8, -0.32], [16, -0.33], [24, -0.30], [32, -0.32],
+  [33, -0.10], [40, -0.08], [48, -0.06], [58, -0.03], [62, 0.0],
+  [66, 0.06], [74, 0.09], [78, 0.14], [81, 0.18], [84, 0.23],
+  [92, 0.28], [100, 0.30], [108, 0.28], [112, 0.24], [120, 0.20],
+  [122, 0.12], [126, 0.02], [128, -0.06], [129, -0.04],
+];
+// rubato 幅度（拍）：主题/尾声呼吸大，高潮密集段收小保推进感，
+// 引子速度快（206）拍值小但毫秒量级与主题相近。
+const RUBATO_AMP = [
+  [1, 0.03], [32, 0.036], [33, 0.044], [58, 0.042], [66, 0.037],
+  [81, 0.032], [82, 0.024], [112, 0.024], [113, 0.036], [122, 0.044],
+  [129, 0.044],
+];
+
+const sectionOf = (bar) => SECTIONS.find((s) => bar >= s.startBar && bar <= s.endBar);
+const barBeatsOf = (bar) => (bar <= 32 ? 6 : 4);
+
+/** 4 小节乐句内进度 0–1（以段首为乐句锚点） */
+function phraseProgress(bar, beatInBar) {
+  const sec = sectionOf(bar);
+  return (((bar - sec.startBar) % 4) + beatInBar / barBeatsOf(bar)) / 4;
+}
+
+/**
+ * 踏板事件：每个和声跨度开始处抬起再踩下，避免糊成一团。
+ * 换踏板点：引子按和声（左手长和弦音级集变化处，最长跨 2 小节
+ * 12 拍，保长和弦共鸣）；主题/桥段/高八度每小节，半小节左手
+ * 出现新低音锚点（时值 ≥1.5 拍且音级不同于小节首低音）时加换
+ * 一次；高潮/尾声密集 ostinato 每半小节换（和声半小节一变，
+ * 不换必糊）；末小节整小节一脚，579.5 拍收束抬踏板（琴键仍
+ * 按住不切音，且在调度范围 totalBeats 内可实际触发）。
+ * 小节首无音时先抬、首音处再踩（休止不拖旧和声）。
+ */
+function buildPedalEvents(notes, barStartBeat, totalBeats) {
+  const byBar = new Map();
+  for (const n of notes) {
+    if (!byBar.has(n.bar)) byBar.set(n.bar, []);
+    byBar.get(n.bar).push(n);
+  }
+  const leftPcSet = (bar) => new Set(
+    (byBar.get(bar) || []).filter((n) => n.hand === 'L').map((n) => n.midi % 12));
+  const changeBeats = [];
+  for (let bar = 1; bar <= 129; bar++) {
+    const start = barStartBeat[bar - 1];
+    if (bar <= 32) {
+      // 引子：奇数小节必换（跨度 ≤2 小节）；偶数小节左手和声变了也换
+      const prev = leftPcSet(bar - 1), cur = leftPcSet(bar);
+      const harmonyChanged = cur.size > 0
+        && (cur.size !== prev.size || [...cur].some((pc) => !prev.has(pc)));
+      if (bar % 2 === 1 || harmonyChanged) changeBeats.push(start);
+      continue;
+    }
+    changeBeats.push(start);
+    if (bar >= 82 && bar <= 128) {
+      changeBeats.push(start + 2); // 密集段半小节换
+    } else if (bar < 129) {
+      const barNotes = byBar.get(bar) || [];
+      const firstBass = barNotes.filter((n) => n.hand === 'L')
+        .sort((a, b) => a.start - b.start || a.midi - b.midi)[0];
+      const halfBass = barNotes.filter(
+        (n) => n.hand === 'L' && Math.abs(n.start - (start + 2)) < 1e-6 && n.dur >= 1.5)
+        .sort((a, b) => a.midi - b.midi)[0];
+      if (halfBass && (!firstBass || halfBass.midi % 12 !== firstBass.midi % 12)) {
+        changeBeats.push(start + 2);
+      }
+    }
+  }
+  const events = [];
+  let down = false;
+  changeBeats.forEach((from, i) => {
+    const to = i + 1 < changeBeats.length ? changeBeats[i + 1] : totalBeats;
+    if (down) { events.push({ beat: from, down: false }); down = false; }
+    const firstOnset = notes.find((n) => n.start >= from - 1e-6 && n.start < to - 1e-6);
+    // 首音离下一换踏板点太近（如 113 小节首音在半小节前 0.5 拍）
+    // 就不踩这一脚，避免踏板闪烁，下一跨度自然接住。
+    if (firstOnset && to - firstOnset.start >= 0.75) {
+      events.push({ beat: firstOnset.start, down: true });
+      down = true;
+    }
+  });
+  if (down) events.push({ beat: totalBeats - 0.5, down: false }); // 末尾收束抬踏板
+  return events;
+}
+
 function buildScore() {
+  const barStartBeat = [0];
+  for (let bar = 1; bar <= 129; bar++) {
+    barStartBeat[bar] = barStartBeat[bar - 1] + barBeatsOf(bar);
+  }
+  const totalBeats = 580;
   const notes = STRICT_NOTES.map(([start, midi, dur, hand, vel, bar]) => ({
     midi, start, dur, hand, vel, bar, timing: 0, pedal: false,
   }));
-  const barStartBeat = [0];
-  for (let bar = 1; bar <= 129; bar++) {
-    barStartBeat[bar] = barStartBeat[bar - 1] + (bar <= 32 ? 6 : 4);
+
+  // 同 start 分组判角色：右手最高音=旋律、其余右手=内声部、
+  // 左手最低音=低音锚点、其余左手=伴奏内声部。
+  const groups = new Map();
+  for (const n of notes) {
+    if (!groups.has(n.start)) groups.set(n.start, []);
+    groups.get(n.start).push(n);
   }
-  return { notes, pedalEvents: [], bars: 129, totalBeats: 580, barStartBeat };
+  const repeat = new Map(); // hand+midi -> {count, lastStart} 连续重复计数
+  for (const [start, group] of [...groups.entries()].sort((a, b) => a[0] - b[0])) {
+    const rh = group.filter((n) => n.hand === 'R').sort((a, b) => b.midi - a.midi);
+    const lh = group.filter((n) => n.hand === 'L').sort((a, b) => a.midi - b.midi);
+    const roleOf = new Map();
+    rh.forEach((n, i) => roleOf.set(n, i === 0 ? 'melody' : 'innerR'));
+    lh.forEach((n, i) => roleOf.set(n, i === 0 ? 'bass' : 'innerL'));
+
+    for (const n of group) {
+      const role = roleOf.get(n);
+      const beatInBar = start - barStartBeat[n.bar - 1];
+      const barFloat = n.bar + beatInBar / barBeatsOf(n.bar);
+      const p = phraseProgress(n.bar, beatInBar);
+
+      /* ---- 力度分层 ---- */
+      let vel = n.vel + smoothAnchors(VEL_ARC, barFloat);
+      vel += (Math.sin(Math.PI * p) - 0.5) * 0.05; // 乐句弧：句中渐强、句尾收
+      // 节拍重音：强拍/次强拍立、弱拍与反拍退（ostinato 出律动）
+      vel += 0.014 * Math.cos(2 * Math.PI * beatInBar)
+        + 0.008 * Math.cos(4 * Math.PI * beatInBar / barBeatsOf(n.bar))
+        + (beatInBar === 0 ? 0.008 : 0);
+      let roleVel;
+      if (role === 'melody') {
+        roleVel = 0.07 + clamp((n.midi - 74) * 0.0012, -0.015, 0.03); // 旋律突出，高音略亮
+      } else if (role === 'innerR') {
+        roleVel = -Math.min(0.10, 0.04 + 0.015 * rh.indexOf(n)); // 内声部退后
+      } else if (role === 'bass') {
+        roleVel = -0.035 - (n.midi < 36 ? 0.045 : n.midi < 42 ? 0.02 : 0); // 低音稳但不轰
+      } else {
+        roleVel = -Math.min(0.11, 0.07 + 0.01 * lh.indexOf(n));
+      }
+      vel += roleVel;
+      if (n.midi > 92) vel -= 0.15; // 极高音录音中无对应层，压尖
+      if (n.dur >= 3) vel += 0.02; // 长音/到达音站得住
+      else if (n.dur >= 1.5) vel += 0.01;
+      else if (n.dur <= 0.125) vel -= 0.035; // 装饰/极短音轻
+      else if (n.dur <= 0.25) vel -= 0.025;
+      const repKey = n.hand + n.midi;
+      const rep = repeat.get(repKey);
+      const repCount = rep && start - rep.lastStart <= 1.01 ? rep.count + 1 : 0;
+      // 重复伴奏音型逐次微弱（呼吸感），旋律重复只轻微收
+      vel -= (role === 'melody' ? 0.004 : 0.008) * Math.min(repCount, 4);
+      if (n.bar === 129) {
+        // 末和弦：不吃乐句/重复惩罚，角色差收窄，均衡收束站得住
+        vel = n.vel + smoothAnchors(VEL_ARC, barFloat) + roleVel * 0.6 + 0.02;
+      }
+      n.vel = roundTo(clamp(vel, 0.18, 0.95), 3);
+
+      /* ---- rubato timing（平滑函数，无锯齿） ---- */
+      const amp = smoothAnchors(RUBATO_AMP, barFloat);
+      const wrapDist = (a, b) => Math.min(Math.abs(a - b), 1 - Math.abs(a - b));
+      let timing = amp * Math.exp(-((wrapDist(p, 0.88) / 0.17) ** 2)) // 乐句尾拖
+        - 0.45 * amp * Math.exp(-((wrapDist(p, 0.32) / 0.22) ** 2)) // 句中微推
+        - 0.005 * Math.cos(2 * Math.PI * beatInBar / barBeatsOf(n.bar)); // 强拍微前
+      if (n.dur >= 2.5) timing += 0.008; // 长音到达略拖
+      // 右手略领先左手（同手和弦内保持齐整，不破坏同手单调）
+      timing += n.hand === 'R' ? -0.003 : 0.003;
+      if (n.bar === 129) timing = 0.03 + (n.hand === 'R' ? -0.003 : 0.003); // 末和弦收束
+      n.timing = roundTo(clamp(timing, -0.06, 0.06), 4);
+    }
+    for (const n of group) {
+      const repKey = n.hand + n.midi;
+      const rep = repeat.get(repKey);
+      repeat.set(repKey, {
+        count: rep && start - rep.lastStart <= 1.01 ? rep.count + 1 : 0,
+        lastStart: start,
+      });
+    }
+  }
+
+  const pedalEvents = buildPedalEvents(notes, barStartBeat, totalBeats);
+  // pedal 标记：起音时踏板踩着的音（演奏层下基本全曲踩踏板）
+  let pedalDown = false, ei = 0;
+  for (const n of notes) {
+    while (ei < pedalEvents.length && pedalEvents[ei].beat <= n.start + 1e-6) {
+      pedalDown = pedalEvents[ei].down;
+      ei++;
+    }
+    n.pedal = pedalDown;
+  }
+  return { notes, pedalEvents, bars: 129, totalBeats, barStartBeat };
 }
 
 const built = buildScore();
 const barBeat = (bar1) => built.barStartBeat[bar1 - 1];
 
-// tempoMap：只有谱面速度标记，标记处直接换速，无渐变档。
+// tempoMap：谱面 6 个速度标记原样（rubato 走 timing，见演奏层注释）。
 function buildTempoMap() {
   return [
     { beat: 0, bpm: 206 },
@@ -2638,15 +2859,6 @@ function buildTempoMap() {
     { beat: 512, bpm: 97 },
   ];
 }
-
-const SECTIONS = [
-  { id: 'intro', name: { zh: '引子', en: 'Intro' }, startBar: 1, endBar: 32 },
-  { id: 'theme-a', name: { zh: '主题 A', en: 'Theme A' }, startBar: 33, endBar: 58 },
-  { id: 'bridge', name: { zh: '桥段', en: 'Bridge' }, startBar: 59, endBar: 65 },
-  { id: 'theme-a-oct', name: { zh: '主题 A（高八度）', en: 'Theme A (octave up)' }, startBar: 66, endBar: 81 },
-  { id: 'climax', name: { zh: '高潮', en: 'Climax' }, startBar: 82, endBar: 112 },
-  { id: 'coda', name: { zh: '尾声', en: 'Coda' }, startBar: 113, endBar: 129 },
-];
 
 export const SCORE = {
   title: 'Merry Christmas, Mr. Lawrence',

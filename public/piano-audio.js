@@ -50,7 +50,7 @@
 //   when 为 ctx.currentTime 时间轴上的绝对时间（秒），缺省为立即。
 // noteParams(midi, vel) 为纯函数，导出供测试断言参数单调性。
 
-import { midiToFreq } from './piano-score.js?v=20270101b';
+import { midiToFreq } from './piano-score.js?v=20270101c';
 
 const clamp01 = (v) => Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0));
 
@@ -62,9 +62,9 @@ export const SAMPLE_LAYOUT = {
   layers: ['pp', 'ff'],
   total: 52,
   chunks: [
-    { id: 'core-pp', file: './piano-samples-core-pp.js?v=20270101b', weight: 686596 },
-    { id: 'core-ff', file: './piano-samples-core-ff.js?v=20270101b', weight: 698036 },
-    { id: 'ext', file: './piano-samples-ext.js?v=20270101b', weight: 1262756 },
+    { id: 'core-pp', file: './piano-samples-core-pp.js?v=20270101c', weight: 686596 },
+    { id: 'core-ff', file: './piano-samples-core-ff.js?v=20270101c', weight: 698036 },
+    { id: 'ext', file: './piano-samples-ext.js?v=20270101c', weight: 1262756 },
   ],
 };
 const SAMPLE_TOTAL_WEIGHT = SAMPLE_LAYOUT.chunks.reduce((s, c) => s + c.weight, 0);
@@ -276,8 +276,8 @@ export function createPianoAudio(options = {}) {
       if (typeof param.setTargetAtTime === 'function') param.setTargetAtTime(v, t, 0.15);
       else param.value = v;
     };
-    ramp(shelf.gain, bright ? -3.5 : -9);
-    ramp(masterLp.frequency, bright ? 12000 : 6500);
+    ramp(shelf.gain, bright ? -7.5 : -9); // 采样模式贴录音暗色质心，不放亮
+    ramp(masterLp.frequency, bright ? 7000 : 6500);
   }
   function decodeSample(arrayBuffer) {
     // 现代浏览器返回 Promise；旧 Safari 只有回调形式，做兼容包装。
