@@ -109,18 +109,19 @@ test('validateMapping：越界/未知/冲突检出，合法映射为空', () => 
 test('SCORE 结构：129 小节（严格逐音转录版）、双手、排序、动机', async () => {
   assert.equal(SCORE.bars, 129);
   assert.equal(SCORE.totalBeats, 580, '引子 32 小节×6 拍 + 其余 97 小节×4 拍');
-  assert.equal(SCORE.notes.length, 2187, 'B/C 重读修正版音数 A529+B1267+C391');
+  assert.equal(SCORE.notes.length, 2174, '第200拍后重读修正版音数（2187-13）');
   assert.match(SCORE.keySignature, /Bb minor/);
   assert.equal(SCORE.tempo, 100, '主题基准速度照谱面 ♩=100');
   assert.ok(SCORE.pedalEvents.length > 300, '演奏层踏板事件非空');
   // 谱面音符（midi/start/dur/hand/bar）哈希锁定防误改一音
-  // （2027-01-01 深夜 B/C 重读修正版：高潮宽 voicing/C 段补漏音）。
+  // （2027-01-01 深夜第 200 拍后重读修正版：休止/时值误读与
+  // 高八度段旋律型修正，82–129 不回退 B/C 修正）。
   const { createHash } = await import('node:crypto');
   const notesHash = createHash('sha256')
     .update(JSON.stringify(SCORE.notes.map((n) => [n.midi, n.start, n.dur, n.hand, n.bar])))
     .digest('hex');
-  assert.equal(notesHash, '300e08fcf1dbc5f38cc9d2fc0e77f7300e7e8d5549f570035bb7a23ab9508dcb',
-    '谱面音符与 B/C 修正版逐音一致');
+  assert.equal(notesHash, 'e4c359c849d83e0259a9ec6698b66fce9eee4f7c6e14232835092fdbb78ea8f8',
+    '谱面音符与第200拍后修正版逐音一致');
 
   // 段落首尾相接覆盖全曲（小节与拍双定位一致）
   assert.equal(SCORE.sections[0].startBar, 1);
@@ -168,6 +169,19 @@ test('SCORE 结构：129 小节（严格逐音转录版）、双手、排序、�
   assert.ok(at(125, 'R').includes(72) && at(127, 'R').includes(84), 'C13 补 C5、C15 补 C6');
   assert.ok(!SCORE.notes.some((n) => n.bar === 121 && n.hand === 'L' && n.start === 547.5),
     'C9 左手末音为四分、无 beat3.5 多音');
+  // 第200拍后重读修正抽查：四分休止型右手 @1 起、无休止型 @0 起、
+  // 高八度段 42 型顶线 Eb-F-Eb-F-Ab-F、51 左手琶音重击、删多编内音
+  const rhAt = (bar) => SCORE.notes.filter((n) => n.bar === bar && n.hand === 'R');
+  assert.equal(Math.min(...rhAt(42).map((n) => n.start)), 229, '42 四分休止后 @1 起');
+  assert.equal(Math.min(...rhAt(43).map((n) => n.start)), 232, '43 无休止 @0 起');
+  assert.deepEqual([...new Set(rhAt(66).map((n) => n.start))].map(
+    (st) => Math.max(...rhAt(66).filter((n) => n.start === st).map((n) => n.midi))),
+  [87, 89, 87, 89, 92, 89], '66 顶线 Eb6-F6-Eb6-F6-Ab6-F6（42 型带 8va）');
+  assert.ok(at(51, 'L').includes(61)
+    && SCORE.notes.some((n) => n.bar === 51 && n.hand === 'L' && n.start === 266 && n.midi === 61),
+  '51 左手 Db4 琶音 + @2 重击');
+  assert.ok(!SCORE.notes.some((n) => n.bar === 38 && n.midi === 60), '38 删多编 C4');
+  assert.ok(!SCORE.notes.some((n) => n.bar === 58 && n.midi === 65), '58 删多编 F4');
 });
 
 test('follow 跟弹：对/错/和弦部分/完成/手过滤', () => {
@@ -219,9 +233,9 @@ test('follow 跟弹：对/错/和弦部分/完成/手过滤', () => {
   const real = createFollowState(SCORE.notes, 'R');
   assert.deepEqual(real.target, [89]);
   // 演奏层不改跟弹目标：组数与严格版一致
-  assert.equal(real.groups.length, 783, '右手跟弹组数（+C13 倚音组）');
-  assert.equal(createFollowState(SCORE.notes, 'L').groups.length, 565, '左手跟弹组数（B5/B6 修正）');
-  assert.equal(createFollowState(SCORE.notes, 'both').groups.length, 936, '双手跟弹组数');
+  assert.equal(real.groups.length, 781, '右手跟弹组数（第200拍后修正）');
+  assert.equal(createFollowState(SCORE.notes, 'L').groups.length, 566, '左手跟弹组数（51/55 重击）');
+  assert.equal(createFollowState(SCORE.notes, 'both').groups.length, 929, '双手跟弹组数');
 });
 
 test('noteParams 单调性与谐波结构', () => {
@@ -329,13 +343,15 @@ test('演奏层示范：总时长/谱面速度标记/timing rubato/力度分层/
     return x.sec + (beat - x.beat) * 60 / x.bpm;
   };
   const totalSec = beatToSec(SCORE.totalBeats);
-  assert.ok(totalSec > 278 && totalSec < 290, `示范总时长 ${totalSec}s 应约 280.4s（拼接空洞已压缩）`);
-  // 速度照谱面 6 个标记原样（rubato 走 timing）；唯一例外 B→C 拼接
-  // 纯休止拍 509–513.5 时间压缩，消除 2.82s 段间空洞（录音无此间隙）
+  assert.ok(totalSec > 278 && totalSec < 290, `示范总时长 ${totalSec}s 应约 282.6s（速度校准+拼接压缩）`);
+  // 速度按录音实测校准（主题 99@beat200 起、55–58 渐慢、高八度
+  // 100、高潮 112、尾声 94；33–34 保持谱面 100）；B→C 拼接纯
+  // 休止拍 509–513.5 时间压缩语义保留，消除 2.82s 段间空洞
   assert.deepEqual(SCORE.tempoMap, [
-    { beat: 0, bpm: 206 }, { beat: 192, bpm: 100 }, { beat: 296, bpm: 96 },
-    { beat: 324, bpm: 102 }, { beat: 388, bpm: 111 },
-    { beat: 509, bpm: 680 }, { beat: 513.5, bpm: 97 },
+    { beat: 0, bpm: 206 }, { beat: 192, bpm: 100 }, { beat: 200, bpm: 99 },
+    { beat: 284, bpm: 97.5 }, { beat: 292, bpm: 96 }, { beat: 296, bpm: 96 },
+    { beat: 324, bpm: 100 }, { beat: 388, bpm: 112 },
+    { beat: 509, bpm: 680 }, { beat: 513.5, bpm: 94 },
   ]);
   const spliceGap = beatToSec(513.5) - beatToSec(508.5);
   assert.ok(spliceGap > 0.5 && spliceGap < 0.85,
@@ -371,8 +387,10 @@ test('演奏层示范：总时长/谱面速度标记/timing rubato/力度分层/
     const ns = SCORE.notes.filter((n) => bars.includes(n.bar));
     return ns.reduce((x, n) => x + n.timing, 0) / ns.length;
   };
-  assert.ok(avgTiming([36, 40, 44, 48, 52]) > avgTiming([33, 37, 41, 45, 49]) + 0.015,
-    '主题乐句尾小节比句首更拖（rubato 呼吸）');
+  assert.ok(avgTiming([40, 48, 56]) > avgTiming([33, 37, 41, 45, 49]) + 0.015,
+    '主题 8 小节句尾比句首更拖（rubato 呼吸）');
+  assert.ok(avgTiming([36, 44, 52]) < avgTiming([40, 48, 56]),
+    '句中 4 小节尾拖拍半幅、弱于句尾');
 
   /* 力度分层：谱面三档之上按角色/段落弧线展开 */
   assert.ok(SCORE.notes.every((n) => n.vel >= 0.07 && n.vel <= 0.95), 'vel 钳制 0.07–0.95');
@@ -404,9 +422,14 @@ test('演奏层示范：总时长/谱面速度标记/timing rubato/力度分层/
     '高潮顶音 87–89 是旋律保留');
   assert.ok(medOf(innerNotes(82, 112, 75, 78)) > 0.8,
     `高潮内声部 75–78 前置（中位 ${medOf(innerNotes(82, 112, 75, 78))}，旧约 0.72）`);
-  assert.ok(medOf(innerNotes(66, 81)) > 0.68, '高八度内声部 72–80 提升');
+  assert.ok(medOf(innerNotes(66, 81)) > 0.65, '高八度内声部 72–80 提升（旋律型修正后中位 0.675）');
   assert.ok(medOf(topNotes(1, 58)) > 0.3 && medOf(topNotes(1, 58)) < 0.45,
-    'A 段顶音不压（不回归）');
+    'A 段顶音中位量级（41–58 ≥80 已压、其余不压）');
+  assert.ok(Math.max(...SCORE.notes.filter((n) => n.bar >= 41 && n.bar <= 58 && n.midi >= 80)
+    .map((n) => n.vel)) < 0.3, '主题 41–58 顶声部 ≥80 压到录音量级');
+  // 力度档平滑：35/39 单小节跳档中位回落
+  assert.ok(medOf(SCORE.notes.filter((n) => n.bar === 35)) > 0.45 && medOf(SCORE.notes.filter((n) => n.bar === 35)) < 0.52, `35 小节 vel 中位 ${medOf(SCORE.notes.filter((n) => n.bar === 35))}`);
+  assert.ok(medOf(SCORE.notes.filter((n) => n.bar === 39)) > 0.54 && medOf(SCORE.notes.filter((n) => n.bar === 39)) < 0.62, `39 小节 vel 中位 ${medOf(SCORE.notes.filter((n) => n.bar === 39))}`);
   assert.ok(SCORE.notes.filter((n) => n.bar >= 128 && n.midi === 89)
     .every((n) => n.vel > 0.2), '128–129 的 89 是录音主导层不压');
   assert.ok(new Set(SCORE.notes.map((n) => n.vel)).size > 100, 'vel 不再只有三档');
@@ -464,9 +487,27 @@ test('演奏层示范：总时长/谱面速度标记/timing rubato/力度分层/
   assert.ok(spans.filter((s) => s[0] >= 388 && s[0] < 512).every((s) => s[1] <= 2),
     '高潮密集段半小节换踏板不糊');
   assert.ok(SCORE.notes.filter((n) => n.pedal).length > 2000, '绝大多数音在踏板下起音');
-  /* 停连 gate/damp：A 段不回归，B/C 角色分离（旋律连、内声部/低音脉冲） */
-  assert.ok(SCORE.notes.filter((n) => n.bar <= 58 || n.bar === 129)
-    .every((n) => n.gate === 1 && n.damp === 0), 'A 段与末小节 gate=1/damp=0');
+  // 踏板干洞修复：40/48/56 小节首不抬踏板、beat2 首音处换；
+  // 86/121 分数拍和弦段不触发换踏板
+  for (const beat of [220, 252, 284]) {
+    assert.ok(!pe.some((e) => Math.abs(e.beat - beat) < 1e-6), `beat ${beat} 无踏板干洞事件`);
+  }
+  for (const beat of [222, 254, 286]) {
+    assert.ok(pe.some((e) => !e.down && Math.abs(e.beat - beat) < 1e-6)
+      && pe.some((e) => e.down && Math.abs(e.beat - beat) < 1e-6),
+    `beat ${beat} 首音处换踏板`);
+  }
+  assert.ok(!pe.some((e) => Math.abs(e.beat % 1 - 1 / 3) < 0.01 || Math.abs(e.beat % 1 - 2 / 3) < 0.01),
+    '分数拍和弦段不触发踏板事件');
+  /* 停连 gate/damp：33–34 不回归，主题 35–58 新增温和停连，
+     B/C 角色分离（旋律连、内声部/低音脉冲） */
+  assert.ok(SCORE.notes.filter((n) => n.bar <= 34 || n.bar === 129)
+    .every((n) => n.gate === 1 && n.damp === 0), '200拍前与末小节 gate=1/damp=0');
+  const themeInnerR = [...groups.values()].flatMap((g) => g.filter((n) => n.hand === 'R')
+    .sort((a, b) => b.midi - a.midi).slice(1)).filter((n) => n.bar >= 35 && n.bar <= 58);
+  assert.ok(themeInnerR.length > 20
+    && themeInnerR.every((n) => n.damp > 0 && n.gate < 1),
+  '主题内声部停连生效（gate<1/damp>0）');
   assert.ok(SCORE.notes.every((n) => n.gate >= 0.4 && n.gate <= 1.05
     && n.damp >= 0 && n.damp <= 0.75), 'gate/damp 钳制');
   const med = (ns, k) => { const v = ns.map((n) => n[k]).sort((a, b) => a - b); return v[Math.floor(v.length / 2)]; };
@@ -634,4 +675,44 @@ test('音频调度：声部上限偷最旧，noteParams 缓存', () => {
   for (let m = 21; m <= 108; m++) audio.noteOn(m, 0.8, 0);
   assert.ok(audio.voiceCount <= 42, `声部数 ${audio.voiceCount} 应有上限`);
   assert.equal(noteParams(60, 0.8), noteParams(60, 0.8), '同参数应命中缓存');
+});
+
+test('音频调度：示范真实顺序踏板预排，noteOff 查时间轴排释放（P0 回归）', () => {
+  // 示范真实调度顺序：踏板事件提前约 5.45s 排入（先排 D0/U2/D2/U4），
+  // 音符只提前 0.45s 创建。旧版 setPedal(false) 只遍历当时已存在
+  // 声部，音符后创建置 heldByPedal 后无人排释放，stop 拖到 6.35s。
+  const { ctx, oscs } = makeRecordingCtx();
+  const audio = createPianoAudio({ context: ctx, timbre: 'synth', autoLoad: false });
+  audio.setPedal(true, 0, 'demo');
+  audio.setPedal(false, 2, 'demo');
+  audio.setPedal(true, 2, 'demo');
+  audio.setPedal(false, 4, 'demo');
+  audio.setPedal(true, 4, 'demo');
+  audio.setPedal(false, 6, 'demo');
+  audio.noteOn(60, 0.9, 0.5, 'demo');
+  audio.noteOff(60, 1.0);
+  const stops = oscs.map((o) => o.stopAt).filter((t) => t !== null);
+  assert.ok(stops.length > 0 && Math.max(...stops) < 3,
+    `释放应在抬踏板 2s 后不久 stop，实际 max stop=${Math.max(...stops)}（旧版 6.35）`);
+  assert.ok(Math.max(...stops) > 2, '踏板下松键不应立即释放');
+  // 主题 35–36 小节真实事件序列：踏板整段先排、音符后排，
+  // 每个声部释放不晚于其后第一次换踏板 + 释放尾巴
+  const { ctx: ctx2, oscs: oscs2 } = makeRecordingCtx();
+  const a2 = createPianoAudio({ context: ctx2, timbre: 'synth', autoLoad: false });
+  const t0 = 10, spb = 60 / 99; // beat200 起 99 BPM
+  for (const e of SCORE.pedalEvents.filter((e) => e.beat >= 200 && e.beat <= 212)) {
+    a2.setPedal(e.down, t0 + (e.beat - 200) * spb, 'demo');
+  }
+  const notes = SCORE.notes.filter((n) => n.bar === 35 || n.bar === 36);
+  for (const n of notes) {
+    const on = t0 + (n.start + n.timing - 200) * spb;
+    a2.noteOn(n.midi, n.vel, on, 'demo');
+    a2.noteOff(n.midi, on + n.dur * n.gate * spb, { damp: n.damp });
+  }
+  const stops2 = oscs2.map((o) => o.stopAt).filter((t) => t !== null);
+  assert.ok(Math.max(...stops2) < t0 + 12 * spb + 0.5,
+    `35–36 小节声部应在段内释放，max stop=${Math.max(...stops2).toFixed(2)}`);
+  // 最早的音（beat200）不应拖到 +5s 后才释放
+  assert.ok(Math.min(...stops2) < t0 + 3 * spb,
+    `首批音释放 min stop=${Math.min(...stops2).toFixed(2)} 应在换踏板附近`);
 });

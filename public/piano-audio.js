@@ -50,7 +50,7 @@
 //   when 为 ctx.currentTime 时间轴上的绝对时间（秒），缺省为立即。
 // noteParams(midi, vel) 为纯函数，导出供测试断言参数单调性。
 
-import { midiToFreq } from './piano-score.js?v=20270101g';
+import { midiToFreq } from './piano-score.js?v=20270101h';
 
 const clamp01 = (v) => Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0));
 
@@ -62,9 +62,9 @@ export const SAMPLE_LAYOUT = {
   layers: ['pp', 'ff'],
   total: 52,
   chunks: [
-    { id: 'core-pp', file: './piano-samples-core-pp.js?v=20270101g', weight: 686596 },
-    { id: 'core-ff', file: './piano-samples-core-ff.js?v=20270101g', weight: 698036 },
-    { id: 'ext', file: './piano-samples-ext.js?v=20270101g', weight: 1262756 },
+    { id: 'core-pp', file: './piano-samples-core-pp.js?v=20270101h', weight: 686596 },
+    { id: 'core-ff', file: './piano-samples-core-ff.js?v=20270101h', weight: 698036 },
+    { id: 'ext', file: './piano-samples-ext.js?v=20270101h', weight: 1262756 },
   ],
 };
 const SAMPLE_TOTAL_WEIGHT = SAMPLE_LAYOUT.chunks.reduce((s, c) => s + c.weight, 0);
@@ -389,6 +389,38 @@ export function createPianoAudio(options = {}) {
     }
     return false;
   }
+  // 下一次「全部来源都抬起」的时刻（>= t）：候选为各来源的抬踏板
+  // 事件时刻；同刻 U+D（换踏板）时抬事件先处理、释放旧音再踩下，
+  // 故候选来源自身同刻的踩下不阻挡释放，其余来源在该刻仍踩着
+  // 则阻挡。无未来抬起（如用户一直踩着）返回 null，等真抬时释放。
+  // P0 修复（2027-01-01）：旧版 setPedal(false,t) 只遍历调用当时
+  // 已存在的声部，而示范把踏板事件提前约 5.45s 排入、音符只提前
+  // 0.45s，音符创建时抬踏板事件早已排过，noteOff 置 heldByPedal
+  // 后无人排释放，延音有效约 5–6s（设计 0.8–1.2s）、高潮并发
+  // 声部中位 76 超 MAX_VOICES=42 常态偷声部。现 noteOff 时查
+  // 时间轴预排释放（releaseVoice 幂等，与 setPedal 侧释放并存；
+  // 提前取消/暂停仍可把释放提前）。
+  function pedalReleaseTimeAfter(t) {
+    const candidates = new Set();
+    for (const events of pedalSources.values()) {
+      for (const e of events) if (!e.down && e.t >= t - 1e-9) candidates.add(e.t);
+    }
+    for (const c of [...candidates].sort((a, b) => a - b)) {
+      let blocked = false;
+      for (const events of pedalSources.values()) {
+        const hasUpAtC = events.some((e) => !e.down && Math.abs(e.t - c) < 1e-9);
+        let down = false;
+        for (const e of events) {
+          if (hasUpAtC ? e.t < c - 1e-9 : e.t <= c + 1e-9) down = e.down;
+          else break;
+        }
+        if (hasUpAtC) down = false; // 该来源在 c 抬起（同刻再踩下不影响旧音释放）
+        if (down) { blocked = true; break; }
+      }
+      if (!blocked) return c;
+    }
+    return null;
+  }
   function prunePedalEvents() {
     const horizon = ctx.currentTime - 2;
     for (const [source, events] of pedalSources) {
@@ -687,8 +719,11 @@ export function createPianoAudio(options = {}) {
       if (typeof gg.setValueAtTime === 'function') gg.setValueAtTime(1, t);
       if (typeof gg.setTargetAtTime === 'function') gg.setTargetAtTime(1 - damp, t, 0.06);
     }
-    if (pedalDownAt(t)) target.heldByPedal = true; // 踏板下松键不衰减，等抬踏板统一释放
-    else releaseVoice(target, t);
+    if (pedalDownAt(t)) {
+      target.heldByPedal = true; // 踏板下松键不衰减，等抬踏板统一释放
+      const releaseAt = pedalReleaseTimeAfter(t);
+      if (releaseAt !== null) releaseVoice(target, Math.max(releaseAt, t));
+    } else releaseVoice(target, t);
   }
 
   // setPedal(down, when?, source?)：when 可为未来时刻（示范提前调度），
