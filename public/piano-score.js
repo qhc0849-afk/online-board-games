@@ -2719,6 +2719,24 @@ const SECTIONS = [
  *     57/81/112、踏板干洞修 40/48/56 与 86/121；B/C damp 下调
  *     （踏板释放 P0 bug 在 piano-audio.js 修复后糊底消失）。
  *     200 拍前（1–34 小节）音符/力度/停连不动。
+ * 2027-01-01 深夜第 313–507 拍声部层修正（用户定位 63–111
+ * 小节；两路审计 ALIGN313/REREAD313 一致：谱面音高/时位无大
+ * 面积错，错在 vel 层，且逐段方向相反。改音高 0 个）：
+ *  11. 63–64 桥段顶上行琶音（>68）录音存在度 −15.6dB、主导
+ *     线停在下方四度，顶音 vel×0.55；66–81 高八度顶音 ≥84
+ *     经 h 版改音后是真旋律（存在度 −3.5dB、录音主导率
+ *     37.5%），f 版压制（vel 0.07–0.15）前提已失效，恢复到
+ *     0.66–0.72（65 入口 0.75、73–79 同型 0.74 为锚，不形
+ *     成新断崖），同组非顶音封顶至顶音下 0.07；80–104 高潮
+ *     反向层错（顶 vel 0.92 却存在度 −18.5dB、录音主导是
+ *     pad/低音层中位 52），顶音降至 0.40–0.50（77–83 组存
+ *     在度 −33.7dB 更低、×0.30）、内声部 ×0.84/0.92、低音
+ *     保持原 vel 相对前置，旋律线仍可辨；105–111 骨架顶
+ *     87 降至约 0.60、峰值 90/92/94 恢复封顶 0.78–0.80
+ *     （108 的 Bb6 不再压 0.07）、82 层升至 0.78–0.82 形成
+ *     双层（峰值组非顶封顶 0.74 让峰值站出、余组非旋律
+ *     封顶 0.76）。范围外 59–62、112+ 不动（114–116 同型层错
+ *     本轮不动）；踏板/gate/damp/跟弹目标不回归。
  * 全部由音符数据确定性生成，无随机数。 */
 
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
@@ -3183,6 +3201,56 @@ function buildScore() {
         } else if (role === 'innerR' && n.midi >= 68 && n.midi <= 73) {
           n.vel = roundTo(Math.min(0.92, n.vel + 0.05), 3);
         }
+      }
+
+      /* ---- 第 313–507 拍声部层修正（见演奏层注释 11；只改
+         63–111 小节 vel，音高/时位/踏板/停连/跟弹不变） ---- */
+      if (n.bar >= 63 && n.bar <= 111) {
+        const rhTopMidi = rh.length ? rh[0].midi : -1;
+        if (n.bar <= 64) {
+          // 桥段顶上行琶音退后，让下方主导线浮出（60–62 不动）
+          if (role === 'melody' && n.midi > 68) {
+            n.vel = roundTo(n.vel * 0.55, 3);
+          }
+        } else if (n.bar >= 66 && n.bar <= 81 && rhTopMidi >= 84) {
+          // 高八度真旋律顶音恢复；72/76 向 73–79 的 0.74 锚靠拢
+          const topTarget = clamp(0.68 + (rhTopMidi - 87) * 0.008
+            + (n.bar === 72 ? 0.02 : n.bar >= 76 ? 0.04 : 0), 0.62, 0.72);
+          if (role === 'melody') n.vel = roundTo(topTarget, 3);
+          else n.vel = roundTo(Math.min(n.vel, topTarget - 0.07), 3);
+        } else if (n.bar >= 80 && n.bar <= 104) {
+          // 高潮反向层错：顶音降、内声部退、低音保持相对前置
+          if (role === 'melody') {
+            n.vel = roundTo(n.midi >= 77 && n.midi <= 83
+              ? Math.max(0.24, n.vel * 0.30)
+              : clamp(n.vel * 0.50, 0.40, 0.50), 3);
+          } else if (role === 'innerR') {
+            n.vel = roundTo(Math.min(0.82, n.vel * 0.84), 3);
+          } else if (role === 'innerL') {
+            n.vel = roundTo(Math.min(0.82, n.vel * 0.92), 3);
+          } // bass 保持原 vel，靠顶/内下降相对前置到录音 pad/低音层
+        } else if (n.bar >= 105) {
+          // 骨架双层：顶 87 降、82 层升、峰值恢复封顶
+          if (role === 'melody' && n.midi >= 89) {
+            n.vel = roundTo(clamp(0.78 + (n.midi - 90) * 0.01, 0.78, 0.80), 3);
+          } else if (role === 'melody' && n.midi === 87) {
+            n.vel = roundTo(0.60 + (beatInBar === 0 ? 0.01 : 0), 3);
+          } else if (role === 'melody' && n.midi >= 84) {
+            n.vel = 0.62;
+          } else if (n.hand === 'R' && n.midi === 82) {
+            // 普通组 82 层 0.78–0.82；峰值组托到 0.74 不抢峰值
+            n.vel = rhTopMidi >= 89 ? 0.74
+              : roundTo(clamp(Math.max(n.vel, 0.78), 0.78, 0.82), 3);
+          } else {
+            // 峰值组非顶封顶 0.74 让峰值站出；余组非旋律封顶
+            // 0.76（77 内音/低音锚点不再盖过 82 层）、111 尾
+            // 旋律下行封顶 0.82
+            n.vel = roundTo(Math.min(n.vel,
+              rhTopMidi >= 89 ? 0.74 : role === 'melody' ? 0.82 : 0.76), 3);
+          }
+        }
+        // 65 入口与 66–81 顶音 <84 的组（73–75/77–81）不动，
+        // 作为恢复段两侧的力度锚。
       }
 
       /* ---- rubato timing（平滑函数，无锯齿） ---- */

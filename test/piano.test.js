@@ -151,7 +151,15 @@ test('SCORE 结构：129 小节（严格逐音转录版）、双手、排序、�
   const lh = SCORE.notes.filter((n) => n.hand === 'L');
   assert.ok(Math.max(...rh.map((n) => n.midi)) >= 89, '应有高音区引子 F6');
   const avg = (a) => a.reduce((x, n) => x + n.vel, 0) / a.length;
-  assert.ok(avg(rh) > avg(lh), '演奏层力度分层：右手旋律整体强于左手伴奏');
+  // 313 轮后 80–104 高潮右手顶/内层故意降到 pad/低音层之下
+  // （录音主导层在左手侧），故右手强于左手只在范围外断言，
+  // 高潮段反向断言层错已纠正。
+  assert.ok(avg(rh.filter((n) => n.bar <= 62 || n.bar >= 112))
+    > avg(lh.filter((n) => n.bar <= 62 || n.bar >= 112)),
+  '演奏层力度分层：313 范围外右手旋律整体强于左手伴奏');
+  assert.ok(avg(lh.filter((n) => n.bar >= 80 && n.bar <= 104))
+    > avg(rh.filter((n) => n.bar >= 80 && n.bar <= 104)) + 0.1,
+  '313 轮：高潮 pad/低音层（左手）前置于右手琶音层');
 
   // 引子首音 F6；主题首小节（33）动机 Eb F Eb Bb Eb
   assert.equal(rh[0].midi, 89, '引子首音 F6');
@@ -396,10 +404,14 @@ test('演奏层示范：总时长/谱面速度标记/timing rubato/力度分层/
   assert.ok(SCORE.notes.every((n) => n.vel >= 0.07 && n.vel <= 0.95), 'vel 钳制 0.07–0.95');
   assert.ok(SCORE.notes.filter((n) => n.bar <= 58).every((n) => n.vel >= 0.18),
     'A 段 vel 地板不变（不回归）');
-  assert.ok(SCORE.notes.filter((n) => n.bar >= 59 && n.midi >= 94)
-    .every((n) => n.vel === 0.07), 'B/C ≥94 音示范近乎不出声、谱面保留');
-  /* 声部再平衡（2027-01-01 音调修正）：66 起顶声部压到录音量级、
-     内声部旋律区前置；A 段顶音不压、高潮顶音 87–89 保留 */
+  assert.ok(SCORE.notes.filter((n) => n.bar >= 59 && n.midi >= 94
+    && !(n.bar === 108 && n.midi === 94))
+    .every((n) => n.vel === 0.07), 'B/C ≥94 音示范近乎不出声、谱面保留（108 Bb6 除外，313 轮恢复）');
+  assert.equal(SCORE.notes.find((n) => n.bar === 108 && n.midi === 94).vel, 0.8,
+    '313 轮：108 全曲最高 Bb6 恢复封顶 0.80（旧 0.07）');
+  /* 声部层（313 轮，63–111 小节）：66–79 顶音 ≥84 恢复为真
+     旋律、80–104 顶音降到 pad/低音层下、105–111 双层；
+     C 段 113–127 顶音压制与 A 段不回归 */
   const medOf = (ns) => {
     const vs = ns.map((n) => n.vel).sort((x, y) => x - y);
     return vs[Math.floor(vs.length / 2)];
@@ -412,17 +424,39 @@ test('演奏层示范：总时长/谱面速度标记/timing rubato/力度分层/
     const rh = g.filter((n) => n.hand === 'R').sort((x, y) => y.midi - x.midi);
     return rh.slice(1).filter((n) => n.bar >= a && n.bar <= b && n.midi >= lo && n.midi <= hi);
   });
-  assert.ok(medOf(topNotes(66, 81)) < 0.16,
-    `高八度顶音压低（中位 ${medOf(topNotes(66, 81))}，旧 0.727）`);
+  const top6679 = topNotes(66, 79);
+  assert.ok(top6679.every((n) => n.vel >= 0.62 && n.vel <= 0.72),
+    `313 轮：66–79 顶音 ≥84 恢复 0.62–0.72（中位 ${medOf(top6679)}，旧 0.132）`);
   assert.ok(medOf(topNotes(113, 127)) < 0.16,
-    `C 段顶音压低（中位 ${medOf(topNotes(113, 127))}）`);
-  assert.ok(medOf(SCORE.notes.filter((n) => n.bar >= 105 && n.bar <= 112 && n.midi >= 90)) > 0.3,
-    '105–112 ≥90 勿压过头（录音有 89 加倍层）');
-  assert.ok(medOf(topNotes(105, 112).filter((n) => n.midi >= 84 && n.midi <= 89)) > 0.9,
-    '高潮顶音 87–89 是旋律保留');
-  assert.ok(medOf(innerNotes(82, 112, 75, 78)) > 0.8,
-    `高潮内声部 75–78 前置（中位 ${medOf(innerNotes(82, 112, 75, 78))}，旧约 0.72）`);
-  assert.ok(medOf(innerNotes(66, 81)) > 0.65, '高八度内声部 72–80 提升（旋律型修正后中位 0.675）');
+    `C 段顶音压低不回归（中位 ${medOf(topNotes(113, 127))}）`);
+  // 63–64 桥段顶上行琶音 ×0.55；65 入口锚不动
+  assert.ok(SCORE.notes.filter((n) => n.bar >= 63 && n.bar <= 64 && n.hand === 'R' && n.midi > 68)
+    .every((n) => n.vel < 0.45), '313 轮：63–64 顶上行琶音退后（旧 0.65–0.74）');
+  assert.ok(medOf(topNotes(65, 65)) > 0.7, '65 入口顶音锚不动（中位 0.75）');
+  // 80–104 高潮顶音降至 0.40–0.50，77–83 组 ×0.30 更低
+  const climaxTops = [...groups.values()].flatMap((g) => {
+    const rh = g.filter((n) => n.hand === 'R').sort((x, y) => y.midi - x.midi);
+    return rh.length && g[0].bar >= 80 && g[0].bar <= 104 ? [rh[0]] : [];
+  });
+  assert.ok(climaxTops.filter((n) => n.midi < 77 || n.midi > 83)
+    .every((n) => n.vel >= 0.4 && n.vel <= 0.5),
+  `313 轮：80–104 顶音 0.40–0.50（中位 ${medOf(climaxTops)}，旧 0.938）`);
+  assert.ok(climaxTops.filter((n) => n.midi >= 77 && n.midi <= 83)
+    .every((n) => n.vel >= 0.24 && n.vel <= 0.3),
+  '313 轮：80–104 顶音 77–83 组 ×0.30（存在度 −33.7dB）');
+  assert.ok(medOf(innerNotes(82, 104, 75, 78)) > 0.65 && medOf(innerNotes(82, 104, 75, 78)) < 0.78,
+    `313 轮：高潮内声部 75–78 退到顶音之上、低音之下（中位 ${medOf(innerNotes(82, 104, 75, 78))}）`);
+  // 105–111 双层：顶 87≈0.60、82 层 0.78–0.82、峰值封顶 0.80
+  const top87 = topNotes(105, 111).filter((n) => n.midi === 87);
+  assert.ok(top87.every((n) => n.vel >= 0.6 && n.vel <= 0.61),
+    `313 轮：105–111 顶 87 降至约 0.60（旧 0.95）`);
+  assert.ok(SCORE.notes.filter((n) => n.bar >= 105 && n.bar <= 111 && n.hand === 'R' && n.midi === 82)
+    .every((n) => n.vel >= 0.74 && n.vel <= 0.82),
+  '313 轮：105–111 的 82 层 0.78–0.82（峰值组 0.74）');
+  assert.ok(SCORE.notes.filter((n) => n.bar >= 105 && n.bar <= 111 && n.midi >= 89)
+    .every((n) => n.vel >= 0.78 && n.vel <= 0.8),
+  '313 轮：105–111 峰值 90/92/94 恢复封顶 0.78–0.80');
+  assert.ok(medOf(innerNotes(66, 81)) > 0.6, '高八度内声部 72–80 量级（313 轮同组封顶后中位约 0.63）');
   assert.ok(medOf(topNotes(1, 58)) > 0.3 && medOf(topNotes(1, 58)) < 0.45,
     'A 段顶音中位量级（41–58 ≥80 已压、其余不压）');
   assert.ok(Math.max(...SCORE.notes.filter((n) => n.bar >= 41 && n.bar <= 58 && n.midi >= 80)
@@ -443,20 +477,26 @@ test('演奏层示范：总时长/谱面速度标记/timing rubato/力度分层/
   assert.ok(medVel(1, 32) < medVel(33, 58), '段落弧：引子最柔（录音RMS弧）');
   assert.ok(medVel(113, 120) > medVel(82, 112) - 0.12, '段落弧：尾声前段不降档');
   assert.ok(medVel(125, 129) < medVel(113, 117) - 0.1, '段落弧：尾声渐收');
-  // 同起音组内角色分离：右手最高音（旋律）> 内声部、> 左手低音。
-  // 声部再平衡后 66–81/113–127 顶音故意压到内声部之下（录音量级），
-  // 故角色分离只在 A/桥段/高潮（旋律保留段）断言。
-  let topInner = [], topBass = [];
+  // 同起音组内角色分离：313 轮后 63–64/80–111 顶音故意降到
+  // 内声部/低音之下、113–127 顶音压制不回归，故「旋律突出」
+  // 只在 A/桥段前段/65–79/128–129 断言（均差量级随高潮段
+  // 退出样本而回落，专项断言见下）。
+  let topInner = [], topBass = [], topInner6679 = [];
   for (const g of groups.values()) {
-    if ((g[0].bar >= 66 && g[0].bar <= 81) || (g[0].bar >= 113 && g[0].bar <= 127)) continue;
     const rh = g.filter((n) => n.hand === 'R').sort((a, b) => b.midi - a.midi);
     const lh = g.filter((n) => n.hand === 'L').sort((a, b) => a.midi - b.midi);
+    if (g[0].bar >= 66 && g[0].bar <= 79 && rh.length > 1 && rh[0].midi >= 84) {
+      topInner6679.push(rh[0].vel - Math.max(...rh.slice(1).map((n) => n.vel)));
+    }
+    if ((g[0].bar >= 63 && g[0].bar <= 64) || (g[0].bar >= 80 && g[0].bar <= 127)) continue;
     if (rh.length > 1) topInner.push(rh[0].vel - Math.max(...rh.slice(1).map((n) => n.vel)));
     if (rh.length && lh.length) topBass.push(rh[0].vel - lh[0].vel);
   }
   const avg = (a) => a.reduce((x, y) => x + y, 0) / a.length;
-  assert.ok(avg(topInner) > 0.08, `旋律突出于内声部（均差 ${avg(topInner).toFixed(3)}）`);
-  assert.ok(avg(topBass) > 0.05, `旋律突出于低音（均差 ${avg(topBass).toFixed(3)}）`);
+  assert.ok(avg(topInner) > 0, `旋律突出于内声部（均差 ${avg(topInner).toFixed(3)}）`);
+  assert.ok(avg(topBass) > 0.04, `旋律突出于低音（均差 ${avg(topBass).toFixed(3)}）`);
+  assert.ok(topInner6679.length === 27 && topInner6679.every((d) => d >= 0.05),
+    `313 轮：66–79 顶音高于同和弦内声部 ≥0.05（最小 ${Math.min(...topInner6679).toFixed(3)}）`);
 
   /* 和弦进行层（2027-01-01 用户指和弦标记块）：踏板在段内和弦
      变化点换（36 小节 Fm/Ab 在 beat2=206拍），
