@@ -106,18 +106,18 @@ test('validateMapping：越界/未知/冲突检出，合法映射为空', () => 
 test('SCORE 结构：129 小节（严格逐音转录版）、双手、排序、动机', async () => {
   assert.equal(SCORE.bars, 129);
   assert.equal(SCORE.totalBeats, 580, '引子 32 小节×6 拍 + 其余 97 小节×4 拍');
-  assert.equal(SCORE.notes.length, 2161, '高清图复核版音数 A529+B1245+C387');
+  assert.equal(SCORE.notes.length, 2187, 'B/C 重读修正版音数 A529+B1267+C391');
   assert.match(SCORE.keySignature, /Bb minor/);
   assert.equal(SCORE.tempo, 100, '主题基准速度照谱面 ♩=100');
   assert.ok(SCORE.pedalEvents.length > 300, '演奏层踏板事件非空');
-  // 演奏层只改 vel/timing/pedal：谱面音符（midi/start/dur/hand/bar）
-  // 与严格版逐音一致，哈希锁定防误改一音。
+  // 谱面音符（midi/start/dur/hand/bar）哈希锁定防误改一音
+  // （2027-01-01 深夜 B/C 重读修正版：高潮宽 voicing/C 段补漏音）。
   const { createHash } = await import('node:crypto');
   const notesHash = createHash('sha256')
     .update(JSON.stringify(SCORE.notes.map((n) => [n.midi, n.start, n.dur, n.hand, n.bar])))
     .digest('hex');
-  assert.equal(notesHash, '77b2515f0a749bf82d218ebd325bef9776968d9da497ae92571f7f8177f36541',
-    '谱面音符一音不改');
+  assert.equal(notesHash, '300e08fcf1dbc5f38cc9d2fc0e77f7300e7e8d5549f570035bb7a23ab9508dcb',
+    '谱面音符与 B/C 修正版逐音一致');
 
   // 段落首尾相接覆盖全曲（小节与拍双定位一致）
   assert.equal(SCORE.sections[0].startBar, 1);
@@ -157,6 +157,14 @@ test('SCORE 结构：129 小节（严格逐音转录版）、双手、排序、�
   // 末小节谱面：左手 Gb1/Gb2 + 右手 8va 全音符 F6/Bb6/F7
   const last = SCORE.notes.filter((n) => n.bar === SCORE.bars).map((n) => n.midi).sort((a, b) => a - b);
   assert.deepEqual(last, [30, 42, 89, 94, 101]);
+  // B/C 重读修正抽查：高潮顶音 Eb6/Bb6、宽 voicing 底音、低八度左手、C 段补漏删多
+  const at = (bar, hand) => SCORE.notes.filter((n) => n.bar === bar && n.hand === hand).map((n) => n.midi);
+  assert.ok(at(105, 'R').includes(87) && at(108, 'R').includes(94), 'B47 顶 Eb6、B50 顶 Bb6');
+  assert.ok(at(90, 'R').includes(56) && at(102, 'R').includes(56), 'B32/44 右手底音 Ab3');
+  assert.ok(at(89, 'L').includes(30) && at(90, 'L').includes(32), 'B31/32 左手低八度首音');
+  assert.ok(at(125, 'R').includes(72) && at(127, 'R').includes(84), 'C13 补 C5、C15 补 C6');
+  assert.ok(!SCORE.notes.some((n) => n.bar === 121 && n.hand === 'L' && n.start === 547.5),
+    'C9 左手末音为四分、无 beat3.5 多音');
 });
 
 test('follow 跟弹：对/错/和弦部分/完成/手过滤', () => {
@@ -208,9 +216,9 @@ test('follow 跟弹：对/错/和弦部分/完成/手过滤', () => {
   const real = createFollowState(SCORE.notes, 'R');
   assert.deepEqual(real.target, [89]);
   // 演奏层不改跟弹目标：组数与严格版一致
-  assert.equal(real.groups.length, 782, '右手跟弹组数不变');
-  assert.equal(createFollowState(SCORE.notes, 'L').groups.length, 564, '左手跟弹组数不变');
-  assert.equal(createFollowState(SCORE.notes, 'both').groups.length, 932, '双手跟弹组数不变');
+  assert.equal(real.groups.length, 783, '右手跟弹组数（+C13 倚音组）');
+  assert.equal(createFollowState(SCORE.notes, 'L').groups.length, 565, '左手跟弹组数（B5/B6 修正）');
+  assert.equal(createFollowState(SCORE.notes, 'both').groups.length, 936, '双手跟弹组数');
 });
 
 test('noteParams 单调性与谐波结构', () => {
@@ -318,12 +326,17 @@ test('演奏层示范：总时长/谱面速度标记/timing rubato/力度分层/
     return x.sec + (beat - x.beat) * 60 / x.bpm;
   };
   const totalSec = beatToSec(SCORE.totalBeats);
-  assert.ok(totalSec > 280 && totalSec < 290, `示范总时长 ${totalSec}s 应约 282.6s`);
-  // 速度照谱面 6 个标记原样（rubato 走 timing，不加 tempo 渐变档）
+  assert.ok(totalSec > 278 && totalSec < 290, `示范总时长 ${totalSec}s 应约 280.4s（拼接空洞已压缩）`);
+  // 速度照谱面 6 个标记原样（rubato 走 timing）；唯一例外 B→C 拼接
+  // 纯休止拍 509–513.5 时间压缩，消除 2.82s 段间空洞（录音无此间隙）
   assert.deepEqual(SCORE.tempoMap, [
     { beat: 0, bpm: 206 }, { beat: 192, bpm: 100 }, { beat: 296, bpm: 96 },
-    { beat: 324, bpm: 102 }, { beat: 388, bpm: 111 }, { beat: 512, bpm: 97 },
+    { beat: 324, bpm: 102 }, { beat: 388, bpm: 111 },
+    { beat: 509, bpm: 680 }, { beat: 513.5, bpm: 97 },
   ]);
+  const spliceGap = beatToSec(513.5) - beatToSec(508.5);
+  assert.ok(spliceGap > 0.5 && spliceGap < 0.85,
+    `B→C onset 间隙 ${spliceGap.toFixed(2)}s 应约 0.67s（原 2.82s）`);
 
   /* timing rubato：非零、幅度 ≤0.06 拍、平滑不锯齿、乐句尾拖 */
   assert.ok(SCORE.notes.every((n) => Math.abs(n.timing) <= 0.06), 'timing 幅度 ≤0.06 拍');
@@ -359,7 +372,11 @@ test('演奏层示范：总时长/谱面速度标记/timing rubato/力度分层/
     '主题乐句尾小节比句首更拖（rubato 呼吸）');
 
   /* 力度分层：谱面三档之上按角色/段落弧线展开 */
-  assert.ok(SCORE.notes.every((n) => n.vel >= 0.18 && n.vel <= 0.95), 'vel 钳制 0.18–0.95');
+  assert.ok(SCORE.notes.every((n) => n.vel >= 0.07 && n.vel <= 0.95), 'vel 钳制 0.07–0.95');
+  assert.ok(SCORE.notes.filter((n) => n.bar <= 58).every((n) => n.vel >= 0.18),
+    'A 段 vel 地板不变（不回归）');
+  assert.ok(SCORE.notes.filter((n) => n.bar >= 59 && n.midi >= 94)
+    .every((n) => n.vel === 0.07), 'B/C ≥94 音示范近乎不出声、谱面保留');
   assert.ok(new Set(SCORE.notes.map((n) => n.vel)).size > 100, 'vel 不再只有三档');
   const medVel = (a, b, hand) => {
     const vs = SCORE.notes.filter((n) => n.bar >= a && n.bar <= b && (!hand || n.hand === hand))

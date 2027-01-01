@@ -9,8 +9,8 @@
 import {
   KEY_LAYOUT, PRESETS, SCORE, midiToName, nameToMidi,
   createFollowState, followAdvance,
-} from './piano-score.js?v=20270101c';
-import { createPianoAudio } from './piano-audio.js?v=20270101c';
+} from './piano-score.js?v=20270101d';
+import { createPianoAudio } from './piano-audio.js?v=20270101d';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -386,7 +386,7 @@ function normScore(raw) {
   if (Array.isArray(rawTempo)) {
     tempoMap = rawTempo.map((e) => isObj(e)
       ? { beat: Number(e.beat ?? e.start ?? e.time ?? e.pos ?? 0) || 0, bpm: Number(e.bpm ?? e.tempo ?? e.value) || 90 }
-      : { beat: 0, bpm: Number(e) || 90 }).filter((e) => e.bpm > 20 && e.bpm < 400);
+      : { beat: 0, bpm: Number(e) || 90 }).filter((e) => e.bpm > 20 && e.bpm < 1000); // 上限含拼接休止压缩段（680，非演奏速度）
   }
   if (!tempoMap.length) tempoMap = [{ beat: 0, bpm: Number(src.bpm ?? src.tempo) || 92 }];
   tempoMap.sort((a, b) => a.beat - b.beat);
@@ -1591,7 +1591,7 @@ function beatToSec(beat) {
 function bpmAt(beat) {
   let bpm = tempoSegs[0].bpm;
   for (const s of tempoSegs) { if (beat >= s.beat) bpm = s.bpm; else break; }
-  return bpm;
+  return Math.min(bpm, 240); // 拼接休止压缩段（680）不作节拍器/预备拍速度
 }
 
 /* ================= 节拍器 click ================= */
@@ -1784,6 +1784,7 @@ function demoScheduleTick() {
   if (state.metronome) {
     while (demo.clickBeat < range.end && demo.clickBeat <= horizonBeat) {
       const b = demo.clickBeat++;
+      if (b >= 509 && b < 513.5) continue; // B→C 拼接休止压缩段不打拍
       const accent = Math.round(b) % PIECE.beatsPerBar === 0;
       const delay = Math.max(0, perfTimeForCtx(ctxTimeForBeat(b)) - performance.now());
       setTimeout(() => click(accent), delay);
