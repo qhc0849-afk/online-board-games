@@ -435,6 +435,15 @@ test('演奏层示范：总时长/谱面速度标记/timing rubato/力度分层/
   assert.ok(avg(topInner) > 0.08, `旋律突出于内声部（均差 ${avg(topInner).toFixed(3)}）`);
   assert.ok(avg(topBass) > 0.05, `旋律突出于低音（均差 ${avg(topBass).toFixed(3)}）`);
 
+  /* 和弦进行层（2027-01-01 用户指和弦标记块）：踏板在段内和弦
+     变化点换（36 小节 Fm/Ab 在 beat2=206拍），
+     尾声半音装饰音倚音量级。 */
+  assert.ok(SCORE.pedalEvents.some((e) => !e.down && Math.abs(e.beat - 206) < 1e-6),
+    '36 小节 beat2 和弦变化点换踏板');
+  assert.ok(SCORE.notes.filter((n) => n.bar >= 122 && n.bar <= 127
+    && [2, 11].includes(n.midi % 12)).every((n) => n.vel < 0.45),
+    '尾声 B/D 还原装饰音不尖出');
+
   /* 踏板：按和声换、交替有序、密集段半小节、末尾抬起 */
   const pe = SCORE.pedalEvents;
   assert.ok(pe.length > 300, `踏板事件数 ${pe.length}`);
