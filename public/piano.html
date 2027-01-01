@@ -23,7 +23,7 @@
   setTimeout(function () { document.documentElement.classList.add('piano-ready'); }, 1500);
 })();
 </script>
-<link rel="stylesheet" href="piano.css?v=20261231c">
+<link rel="stylesheet" href="piano.css?v=20261231d">
 </head>
 <body>
 <header class="p-topbar">
@@ -100,6 +100,19 @@
 
       <h3 class="p-subhead" data-t="presetsTitle">系统默认键盘配置：</h3>
       <div id="preset-list" class="p-preset-list"></div>
+
+      <div class="p-row wrap">
+        <span data-t="timbre">音色</span>
+        <span class="p-seg" role="group" aria-label="timbre">
+          <button type="button" class="p-seg-btn active" data-timbre="sample" data-t="timbreSample">采样钢琴</button>
+          <button type="button" class="p-seg-btn" data-timbre="synth" data-t="timbreSynth">合成</button>
+        </span>
+        <span id="sample-status" class="p-hint" aria-live="polite"></span>
+      </div>
+      <div class="p-progress-row" id="sample-progress-row" hidden>
+        <input id="rng-sample" type="range" min="0" max="100" value="0" disabled aria-label="sample loading">
+        <span id="sample-progress-label" class="p-progress-label">0%</span>
+      </div>
 
       <div class="p-sliders">
         <label class="p-slider"><span data-t="volume">音量</span>
@@ -193,6 +206,6 @@
 
 <div id="toast" class="p-toast" aria-live="polite" hidden></div>
 
-<script type="module" src="piano.js?v=20261231c"></script>
+<script type="module" src="piano.js?v=20261231d"></script>
 </body>
 </html>

@@ -6,7 +6,7 @@ import {
   KEY_LAYOUT, PRESETS, SCORE,
   createFollowState, followAdvance, validateMapping,
 } from '../public/piano-score.js';
-import { noteParams, createPianoAudio } from '../public/piano-audio.js';
+import { noteParams, createPianoAudio, SAMPLE_LAYOUT } from '../public/piano-audio.js';
 
 test('midiToName / nameToMidi 往返（含升降号拼写）', () => {
   assert.equal(NOTE_NAMES.length, 12);
@@ -103,21 +103,23 @@ test('validateMapping：越界/未知/冲突检出，合法映射为空', () => 
   assert.deepEqual(dup.codes.sort(), ['KeyR', 'KeyT']);
 });
 
-test('SCORE 结构：84 小节（逐音核对修正版）、双手、排序、旋律音域与动机', () => {
-  assert.equal(SCORE.bars, 84);
-  assert.ok(SCORE.bars >= 48);
-  assert.equal(SCORE.totalBeats, SCORE.bars * 4);
-  assert.ok(SCORE.notes.length > 600, `音符数 ${SCORE.notes.length}`);
+test('SCORE 结构：129 小节（用户乐谱图三段续接版）、双手、排序、动机', () => {
+  assert.equal(SCORE.bars, 129);
+  assert.equal(SCORE.totalBeats, 580, '引子 32 小节×6 拍 + 其余 97 小节×4 拍');
+  assert.ok(SCORE.notes.length > 1500, `音符数 ${SCORE.notes.length}`);
   assert.match(SCORE.keySignature, /Bb minor/);
-  assert.ok(SCORE.tempo > 0 && SCORE.tempoMap.length >= 4);
+  assert.equal(SCORE.tempo, 100, '主题基准速度照谱面 ♩=100');
   assert.ok(SCORE.pedalEvents.length >= SCORE.bars);
   assert.ok(SCORE.pedalEvents.every((e) => typeof e.down === 'boolean' && e.beat >= 0));
 
-  // 段落首尾相接覆盖全曲
+  // 段落首尾相接覆盖全曲（小节与拍双定位一致）
   assert.equal(SCORE.sections[0].startBar, 1);
   assert.equal(SCORE.sections.at(-1).endBar, SCORE.bars);
+  assert.equal(SCORE.sections[0].startBeat, 0);
+  assert.equal(SCORE.sections.at(-1).endBeat, SCORE.totalBeats);
   for (let i = 1; i < SCORE.sections.length; i++) {
     assert.equal(SCORE.sections[i].startBar, SCORE.sections[i - 1].endBar + 1);
+    assert.equal(SCORE.sections[i].startBeat, SCORE.sections[i - 1].endBeat);
   }
 
   const hands = new Set(SCORE.notes.map((n) => n.hand));
@@ -125,45 +127,28 @@ test('SCORE 结构：84 小节（逐音核对修正版）、双手、排序、�
   for (let i = 1; i < SCORE.notes.length; i++) {
     assert.ok(SCORE.notes[i].start >= SCORE.notes[i - 1].start, 'notes 须按 start 排序');
   }
+  const barOf = (start) => (start < 192
+    ? Math.floor(start / 6) + 1
+    : 32 + Math.floor((start - 192) / 4) + 1);
   for (const n of SCORE.notes) {
     assert.ok(Number.isInteger(n.midi) && n.midi >= 36 && n.midi <= 96, `midi ${n.midi}`);
     assert.ok(n.dur > 0 && n.start >= 0 && n.start < SCORE.totalBeats);
     assert.ok(n.vel > 0 && n.vel <= 1);
-    assert.equal(n.bar, Math.floor(n.start / 4) + 1);
+    assert.equal(n.bar, barOf(n.start), `bar 与拍定位一致（引子 6/4）start=${n.start}`);
   }
-  // 旋律（右手）音域与左手伴奏力度层次
   const rh = SCORE.notes.filter((n) => n.hand === 'R');
   const lh = SCORE.notes.filter((n) => n.hand === 'L');
-  assert.ok(Math.min(...rh.map((n) => n.midi)) <= 53);
-  assert.ok(Math.max(...rh.map((n) => n.midi)) >= 82, '应有高音区主题');
-  const avg = (a) => a.reduce((s, n) => s + n.vel, 0) / a.length;
-  assert.ok(avg(rh) > avg(lh) + 0.2, '旋律应明显强于伴奏');
+  assert.ok(Math.max(...rh.map((n) => n.midi)) >= 89, '应有高音区引子 F6');
+  const avg = (a) => a.reduce((x, n) => x + n.vel, 0) / a.length;
+  assert.ok(avg(rh) > avg(lh) + 0.1, '旋律应强于伴奏');
 
-  // 主题动机：第 17 小节右手首五音 Eb4 F4 Eb4 Bb3 Eb4（引子 16 小节后）
-  const themeStart = rh.filter((n) => n.bar === 17).sort((a, b) => a.start - b.start);
-  assert.deepEqual(themeStart.map((n) => n.midi), [63, 65, 63, 58, 63]);
-  // 逐音核对修正：主题第 3 乐句（18 小节后半）Eb F Eb Bb Db，
-  // 第 7 乐句（21 小节）Eb F Eb Db Bb（旧版多 F-Eb 起头）；无 A 还原音(69)
-  const bar18 = rh.filter((n) => n.bar === 18).sort((a, b) => a.start - b.start).map((n) => n.midi);
-  assert.deepEqual(bar18, [63, 65, 63, 65, 68, 65, 63, 65, 63, 58, 61]);
-  const bar21 = rh.filter((n) => n.bar === 21).sort((a, b) => a.start - b.start).map((n) => n.midi);
-  assert.deepEqual(bar21, [63, 65, 63, 61, 58]);
-  assert.ok(!SCORE.notes.some((n) => n.midi % 12 === 9), '全曲不应有 A 还原音级');
-  // 高八度主题（22 小节）同动机 +12
-  const themeOct = rh.filter((n) => n.bar === 22).sort((a, b) => a.start - b.start);
-  assert.deepEqual(themeOct.map((n) => n.midi), [75, 77, 75, 70, 75]);
-  // 中间段结构对齐录音：36 小节引子三连音回归（首音 F6），46 小节高潮进入
-  const introReturn = rh.filter((n) => n.bar === 36).sort((a, b) => a.start - b.start);
-  assert.equal(introReturn[0].midi, 89, '引子回归首音 F6');
-  assert.equal(introReturn.length, 12, '引子回归三连音 12 音/小节');
-  // 引子高八度：首音 F6(89)，含 Eb6/Db6/Bb5/Ab5（Ab 为 Ab5 非 Ab6，录音基频）
-  const introRh = rh.filter((n) => n.bar <= 16).map((n) => n.midi);
+  // 引子首音 F6；主题首小节（33）动机 Eb F Eb Bb Eb
   assert.equal(rh[0].midi, 89, '引子首音 F6');
-  for (const m of [87, 85, 80, 82]) assert.ok(introRh.includes(m), `引子应含 ${m}`);
-  assert.ok(!introRh.includes(92), '引子不应有 Ab6');
-  // 末小节 Gbmaj7 和弦含 Gb/Bb/Db/F（录音末音 Gb/F/Db）
-  const last = SCORE.notes.filter((n) => n.bar === 84).map((n) => n.midi);
-  for (const m of [42, 58, 61, 65, 70]) assert.ok(last.includes(m), `末和弦应含 ${m}: ${last}`);
+  const themeStart = rh.filter((n) => n.bar === 33).sort((a, b) => a.start - b.start);
+  assert.deepEqual(themeStart.map((n) => n.midi), [63, 65, 63, 58, 63]);
+  // 末小节末和弦含 Gb 低音与 Bb/Db/F
+  const last = SCORE.notes.filter((n) => n.bar === SCORE.bars).map((n) => n.midi);
+  for (const m of [42, 70, 73, 77]) assert.ok(last.includes(m), `末和弦应含 ${m}: ${last}`);
 });
 
 test('follow 跟弹：对/错/和弦部分/完成/手过滤', () => {
@@ -310,8 +295,7 @@ test('createPianoAudio 可注入假 context：noteOn/踏板/释放不依赖 DOM'
   assert.deepEqual(audio.activeNotes, []);
 });
 
-test('录音校准：示范总时长/速度/乐句停顿/力度弧/踏板乐句化', () => {
-  // tempoMap 分段积分总时长向录音 288.7s 靠拢
+test('乐谱图版示范：总时长/谱面速度/接缝平滑/力度标记/踏板', () => {
   const segs = []; let sec = 0;
   SCORE.tempoMap.forEach((cur, i) => {
     const nb = i + 1 < SCORE.tempoMap.length ? SCORE.tempoMap[i + 1].beat : Infinity;
@@ -319,24 +303,23 @@ test('录音校准：示范总时长/速度/乐句停顿/力度弧/踏板乐句�
     if (nb !== Infinity) sec += (nb - cur.beat) * 60 / cur.bpm;
   });
   const beatToSec = (beat) => {
-    let s = segs[0]; for (const x of segs) if (beat >= x.beat) s = x;
-    return s.sec + (beat - s.beat) * 60 / s.bpm;
+    let x = segs[0]; for (const y of segs) if (beat >= y.beat) x = y;
+    return x.sec + (beat - x.beat) * 60 / x.bpm;
   };
   const totalSec = beatToSec(SCORE.totalBeats);
-  assert.ok(totalSec > 280 && totalSec < 300, `示范总时长 ${totalSec}s 应约 289s`);
-  assert.equal(SCORE.tempo, 69, '基准速度约 69BPM');
-  assert.equal(SCORE.tempoMap[0].bpm, 69, '引子 69BPM（三连音 IOI 0.29s）');
-  // 流畅性：tempoMap 无单拍慢拍悬崖（旧版 26-30BPM 单拍 = 卡顿源），
-  // 相邻档速度比平滑；timing 为乐句级正弦微偏移，无 -0.03→+0.12 锯齿
-  assert.ok(SCORE.tempoMap.every((e) => e.bpm >= 40), '不应有慢拍悬崖');
+  assert.ok(totalSec > 275 && totalSec < 295, `示范总时长 ${totalSec}s 应约 284s（录音 288.7s）`);
+  // 速度照谱面标记：引子 206、主题 100、桥段 96、高八度 102、高潮 111、尾声 97
+  const bpms = SCORE.tempoMap.map((e) => e.bpm);
+  for (const b of [206, 100, 96, 102, 111, 97]) assert.ok(bpms.includes(b), `谱面速度 ${b}`);
+  // 接缝平滑：除引子→主题拍单位切换（206→97，四分 0.29s≈八分 0.30s 脉动连续）外，
+  // 相邻档速度比平滑，无顿挫悬崖
   for (let i = 1; i < SCORE.tempoMap.length; i++) {
     const ratio = SCORE.tempoMap[i].bpm / SCORE.tempoMap[i - 1].bpm;
+    if (SCORE.tempoMap[i].beat === 192) continue;
     assert.ok(ratio > 0.85 && ratio < 1.18, `tempo 渐变平滑 ${ratio}`);
   }
   const timings = SCORE.notes.map((n) => n.timing);
-  assert.ok(Math.max(...timings) <= 0.02 && Math.min(...timings) >= -0.005,
-    'timing 微偏移无锯齿');
-  // timing 单调：每只手 start+timing 随 start 不回退（示范调度不乱序）
+  assert.ok(Math.max(...timings) <= 0.02 && Math.min(...timings) >= -0.005, 'timing 微偏移无锯齿');
   for (const hand of ['R', 'L']) {
     const ns = SCORE.notes.filter((n) => n.hand === hand);
     for (let i = 1; i < ns.length; i++) {
@@ -344,30 +327,54 @@ test('录音校准：示范总时长/速度/乐句停顿/力度弧/踏板乐句�
         `${hand} onBeat 单调`);
     }
   }
-  // 力度弧：引子/主题轻、高潮/尾声强（中位 vel）
+  // 力度照谱面标记映射（mp≈0.44/mf≈0.58/f≈0.74）：高潮强于主题/尾声
   const medVel = (a, b, hand = 'R') => {
     const vs = SCORE.notes.filter((n) => n.bar >= a && n.bar <= b && n.hand === hand)
       .map((n) => n.vel).sort((x, y) => x - y);
     return vs[Math.floor(vs.length / 2)];
   };
-  assert.ok(medVel(1, 16) < 0.45, '引子轻');
-  assert.ok(medVel(17, 21) < 0.55, '主题轻');
-  assert.ok(medVel(46, 75) > 0.8, '高潮强');
-  assert.ok(medVel(76, 84) > 0.75, '尾声保持电平不渐弱');
-  assert.ok(medVel(46, 75) - medVel(1, 16) > 0.4, '段间力度弧拉大');
-  // 踏板乐句化：事件数远少于每小节一换（84 小节 -> 约 85 事件）、成对 down/up
-  assert.ok(SCORE.pedalEvents.length < SCORE.bars * 1.2, '踏板按乐句换');
+  assert.ok(medVel(82, 112) > medVel(33, 58), '高潮强于主题');
+  assert.ok(medVel(82, 112) > medVel(113, 129), '高潮强于尾声');
+  assert.ok(SCORE.notes.every((n) => n.vel >= 0.2 && n.vel <= 0.85));
+  // 踏板按和声推断、事件有序成对
   assert.equal(SCORE.pedalEvents[0].down, true);
   for (let i = 1; i < SCORE.pedalEvents.length; i++) {
     assert.ok(SCORE.pedalEvents[i].beat >= SCORE.pedalEvents[i - 1].beat, '踏板事件有序');
   }
-  // 音区两极化：高音区（84+）与低音区（<48）占比显著
   const frac = (f) => SCORE.notes.filter(f).length / SCORE.notes.length;
-  assert.ok(frac((n) => n.midi >= 84) > 0.1, '高音区占比');
-  assert.ok(frac((n) => n.midi < 48) > 0.1, '低音区占比');
-  // vel 范围与曲谱完整性
-  assert.ok(SCORE.notes.every((n) => n.vel >= 0.1 && n.vel <= 1));
-  assert.ok(SCORE.notes.length > 1000);
+  assert.ok(frac((n) => n.midi >= 84) > 0.08, '高音区占比');
+  assert.ok(frac((n) => n.midi < 48) > 0.08, '低音区占比');
+});
+
+test('采样布局：根音覆盖/分片/假 context 兜底/音色切换/偷声部不死循环', async () => {
+  assert.ok(SAMPLE_LAYOUT.roots[0] <= 23);
+  assert.equal(SAMPLE_LAYOUT.roots.at(-1), 108);
+  for (let i = 1; i < SAMPLE_LAYOUT.roots.length; i++) {
+    assert.ok(SAMPLE_LAYOUT.roots[i] - SAMPLE_LAYOUT.roots[i - 1] <= 4, '根音间隔 ≤4 半音');
+  }
+  assert.equal(SAMPLE_LAYOUT.total, SAMPLE_LAYOUT.roots.length * SAMPLE_LAYOUT.layers.length);
+  assert.ok(SAMPLE_LAYOUT.chunks.length >= 2);
+  // 假 context 无 decodeAudioData：loadSamples resolve unsupported，合成照常发声
+  const { ctx } = makeRecordingCtx();
+  delete ctx.decodeAudioData;
+  const audio = createPianoAudio({ context: ctx });
+  const st = await audio.loadSamples();
+  assert.equal(st.status, 'unsupported');
+  audio.noteOn(60, 0.8);
+  assert.ok(audio.activeNotes.includes(60));
+  audio.setTimbre('synth');
+  assert.equal(audio.timbre, 'synth');
+  audio.noteOn(64, 0.8);
+  assert.ok(audio.activeNotes.includes(64));
+  audio.allNotesOff();
+  // 偷声部回归：提前调度 100 个未来音不死循环（旧版卡死）；同刻密集发声声部有界
+  const { ctx: ctx2 } = makeRecordingCtx();
+  const a2 = createPianoAudio({ context: ctx2, timbre: 'synth', autoLoad: false });
+  for (let i = 0; i < 100; i++) a2.noteOn(40 + (i % 40), 0.7, 10 + i * 0.01, 'demo');
+  a2.allNotesOff();
+  for (let i = 0; i < 100; i++) a2.noteOn(40 + (i % 40), 0.7, 0, 'demo');
+  assert.ok(a2.voiceCount <= 60, `voiceCount 有界 ${a2.voiceCount}`);
+  a2.allNotesOff();
 });
 
 /* ---- 2026-12-31 示范流畅/音柱修复：音频时钟调度回归 ---- */

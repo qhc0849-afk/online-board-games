@@ -21,17 +21,60 @@
 //  · 生成式大厅混响：噪声衰减脉冲响应（约 3.2s、指数衰减、左右去相关、
 //    高频先衰减）喂 Convolver，干湿可调；主链压缩/限幅防和弦爆音。
 //
+// 采样音色（2026-12-31 升级）：Splendid Grand Piano（Steinway，AKAI 采样，
+// 公有领域声明，virtualpiano.io 所用钢琴音源同源；取自上游仓库 FLAC，
+// 非扒站。授权核查与归因文案见 proactivity/20261231-piano-upgrade/samples/
+// REPORT.md）。26 根音（约每小三度一个，变调 ±2 半音）× PP/FF 两力度层
+// （vel 0.42–0.78 等功率交叉淡化），AAC-LC 72kbps base64 分三片懒加载
+// （piano-samples-core-pp/core-ff/ext.js，总 base64 约 2.53MB）：先核心
+// 音区 PP 层可弹、再 FF 层、最后极端音区；未加载到的音自动用下方合成
+// 音色兜底，加载完无缝切换（已发声的音不中断）。采样干声走同一混响链；
+// 采样就绪后母线 EQ 自动放亮（高架 -9→-3.5dB、低通 6.5k→12kHz）贴近
+// 明亮清透，合成模式恢复录音校准的暗色 EQ。setTimbre('synth'|'sample')
+// 可切换对比。
+//
 // 接口：createPianoAudio(options?) -> {ctx, resume(), noteOn(midi,vel,when?),
 //   noteOff(midi,when?), setVolume(v), setReverb(v), setPedal(down),
-//   allNotesOff(), analyser}
+//   allNotesOff(), analyser,
+//   loadSamples({onProgress}?)->Promise<state>, getSampleState(),
+//   setTimbre(mode), timbre, sampleReady}
+//   state = {status:'idle'|'loading'|'ready'|'error'|'unsupported',
+//     progress:0..1（真实进度：分片下载占 40%、解码占 60%，按字节加权、
+//     单调不回退）, loaded:已解码采样数, total:52, error?:string}
+//   onProgress(state) 在每个分片到达/每个采样解码后回调，供 UI 进度条。
+//   loadSamples 幂等（并发调用共享同一 Promise；失败后可重试续载）。
 //   options.context 可注入 OfflineAudioContext（无头测波形）或假 context；
-//   options: {volume=0.9, reverb=0.35, destination?}
+//   options: {volume=0.9, reverb=0.35, destination?, timbre='sample',
+//     autoLoad=true（创建后自动后台加载采样；假 context 无 decodeAudioData
+//     时自动跳过）, onSampleProgress?}
 //   when 为 ctx.currentTime 时间轴上的绝对时间（秒），缺省为立即。
 // noteParams(midi, vel) 为纯函数，导出供测试断言参数单调性。
 
-import { midiToFreq } from './piano-score.js?v=20261231c';
+import { midiToFreq } from './piano-score.js?v=20261231d';
 
 const clamp01 = (v) => Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0));
+
+/* 采样布局：26 根音 × PP/FF 两层 = 52 个采样，分三片按优先级懒加载。
+   weight 为各片 base64 字节数（真实进度加权用）。 */
+export const SAMPLE_LAYOUT = {
+  roots: [23, 27, 31, 35, 38, 41, 45, 48, 52, 55, 58, 62, 65, 69, 72, 76,
+    79, 83, 86, 89, 93, 96, 100, 103, 106, 108],
+  layers: ['pp', 'ff'],
+  total: 52,
+  chunks: [
+    { id: 'core-pp', file: './piano-samples-core-pp.js?v=20261231d', weight: 686596 },
+    { id: 'core-ff', file: './piano-samples-core-ff.js?v=20261231d', weight: 698036 },
+    { id: 'ext', file: './piano-samples-ext.js?v=20261231d', weight: 1262756 },
+  ],
+};
+const SAMPLE_TOTAL_WEIGHT = SAMPLE_LAYOUT.chunks.reduce((s, c) => s + c.weight, 0);
+
+function base64ToArrayBuffer(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes.buffer;
+}
 
 /**
  * 纯参数函数：给定 MIDI 与力度，返回合成参数（不触碰任何音频 API）。
@@ -166,7 +209,21 @@ export function createPianoAudio(options = {}) {
   comp.threshold.value = -12; comp.knee.value = 24; comp.ratio.value = 3;
   comp.attack.value = 0.01; comp.release.value = 0.3;
   master.connect(shelf); shelf.connect(masterLp); masterLp.connect(comp);
-  comp.connect(destination);
+  // 软限幅：|x|<0.7 完全透明，以上 tanh 渐进压到 <1.0。采样多音和弦
+  // 峰值可达 1.45（离线实测），压缩器 10ms attack 兜不住瞬态，靠它防削波。
+  if (typeof ctx.createWaveShaper === 'function') {
+    const limiter = ctx.createWaveShaper();
+    const curve = new Float32Array(1024);
+    for (let i = 0; i < curve.length; i++) {
+      const x = i / (curve.length - 1) * 2 - 1;
+      const ax = Math.abs(x);
+      curve[i] = ax <= 0.7 ? x : Math.sign(x) * (0.7 + 0.29 * Math.tanh((ax - 0.7) / 0.29));
+    }
+    limiter.curve = curve;
+    comp.connect(limiter); limiter.connect(destination);
+  } else {
+    comp.connect(destination);
+  }
 
   const analyser = typeof ctx.createAnalyser === 'function' ? ctx.createAnalyser() : null;
   if (analyser) { analyser.fftSize = 2048; master.connect(analyser); }
@@ -182,6 +239,111 @@ export function createPianoAudio(options = {}) {
   // 预延迟约 30ms：干声起音先到、混响随后，保清晰度（录音测不出，取常规值）
   const preDelay = ctx.createDelay(0.1); preDelay.delayTime.value = 0.03;
   reverbSend.connect(preDelay); preDelay.connect(convolver);
+
+  /* ---- 采样音色状态与渐进加载 ---- */
+  let timbre = options.timbre === 'synth' ? 'synth' : 'sample';
+  const sampleBuffers = new Map(); // 'pp65' -> AudioBuffer（解码缓存，只解一次）
+  const loadedChunks = new Set();
+  const progressCallbacks = new Set();
+  if (typeof options.onSampleProgress === 'function') {
+    progressCallbacks.add(options.onSampleProgress);
+  }
+  let sampleStatus = 'idle'; // idle|loading|ready|error|unsupported
+  let sampleError = null;
+  let importedWeight = 0, decodedWeight = 0;
+  const countedChunks = new Set(), countedSamples = new Set(); // 重试续载不重复计进度
+  let loadPromise = null;
+
+  function getSampleState() {
+    return {
+      status: sampleStatus,
+      progress: sampleStatus === 'ready' ? 1
+        : Math.min(1, (importedWeight * 0.4 + decodedWeight * 0.6) / SAMPLE_TOTAL_WEIGHT),
+      loaded: sampleBuffers.size,
+      total: SAMPLE_LAYOUT.total,
+      ...(sampleError ? { error: sampleError } : {}),
+    };
+  }
+  function emitProgress() {
+    const state = getSampleState();
+    for (const cb of progressCallbacks) { try { cb(state); } catch { /* UI 回调异常不拖垮加载 */ } }
+  }
+  // 采样就绪后母线放亮；合成模式/未就绪保持录音校准的暗色 EQ。
+  function applyTimbreEQ() {
+    const bright = timbre === 'sample' && sampleBuffers.size > 0;
+    const t = ctx.currentTime;
+    const ramp = (param, v) => {
+      if (typeof param.setTargetAtTime === 'function') param.setTargetAtTime(v, t, 0.15);
+      else param.value = v;
+    };
+    ramp(shelf.gain, bright ? -3.5 : -9);
+    ramp(masterLp.frequency, bright ? 12000 : 6500);
+  }
+  function decodeSample(arrayBuffer) {
+    // 现代浏览器返回 Promise；旧 Safari 只有回调形式，做兼容包装。
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const ok = (buf) => { if (!settled) { settled = true; resolve(buf); } };
+      const bad = (err) => { if (!settled) { settled = true; reject(err); } };
+      try {
+        const p = ctx.decodeAudioData(arrayBuffer, ok, bad);
+        if (p && typeof p.then === 'function') p.then(ok, bad);
+      } catch (err) { bad(err); }
+    });
+  }
+  async function loadSamplesInternal() {
+    if (typeof ctx.decodeAudioData !== 'function' || typeof atob !== 'function') {
+      sampleStatus = 'unsupported';
+      emitProgress();
+      return getSampleState();
+    }
+    sampleStatus = 'loading';
+    sampleError = null;
+    emitProgress();
+    try {
+      for (const chunk of SAMPLE_LAYOUT.chunks) {
+        if (loadedChunks.has(chunk.id)) continue;
+        const mod = await import(chunk.file);
+        const samples = mod.SAMPLE_CHUNK.samples;
+        if (!countedChunks.has(chunk.id)) { countedChunks.add(chunk.id); importedWeight += chunk.weight; }
+        emitProgress();
+        let n = 0;
+        for (const [key, b64] of Object.entries(samples)) {
+          if (!sampleBuffers.has(key)) {
+            sampleBuffers.set(key, await decodeSample(base64ToArrayBuffer(b64)));
+          }
+          if (!countedSamples.has(key)) { countedSamples.add(key); decodedWeight += b64.length; }
+          emitProgress();
+          // 每解 4 个让出主线程，避免连弹/动画时解码挤占一帧
+          if (++n % 4 === 0) await new Promise((r) => setTimeout(r, 0));
+        }
+        loadedChunks.add(chunk.id);
+        applyTimbreEQ();
+      }
+      sampleStatus = sampleBuffers.size >= SAMPLE_LAYOUT.total ? 'ready' : 'error';
+      if (sampleStatus === 'error') sampleError = '采样不完整';
+    } catch (err) {
+      // 已解码部分照常可用，未覆盖音区继续合成兜底；可再次 loadSamples 续载
+      sampleStatus = 'error';
+      sampleError = String(err && err.message ? err.message : err);
+    }
+    applyTimbreEQ();
+    emitProgress();
+    return getSampleState();
+  }
+  function loadSamples(loadOptions = {}) {
+    if (typeof loadOptions.onProgress === 'function') {
+      progressCallbacks.add(loadOptions.onProgress);
+      loadOptions.onProgress(getSampleState());
+    }
+    if (sampleStatus === 'ready' || sampleStatus === 'unsupported') {
+      return Promise.resolve(getSampleState());
+    }
+    if (!loadPromise) {
+      loadPromise = loadSamplesInternal().finally(() => { loadPromise = null; });
+    }
+    return loadPromise;
+  }
 
   /* ---- 锤击噪声共享缓冲（0.12s 白噪声，各音带通后取用） ---- */
   const noiseBuf = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * 0.12), ctx.sampleRate);
@@ -237,6 +399,24 @@ export function createPianoAudio(options = {}) {
     return buf;
   }
 
+
+  // 声部上限只数未释放声部：提前调度（示范 lookahead/密集连弹）时未来
+  // 释放的声部仍在登记表里，若计入上限，偷声部会反复偷同一批已释放
+  // 声部而死循环（2026-12-31 采样组 headless 密集调度实测发现）。
+  function stealOldestIfNeeded(t0) {
+    let count = 0;
+    for (const set of voices.values()) for (const v of set) if (!v.released) count++;
+    while (count >= MAX_VOICES) {
+      let oldest = null;
+      for (const set of voices.values()) for (const v of set) {
+        if (!v.released && v.startAt <= t0 && (!oldest || v.seq < oldest.seq)) oldest = v;
+      }
+      if (!oldest) break;
+      releaseVoice(oldest, t0, true);
+      count--;
+    }
+  }
+
   function releaseVoice(voice, when, fast = false) {
     const t = Math.max(when, ctx.currentTime);
     // 已排了未来释放（示范 noteOff 提前调度）的声部仍可被提前取消
@@ -251,7 +431,7 @@ export function createPianoAudio(options = {}) {
       // 在 start 之前 stop，保证不发声。
       if (typeof g.cancelScheduledValues === 'function') g.cancelScheduledValues(ctx.currentTime);
       if (typeof g.setValueAtTime === 'function') g.setValueAtTime(0.0001, ctx.currentTime);
-      voice.oscs.forEach((o) => { try { o.stop(voice.startAt); } catch { /* 已停 */ } });
+      (voice.sources || voice.oscs).forEach((o) => { try { o.stop(voice.startAt); } catch { /* 已停 */ } });
       if (voice.noise) { try { voice.noise.stop(voice.startAt); } catch { /* 已停 */ } }
     } else {
       if (typeof g.cancelScheduledValues === 'function') g.cancelScheduledValues(t);
@@ -262,7 +442,7 @@ export function createPianoAudio(options = {}) {
         g.setTargetAtTime(0.0001, t, rel / 3);
       }
       const stopAt = t + rel + 0.1;
-      voice.oscs.forEach((o) => { try { o.stop(stopAt); } catch { /* 已停 */ } });
+      (voice.sources || voice.oscs).forEach((o) => { try { o.stop(stopAt); } catch { /* 已停 */ } });
     }
     // 立即释放才移出登记；未来释放保留登记（声部上限计数、踏板、
     // 暂停取消都要找得到它），振荡器 ended 时由 onended 清理。
@@ -272,22 +452,14 @@ export function createPianoAudio(options = {}) {
     }
   }
 
-  function noteOn(midi, vel = 0.8, when, tag) {
+  function noteOnSynth(midi, vel = 0.8, when, tag) {
     const t0 = Math.max(when ?? ctx.currentTime, ctx.currentTime);
     const params = noteParams(midi, vel);
     // 同音重触发：旧音快速止音（制音器落下再抬起），防叠加爆音。
     // 只止已发声的旧音；同音的未来调度音（重叠乐句）保留各自时序。
     const existing = voices.get(midi);
     if (existing) [...existing].forEach((v) => { if (v.startAt <= t0) releaseVoice(v, t0, true); });
-    // 声部上限：偷最旧的已发声声部（快速释放），防密集段节点堆积
-    while (voiceCount() >= MAX_VOICES) {
-      let oldest = null;
-      for (const set of voices.values()) for (const v of set) {
-        if (v.startAt <= t0 && (!oldest || v.seq < oldest.seq)) oldest = v;
-      }
-      if (!oldest) break;
-      releaseVoice(oldest, t0, true);
-    }
+    stealOldestIfNeeded(t0); // 声部上限：偷最旧声部，防密集段节点堆积
 
     const voiceGain = ctx.createGain();
     const peak = params.gain;
@@ -356,7 +528,7 @@ export function createPianoAudio(options = {}) {
     noise.connect(bp); bp.connect(ng); ng.connect(panner);
     noise.start(t0); noise.stop(t0 + 0.12);
 
-    const voice = { midi, params, gain: voiceGain, oscs, peak, heldByPedal: false,
+    const voice = { midi, params, gain: voiceGain, oscs, sources: oscs, peak, heldByPedal: false,
       released: false, releaseAt: Infinity, startAt: t0, noteOffAt: Infinity,
       seq: voiceSeq++, tag: tag || null, noise };
     if (!voices.has(midi)) voices.set(midi, new Set());
@@ -367,6 +539,101 @@ export function createPianoAudio(options = {}) {
       if (set) { set.delete(voice); if (!set.size) voices.delete(midi); }
     };
     return voice;
+  }
+
+  /* 采样发声：最近根音变调（±2 半音内，极端音区未加载时 ±4 内仍可用，
+     超出则返回 null 走合成兜底，避免明显变调失真）；PP/FF 等功率交叉淡化；
+     力度同时控增益与低通亮度。声部结构与合成一致，踏板/释放/偷声部共用。 */
+  function nearestSample(layer, midi) {
+    let best = null;
+    for (const root of SAMPLE_LAYOUT.roots) {
+      const buf = sampleBuffers.get(layer + root);
+      if (!buf) continue;
+      const dist = Math.abs(midi - root);
+      if (!best || dist < best.dist) best = { root, buf, dist };
+    }
+    return best && best.dist <= 4 ? best : null;
+  }
+  function noteOnSample(midi, vel, when, tag) {
+    const t0 = Math.max(when ?? ctx.currentTime, ctx.currentTime);
+    const params = noteParams(midi, vel);
+    const pp = nearestSample('pp', midi);
+    const ff = nearestSample('ff', midi);
+    if (!pp && !ff) return null;
+    // 同音重触发/声部上限：与合成同一规则
+    const existing = voices.get(midi);
+    if (existing) [...existing].forEach((v) => { if (v.startAt <= t0) releaseVoice(v, t0, true); });
+    stealOldestIfNeeded(t0);
+
+    const v = clamp01(vel);
+    // 力度交叉淡化权重（smoothstep）：vel<=0.42 纯 PP，>=0.78 纯 FF
+    const x = Math.min(1, Math.max(0, (v - 0.42) / 0.36));
+    const wFf = x * x * (3 - 2 * x);
+    // 总增益：采样峰值已归一约 0dB；vel .35→.9 约 12dB 动态（对齐录音弧线）
+    const peak = 0.58 * Math.pow(Math.max(v, 0.02), 1.45);
+
+    const voiceGain = ctx.createGain();
+    voiceGain.gain.setValueAtTime(0.0001, t0);
+    voiceGain.gain.exponentialRampToValueAtTime(1, t0 + 0.003); // 防咔哒
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass'; filter.Q.value = 0.4;
+    // 力度→亮度：轻弹温润（约 3kHz）、重弹明亮清透（约 10kHz）
+    filter.frequency.setValueAtTime(1800 + 9500 * Math.pow(v, 1.8), t0);
+    filter.frequency.setTargetAtTime(1400 + 4200 * v, t0 + 0.05, 0.8); // 衰减中收暗
+    const panner = typeof ctx.createStereoPanner === 'function'
+      ? ctx.createStereoPanner() : ctx.createGain();
+    if (panner.pan) panner.pan.value = params.pan * 0.6; // 采样本身立体声，声像减半
+    voiceGain.connect(filter);
+    filter.connect(panner);
+    panner.connect(dry);
+    panner.connect(reverbSend);
+
+    const sources = [];
+    let longest = 0;
+    const addLayer = (sample, weight) => {
+      if (!sample || weight <= 0.001) return;
+      const src = ctx.createBufferSource();
+      src.buffer = sample.buf;
+      const rate = Math.pow(2, (midi - sample.root) / 12);
+      src.playbackRate.value = rate;
+      const lg = ctx.createGain();
+      lg.gain.value = peak * weight;
+      src.connect(lg); lg.connect(voiceGain);
+      const dur = sample.buf.duration / rate;
+      longest = Math.max(longest, dur);
+      src.start(t0);
+      src.stop(t0 + dur + 0.05);
+      sources.push(src);
+    };
+    if (pp && ff) {
+      addLayer(pp, Math.sqrt(1 - wFf));
+      addLayer(ff, Math.sqrt(wFf));
+    } else {
+      addLayer(pp || ff, 1);
+    }
+    // 采样尾端淡出（截尾采样在混响尾里收尾，不硬停）
+    if (longest > 0.8) {
+      voiceGain.gain.setTargetAtTime(0.0001, t0 + longest - 0.7, 0.22);
+    }
+    const voice = { midi, params, gain: voiceGain, oscs: sources, sources, peak,
+      heldByPedal: false, released: false, releaseAt: Infinity, startAt: t0,
+      noteOffAt: Infinity, seq: voiceSeq++, tag: tag || null, noise: null,
+      sampled: true };
+    if (!voices.has(midi)) voices.set(midi, new Set());
+    voices.get(midi).add(voice);
+    if (sources[0]) sources[0].onended = () => {
+      const set = voices.get(midi);
+      if (set) { set.delete(voice); if (!set.size) voices.delete(midi); }
+    };
+    return voice;
+  }
+
+  function noteOn(midi, vel = 0.8, when, tag) {
+    if (timbre === 'sample' && sampleBuffers.size > 0) {
+      const voice = noteOnSample(midi, vel, when, tag);
+      if (voice) return voice;
+    }
+    return noteOnSynth(midi, vel, when, tag);
   }
 
   function noteOff(midi, when) {
@@ -436,6 +703,13 @@ export function createPianoAudio(options = {}) {
     } else param.value = v;
   }
 
+  // 默认采样音色：创建后后台渐进加载（合成先可弹）；autoLoad:false 时
+  // 由 UI 在合适时机调 loadSamples({onProgress}) 显示进度。
+  if (timbre === 'sample' && options.autoLoad !== false
+      && typeof ctx.decodeAudioData === 'function') {
+    setTimeout(() => { loadSamples(); }, 0);
+  }
+
   return {
     ctx,
     analyser,
@@ -457,5 +731,16 @@ export function createPianoAudio(options = {}) {
     get pedalDown() { return pedalDownAt(ctx.currentTime); },
     get activeNotes() { return [...voices.keys()]; },
     get voiceCount() { return voiceCount(); },
+    /* 采样音色接口（新增，向后兼容） */
+    loadSamples,
+    getSampleState,
+    setTimbre(mode) {
+      timbre = mode === 'synth' ? 'synth' : 'sample';
+      applyTimbreEQ();
+      if (timbre === 'sample') loadSamples();
+      return timbre;
+    },
+    get timbre() { return timbre; },
+    get sampleReady() { return sampleBuffers.size > 0; },
   };
 }

@@ -9,8 +9,8 @@
 import {
   KEY_LAYOUT, PRESETS, SCORE, midiToName, nameToMidi,
   createFollowState, followAdvance,
-} from './piano-score.js?v=20261231c';
-import { createPianoAudio } from './piano-audio.js?v=20261231c';
+} from './piano-score.js?v=20261231d';
+import { createPianoAudio } from './piano-audio.js?v=20261231d';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -57,6 +57,12 @@ const DICT = {
   inUse: { zh: '使用中', en: 'In use' },
   volume: { zh: '音量', en: 'Volume' },
   reverb: { zh: '混响', en: 'Reverb' },
+  timbre: { zh: '音色', en: 'Timbre' },
+  timbreSample: { zh: '采样钢琴', en: 'Sampled piano' },
+  timbreSynth: { zh: '合成', en: 'Synth' },
+  sampleLoading: { zh: '采样音色加载中，加载完自动切换…', en: 'Loading sampled piano; it switches in automatically…' },
+  sampleReady: { zh: '采样音色已就绪', en: 'Sampled piano ready' },
+  sampleFailed: { zh: '采样加载失败，先用合成音色', en: 'Sample load failed; using synth for now' },
   pedal: { zh: '延音踏板', en: 'Sustain pedal' },
   spacePedal: { zh: '空格作踏板（开启时空格不弹音）', en: 'Space bar as pedal (Space will not play a note)' },
   lessonTitle: { zh: '示范与跟弹', en: 'Demo & Follow-Along' },
@@ -137,6 +143,10 @@ const FAQ = [
   {
     q: { zh: '跟弹教学怎么用？', en: 'How does follow-along work?' },
     a: { zh: '打开「跟弹模式」，下一步要弹的键会在电脑键盘图和钢琴上同时亮起：青色是左手、橙色是右手。可以只练一只手、只练某一段，速度先听示范再跟。弹错只会轻轻提示，不扣分。', en: 'Turn on Follow-along and the next keys light up on both the keyboard map and the piano: teal for the left hand, orange for the right. Practise one hand or one section at a time; wrong notes only get a gentle nudge, never a penalty.' },
+  },
+  {
+    q: { zh: '钢琴音色是哪来的？', en: 'Where does the piano sound come from?' },
+    a: { zh: '采样音色为 Splendid Grand Piano（Steinway 三角钢琴，AKAI 采样，公有领域），与 VirtualPiano.io 所用音源相同，取自 github.com/sfzinstruments/SplendidGrandPiano。本站改动：选取 26 个根音与 PP/FF 两个力度层，截尾淡出并转码为 AAC 后分片内嵌加载；混响为本站生成式大厅混响。加载完成前先用合成音色兜底，也可在「音色」处切回合成对比。', en: 'The sampled piano is Splendid Grand Piano (Steinway grand, sampled by AKAI, public domain) — the same sample set used by VirtualPiano.io — via github.com/sfzinstruments/SplendidGrandPiano. Changes made here: 26 root notes × PP/FF velocity layers selected, tails trimmed with fade-out, transcoded to AAC and embedded for lazy loading; reverb is this site’s generated hall impulse. A synth voice covers you until loading finishes, and you can switch back to it under Timbre.' },
   },
   {
     q: { zh: '手机上能弹吗？', en: 'Can I play on a phone?' },
@@ -468,6 +478,7 @@ const state = {
   presetId: PRESET_LIST[0].id,
   map: { ...PRESET_LIST[0].map },
   volume: 0.8, reverb: 0.35,
+  timbre: (() => { try { return localStorage.getItem('obg_piano_timbre') === 'synth' ? 'synth' : 'sample'; } catch (e) { return 'sample'; } })(),
   pedalLatch: false, pedalSpace: false, spacePedalMode: true, pedalDemo: false,
   speed: 1, sectionIdx: -1, // -1 = 全曲
   hand: 'both', follow: false, metronome: false, countIn: false,
@@ -483,7 +494,7 @@ function ensureAudio() {
   if (audio) { try { audio.resume && audio.resume(); } catch (e) {} return Promise.resolve(audio); }
   if (!audioPromise) {
     audioPromise = Promise.resolve()
-      .then(() => createPianoAudio())
+      .then(() => createPianoAudio({ timbre: state.timbre, onSampleProgress: updateSampleProgress }))
       .then((a) => {
         audio = a || {};
         try { audio.resume && audio.resume(); } catch (e) {}
@@ -495,6 +506,28 @@ function ensureAudio() {
       .catch(() => { audio = {}; return audio; });
   }
   return audioPromise;
+}
+/* 采样加载进度 UI（真实进度，加载前合成兜底） */
+function updateSampleProgress(st) {
+  const row = $('#sample-progress-row');
+  const label = $('#sample-status');
+  if (!row || !label || !st) return;
+  const pct = Math.round(Math.max(0, Math.min(1, Number(st.progress) || 0)) * 100);
+  if (st.status === 'loading') {
+    row.hidden = false;
+    $('#rng-sample').value = pct;
+    $('#sample-progress-label').textContent = pct + '%';
+    label.textContent = t('sampleLoading');
+  } else if (st.status === 'ready') {
+    row.hidden = true;
+    label.textContent = state.timbre === 'sample' ? t('sampleReady') : '';
+  } else if (st.status === 'error' || st.status === 'unsupported') {
+    row.hidden = true;
+    label.textContent = t('sampleFailed');
+  }
+}
+function renderTimbreSeg() {
+  $$('[data-timbre]').forEach((b) => b.classList.toggle('active', b.dataset.timbre === state.timbre));
 }
 function pedalDown() { return state.pedalLatch || state.pedalSpace || state.pedalDemo; }
 function userPedalDown() { return state.pedalLatch || state.pedalSpace; }
@@ -835,29 +868,43 @@ function allVisualOff() {
   activeSources.clear();
 }
 
-/* ================= 音柱 Canvas ================= */
-// 设计（2026-12-31 流畅修复）：
-// · 柱只存 midi，x/宽每帧查几何缓存——黑键居中（旧版 offsetLeft+半宽
-//   把黑键柱右偏 10.5px）、窗口 resize/断点切换后柱随键走不脱节、
-//   横滚时 canvas 在 inner 内天然对齐。
-// · 绘制用预渲染精灵图（渐变+辉光一次烘焙，按 midi×主题缓存），
-//   每帧只 drawImage 缩放+globalAlpha；旧版每柱每帧 createLinearGradient
-//   + shadowBlur(16/20) + querySelector/clientHeight 强制布局，密集时
-//   帧时 p95 66ms。
-// · 对象池复用柱对象；上限淘汰只动已释放/延音柱，绝不抽走按住的柱。
-// · 松键但踏板踩着：柱进入延音态（冻结高度、渐暗），抬踏板才消散，
-//   与声音一致；旧版松键即消散、声音还在响。
-// · 只清/只画横滚可见区内的柱；canvas 尺寸/DPR 缓存，不再每帧读布局。
-const columns = []; // {midi, hand, born, state:'held'|'sustained'|'released', releasedAt, releaseH}
+/* ================= 特效 Canvas（图1风格：发光音块 + 星尘） ================= */
+// 设计（2026-12-31 特效改版，视觉语言对齐用户参考图）：
+// · 纯黑舞台上圆角发光音块自琴键上方浮起：按住时块长随按住时长
+//   增长、底端贴键盘顶部发光线；松开整块上浮飘散消退；踏板延音
+//   时冻结块长渐暗、抬踏板才飘散（与声音一致）。
+// · 星尘粒子：按下迸发、按住沿块身拖尾、松开沿块迸散，闪烁衰减。
+// · 键盘顶部紫→蓝→青渐变发光线常驻（CSS .p-piano::before，零逐帧
+//   成本）；弹奏处由 Canvas 辉光斑局部增亮（指尖光点感）。
+// · 暗色音块按音高紫（低）→蓝→青（高）渐变辉光；亮色保留逐键
+//   彩虹色阶，同为圆角发光块 + 粒子，辉光减弱适配亮底。
+// 性能（渲染不能卡）：
+// · 全部辉光烘焙进预渲染精灵（音块三切片拉伸保圆角、粒子/辉光斑
+//   按色相桶缓存），逐帧只有 drawImage + globalAlpha，零 shadowBlur、
+//   零逐帧渐变、零布局读（几何/尺寸/DPR 全缓存）。
+// · 粒子对象池 + 硬上限 + 每帧发射预算；音块上限淘汰只动已释放/
+//   延音块，绝不抽走按住的块；只清/只画横滚可见区（含粒子范围
+//   并集防残影）；DPR 封顶 1.25；粒子/辉光斑暗色 'lighter' 叠加，
+//   音块本体 source-over（大面积叠加在软件渲染下太贵，黑底上同样亮）。
+// · 块只存 midi，x/宽每帧查几何缓存：黑键居中、resize/断点切换后
+//   块随键走不脱节、横滚时 canvas 在 inner 内天然对齐（上轮修复保留）。
+const columns = []; // {midi, hand, born, state:'held'|'sustained'|'released', releasedAt, releaseH, seed, lastEmit}
 const columnPool = [];
 const MAX_COLUMNS = 90;
+const particles = []; // {x, y, vx, vy, born, ttl, size, midi, phase}
+const particlePool = [];
+const fxReducedMotion = typeof matchMedia === 'function'
+  && matchMedia('(prefers-reduced-motion: reduce)').matches;
+const MAX_PARTICLES = fxReducedMotion ? 60 : 220;
 let canvasEl = null;
 let canvasCtx = null;
 let canvasCssW = 0;
-let canvasCssH = 92;
+let canvasCssH = 196;
 let canvasDpr = 1;
 let visibleRange = { left: 0, right: Infinity };
 let lastDrawnRange = null; // 上帧实际画过的范围，与当前可见区取并集清屏防残影
+let lastDrawAt = 0;
+const drawMsSamples = []; // 特效绘制耗时采样（debug perf 量化用）
 const keyGeom = new Map(); // midi -> {x（中心）, w}
 let rafId = 0;
 let fpsFrames = 0;
@@ -885,9 +932,9 @@ function sizeCanvas(force = false) {
   if (!canvasEl) canvasEl = $('#note-canvas');
   const inner = $('#piano-inner');
   const w = inner.clientWidth;
-  const h = canvasEl.clientHeight || 92;
-  // 音柱是辉光效果，DPR 封顶 1.5 省填充率，肉眼无差
-  const dpr = Math.min(1.5, window.devicePixelRatio || 1);
+  const h = canvasEl.clientHeight || 196;
+  // 特效是辉光，DPR 封顶 1.5 省填充率，肉眼无差
+  const dpr = Math.min(1.25, window.devicePixelRatio || 1);
   if (force || w !== canvasCssW || h !== canvasCssH || dpr !== canvasDpr) {
     canvasCssW = w; canvasCssH = h; canvasDpr = dpr;
     canvasEl.width = Math.round(w * dpr);
@@ -899,52 +946,156 @@ function sizeCanvas(force = false) {
   canvasCtx.setTransform(canvasDpr, 0, 0, canvasDpr, 0, 0);
   return { w: canvasCssW, h: canvasCssH };
 }
-// 精灵图：48×160，底部实、顶部辉光头。按 midi+主题缓存（最多 176 张小图）。
+// 音高→色相：暗色紫（低音）→蓝→青（高音），对齐参考图；亮色逐键彩虹。
+function fxHue(midi) {
+  const t = (midi - 21) / 87;
+  return state.theme === 'light' ? t * 300 : 275 - t * 92;
+}
+function fxSatLig() {
+  return state.theme === 'light' ? [88, 50] : [96, 62];
+}
+function rr(c, x, y, w, h, r) {
+  c.beginPath();
+  if (c.roundRect) c.roundRect(x, y, w, h, r);
+  else c.rect(x, y, w, h);
+}
+// 音块精灵 72×192：圆角块芯（底亮→顶柔）+ 多层辉光 + 内芯亮线，
+// 全部一次烘焙。绘制时三切片（顶帽/中段拉伸/底帽）保圆角不变形。
 const spriteCache = new Map();
-function columnSprite(midi) {
-  const key = state.theme + ':' + midi;
+function blockSprite(midi) {
+  const key = 'b:' + state.theme + ':' + midi;
   let sprite = spriteCache.get(key);
   if (sprite) return sprite;
-  const hue = state.theme === 'light'
-    ? ((midi - 21) / 87) * 300        // 亮色：按音高彩虹
-    : 205 + ((midi - 21) / 87) * 55;  // 暗色：蓝辉光
-  const sat = state.theme === 'light' ? 88 : 96;
-  const lig = state.theme === 'light' ? 52 : 66;
+  const hue = fxHue(midi);
+  const [sat, lig] = fxSatLig();
+  const glowScale = state.theme === 'light' ? 0.5 : 1;
   sprite = document.createElement('canvas');
-  sprite.width = 48; sprite.height = 160;
+  sprite.width = 72; sprite.height = 192;
   const c = sprite.getContext('2d');
-  // 外辉光（横向高斯感：多层半透明宽柱）
-  for (const [wHalf, a] of [[23, 0.10], [17, 0.14], [12, 0.20]]) {
-    const g = c.createLinearGradient(0, 160, 0, 14);
-    g.addColorStop(0, `hsla(${hue}, ${sat}%, ${lig}%, ${a})`);
-    g.addColorStop(1, `hsla(${hue}, ${sat}%, ${lig}%, 0)`);
+  // 外辉光（多层扩张圆角块，纵向渐隐）
+  for (const [exp, a] of [[17, 0.09], [12, 0.13], [7.5, 0.19], [3.5, 0.26]]) {
+    const g = c.createLinearGradient(0, 184, 0, 8);
+    g.addColorStop(0, `hsla(${hue}, ${sat}%, ${lig}%, ${a * glowScale})`);
+    g.addColorStop(1, `hsla(${hue}, ${sat}%, ${lig}%, ${a * 0.45 * glowScale})`);
     c.fillStyle = g;
-    c.fillRect(24 - wHalf, 14, wHalf * 2, 146);
+    rr(c, 22 - exp, 16 - exp * 0.7, 28 + exp * 2, 160 + exp * 1.4, 14 + exp);
+    c.fill();
   }
-  // 柱芯
-  const core = c.createLinearGradient(0, 160, 0, 10);
-  core.addColorStop(0, `hsla(${hue}, ${sat}%, ${lig}%, 0.95)`);
-  core.addColorStop(0.75, `hsla(${hue}, ${sat}%, ${lig}%, 0.55)`);
-  core.addColorStop(1, `hsla(${hue}, ${sat}%, ${Math.min(88, lig + 18)}%, 0.25)`);
+  // 块芯：底端近白亮（贴发光线处最亮）→ 中段饱和 → 顶端柔亮
+  const core = c.createLinearGradient(0, 176, 0, 16);
+  core.addColorStop(0, `hsla(${hue}, ${sat}%, ${Math.min(90, lig + 26)}%, 0.98)`);
+  core.addColorStop(0.32, `hsla(${hue}, ${sat}%, ${lig + 8}%, 0.96)`);
+  core.addColorStop(0.78, `hsla(${hue}, ${sat}%, ${lig}%, 0.94)`);
+  core.addColorStop(1, `hsla(${hue}, ${sat}%, ${lig + 14}%, 0.92)`);
   c.fillStyle = core;
-  c.beginPath();
-  if (c.roundRect) c.roundRect(24 - 7, 10, 14, 150, 7);
-  else c.rect(24 - 7, 10, 14, 150);
+  rr(c, 22, 16, 28, 160, 14);
   c.fill();
-  // 柱头亮点（径向辉光，烘焙进精灵，运行时零 shadowBlur）
-  const head = c.createRadialGradient(24, 14, 0, 24, 14, 20);
-  head.addColorStop(0, `hsla(${hue}, ${sat}%, ${Math.min(92, lig + 26)}%, 0.95)`);
-  head.addColorStop(0.35, `hsla(${hue}, ${sat}%, ${lig}%, 0.55)`);
-  head.addColorStop(1, `hsla(${hue}, ${sat}%, ${lig}%, 0)`);
-  c.fillStyle = head;
-  c.fillRect(0, 0, 48, 40);
-  if (spriteCache.size > 200) spriteCache.clear();
+  // 内芯亮线
+  const inner = c.createLinearGradient(0, 168, 0, 24);
+  inner.addColorStop(0, `rgba(255,255,255,${state.theme === 'light' ? 0.4 : 0.55})`);
+  inner.addColorStop(1, 'rgba(255,255,255,0.06)');
+  c.fillStyle = inner;
+  rr(c, 31, 24, 10, 144, 5);
+  c.fill();
+  // 顶端/底端亮点（径向辉光烘焙，运行时零 shadowBlur）
+  for (const [cy, r, a] of [[27, 19, 0.5], [170, 17, 0.65]]) {
+    const head = c.createRadialGradient(36, cy, 0, 36, cy, r);
+    head.addColorStop(0, `hsla(${hue}, ${sat}%, ${Math.min(94, lig + 30)}%, ${a})`);
+    head.addColorStop(1, `hsla(${hue}, ${sat}%, ${lig}%, 0)`);
+    c.fillStyle = head;
+    c.fillRect(36 - r, cy - r, r * 2, r * 2);
+  }
+  if (spriteCache.size > 320) spriteCache.clear();
   spriteCache.set(key, sprite);
   return sprite;
 }
+// 星尘精灵 32×32，按色相桶缓存（每主题至多 ~16 张）。
+function particleSprite(midi) {
+  const hue = fxHue(midi);
+  const bucket = Math.round(hue / 24);
+  const key = 'p:' + state.theme + ':' + bucket;
+  let sprite = spriteCache.get(key);
+  if (sprite) return sprite;
+  const [sat, lig] = fxSatLig();
+  sprite = document.createElement('canvas');
+  sprite.width = 32; sprite.height = 32;
+  const c = sprite.getContext('2d');
+  const g = c.createRadialGradient(16, 16, 0, 16, 16, 16);
+  g.addColorStop(0, state.theme === 'light'
+    ? `hsla(${hue}, ${sat}%, ${lig + 18}%, 1)` : 'rgba(255,255,255,1)');
+  g.addColorStop(0.2, `hsla(${hue}, ${sat}%, ${Math.min(88, lig + 22)}%, 0.95)`);
+  g.addColorStop(0.5, `hsla(${hue}, ${sat}%, ${lig}%, 0.4)`);
+  g.addColorStop(1, `hsla(${hue}, ${sat}%, ${lig}%, 0)`);
+  c.fillStyle = g;
+  c.fillRect(0, 0, 32, 32);
+  spriteCache.set(key, sprite);
+  return sprite;
+}
+// 发光线局部增亮斑 128×64（椭圆径向，按色相桶缓存）。
+function glowSpotSprite(midi) {
+  const hue = fxHue(midi);
+  const bucket = Math.round(hue / 24);
+  const key = 'g:' + state.theme + ':' + bucket;
+  let sprite = spriteCache.get(key);
+  if (sprite) return sprite;
+  const [sat, lig] = fxSatLig();
+  sprite = document.createElement('canvas');
+  sprite.width = 128; sprite.height = 64;
+  const c = sprite.getContext('2d');
+  c.save();
+  c.translate(64, 32);
+  c.scale(1, 0.5);
+  const g = c.createRadialGradient(0, 0, 0, 0, 0, 64);
+  g.addColorStop(0, `hsla(${hue}, ${sat}%, ${Math.min(92, lig + 28)}%, ${state.theme === 'light' ? 0.5 : 0.85})`);
+  g.addColorStop(0.45, `hsla(${hue}, ${sat}%, ${lig}%, ${state.theme === 'light' ? 0.22 : 0.4})`);
+  g.addColorStop(1, `hsla(${hue}, ${sat}%, ${lig}%, 0)`);
+  c.fillStyle = g;
+  c.fillRect(-64, -64, 128, 128);
+  c.restore();
+  spriteCache.set(key, sprite);
+  return sprite;
+}
+// 空闲时分片预热当前主题全部精灵，首弹/密集段不现烘焙卡帧。
+let prewarmToken = 0;
+function prewarmFxSprites() {
+  const token = ++prewarmToken;
+  let midi = 21;
+  const step = () => {
+    if (token !== prewarmToken) return;
+    const end = Math.min(108, midi + 11);
+    for (; midi <= end; midi++) {
+      blockSprite(midi); particleSprite(midi); glowSpotSprite(midi);
+    }
+    if (midi <= 108) {
+      if (window.requestIdleCallback) requestIdleCallback(step, { timeout: 600 });
+      else setTimeout(step, 0);
+    }
+  };
+  if (window.requestIdleCallback) requestIdleCallback(step, { timeout: 600 });
+  else setTimeout(step, 0);
+}
+function spawnParticles(x, y, midi, count, opts = {}) {
+  const now = performance.now();
+  const spread = opts.spread ?? 16;
+  const up = opts.up ?? 46;
+  for (let i = 0; i < count; i++) {
+    if (particles.length >= MAX_PARTICLES) return;
+    const pt = particlePool.pop() || {};
+    pt.x = x + (Math.random() - 0.5) * spread;
+    pt.y = y + (Math.random() - 0.5) * (opts.spreadY ?? 8);
+    pt.vx = (Math.random() - 0.5) * 34;
+    pt.vy = -(14 + Math.random() * up);
+    pt.born = now;
+    pt.ttl = 650 + Math.random() * 750;
+    pt.size = 5.5 + Math.random() * 8.5;
+    pt.midi = midi;
+    pt.phase = Math.random() * Math.PI * 2;
+    particles.push(pt);
+  }
+}
 function spawnColumn(midi, hand) {
   if (columns.length >= MAX_COLUMNS) {
-    // 淘汰最旧的非按住柱；全是按住时才淘汰最旧按住（88 键全按的极端）
+    // 淘汰最旧的非按住块；全是按住时才淘汰最旧按住（88 键全按的极端）
     let idx = columns.findIndex((c) => c.state !== 'held');
     if (idx < 0) idx = 0;
     columnPool.push(columns.splice(idx, 1)[0]);
@@ -956,31 +1107,49 @@ function spawnColumn(midi, hand) {
   col.state = 'held';
   col.releasedAt = 0;
   col.releaseH = 0;
+  col.seed = Math.random() * Math.PI * 2;
+  col.lastEmit = col.born;
   columns.push(col);
+  // 按下迸发星尘（仅可见区，省离屏开销）
+  const geom = keyGeom.get(midi);
+  if (geom && geom.x >= visibleRange.left && geom.x <= visibleRange.right) {
+    spawnParticles(geom.x, (canvasCssH || 196) - 6, midi,
+      fxReducedMotion ? 2 : 8, { spread: 30, up: 66 });
+  }
   startCanvasLoop();
   return col;
 }
 function columnHeight(col, now) {
-  const H = canvasCssH || 92;
+  const H = canvasCssH || 196;
   if (col.state === 'held') {
     const held = (now - col.born) / 1000;
-    // 快速升起后缓长（ease-out），按住越久越高，封顶留辉光边距
-    return Math.min(H - 18, 22 + (H - 40) * (1 - Math.exp(-held * 2.4)));
+    // 快速升起后缓长（ease-out），按住越久块越长，封顶留辉光边距
+    return Math.min(H - 26, 26 + (H - 52) * (1 - Math.exp(-held * 0.85)));
   }
-  if (col.state === 'sustained') return col.releaseH;
+  return col.releaseH; // 延音/飘散：块长冻结，靠上浮+淡出消散
+}
+function columnLift(col, now) {
+  if (col.state === 'held') return 0;
   const t = (now - col.releasedAt) / 1000;
-  return col.releaseH + t * 74; // 松开后上浮消散
+  if (col.state === 'sustained') return Math.min(14, t * 5); // 延音缓浮
+  return 72 * (1 - Math.exp(-t * 1.9)); // 松开上浮飘散
 }
 function releaseColumn(col) {
   if (!col || col.state !== 'held') return;
   const now = performance.now();
   col.releaseH = columnHeight(col, now);
+  col.releasedAt = now;
+  const geom = keyGeom.get(col.midi);
+  const visible = geom && geom.x >= visibleRange.left && geom.x <= visibleRange.right;
   if (pedalDown()) {
-    col.state = 'sustained'; // 踏板延音：柱留住渐暗，抬踏板再消散
-    col.releasedAt = now;
+    col.state = 'sustained'; // 踏板延音：块留住渐暗，抬踏板再飘散
+    if (visible) spawnParticles(geom.x, (canvasCssH || 196) - col.releaseH,
+      col.midi, fxReducedMotion ? 1 : 4, { spread: 20, up: 34 });
   } else {
     col.state = 'released';
-    col.releasedAt = now;
+    if (visible) spawnParticles(geom.x,
+      (canvasCssH || 196) - col.releaseH * 0.55, col.midi,
+      fxReducedMotion ? 2 : 8, { spread: 22, spreadY: col.releaseH * 0.8, up: 52 });
   }
   startCanvasLoop();
 }
@@ -990,6 +1159,12 @@ function releaseSustainedColumns() {
     if (col.state === 'sustained') {
       col.state = 'released';
       col.releasedAt = now;
+      const geom = keyGeom.get(col.midi);
+      if (geom && geom.x >= visibleRange.left && geom.x <= visibleRange.right) {
+        spawnParticles(geom.x, (canvasCssH || 196) - col.releaseH * 0.5,
+          col.midi, fxReducedMotion ? 1 : 5,
+          { spread: 20, spreadY: col.releaseH * 0.7, up: 48 });
+      }
     }
   }
   startCanvasLoop();
@@ -997,52 +1172,116 @@ function releaseSustainedColumns() {
 function drawColumns(now) {
   const { w, h } = sizeCanvas();
   const ctx = canvasCtx;
-  // 清屏范围 = 当前可见区 ∪ 上帧范围：resize/横滚后旧位置的柱
-  // 像素不在当前可见区内，只清可见区会留残影（实测复现）。
-  const clearLeft = Math.max(0, Math.min(visibleRange.left,
-    lastDrawnRange ? lastDrawnRange.left : visibleRange.left));
-  const clearRight = Math.min(w, Math.max(visibleRange.right,
-    lastDrawnRange ? lastDrawnRange.right : visibleRange.right));
-  ctx.clearRect(clearLeft, 0, Math.max(0, clearRight - clearLeft), h);
+  const dt = lastDrawAt ? Math.min(0.05, (now - lastDrawAt) / 1000) : 0.016;
+  lastDrawAt = now;
+  // 清屏范围 = 当前可见区 ∪ 上帧范围：resize/横滚后旧位置的像素
+  // 不在当前可见区内，只清可见区会留残影（实测复现）。
+  // 只清上帧实际画过的范围（残影只可能在那里；resize 时该范围被
+  // 置为全幅）。比清整个可见区省大量填充。
+  if (lastDrawnRange) {
+    const clearLeft = Math.max(0, lastDrawnRange.left);
+    const clearRight = Math.min(w, lastDrawnRange.right);
+    if (clearRight > clearLeft) ctx.clearRect(clearLeft, 0, clearRight - clearLeft, h);
+  }
+  const dark = state.theme !== 'light';
   let drawnLeft = Infinity;
   let drawnRight = -Infinity;
+  const noteBounds = (x0, x1) => {
+    if (x0 < drawnLeft) drawnLeft = x0;
+    if (x1 > drawnRight) drawnRight = x1;
+  };
+  // 1) 发光线局部增亮（按住/延音处辉光斑，暗色叠加发光）
+  ctx.globalCompositeOperation = dark ? 'lighter' : 'source-over';
+  for (const col of columns) {
+    if (col.state === 'released') continue;
+    const geom = keyGeom.get(col.midi);
+    if (!geom || geom.x < visibleRange.left || geom.x > visibleRange.right) continue;
+    ctx.globalAlpha = col.state === 'held' ? 0.75 : 0.34;
+    ctx.drawImage(glowSpotSprite(col.midi), geom.x - 33, h - 22, 66, 26);
+    noteBounds(geom.x - 33, geom.x + 33);
+  }
+  // 2) 发光音块（三切片拉伸）+ 按住拖尾星尘发射（每帧预算封顶）
+  ctx.globalCompositeOperation = 'source-over';
+  let emitBudget = fxReducedMotion ? 3 : 16;
   for (let i = columns.length - 1; i >= 0; i--) {
     const col = columns[i];
     let alpha;
     if (col.state === 'held') {
-      alpha = 0.96;
+      alpha = 0.94 + 0.05 * Math.sin(now / 190 + col.seed); // 辉光微呼吸
     } else if (col.state === 'sustained') {
       const age = (now - col.releasedAt) / 1000;
-      if (age > 6) { // 踏板久踩兜底消散，防柱无限堆积
+      if (age > 6) { // 踏板久踩兜底飘散，防块无限堆积
         col.state = 'released'; col.releasedAt = now;
         alpha = 0.3;
       } else {
-        alpha = Math.max(0.24, 0.8 - age * 0.45);
+        alpha = Math.max(0.22, 0.78 - age * 0.4);
       }
     } else {
       const age = (now - col.releasedAt) / 1000;
-      if (age > 0.62) {
+      if (age > 1.05) {
         columns.splice(i, 1);
         columnPool.push(col);
         continue;
       }
-      alpha = 0.92 * (1 - age / 0.62);
+      alpha = 0.97 * Math.pow(1 - age / 1.05, 0.7);
     }
     const geom = keyGeom.get(col.midi);
     if (!geom || geom.x < visibleRange.left || geom.x > visibleRange.right) continue;
-    const height = columnHeight(col, now);
-    const drawW = geom.w * 2.6; // 精灵含辉光边距
-    const drawH = height + 16;
+    const len = columnHeight(col, now);
+    const lift = columnLift(col, now);
+    const bottomY = h - lift + 4; // 底端贴发光线（辉光微微溢到线下）
+    const drawW = geom.w * 2.35; // 精灵含辉光边距，块芯约占 39%
+    const drawH = len + 28;
+    const drawX = geom.x - drawW / 2;
+    const drawY = bottomY - len - 14;
+    const cap = Math.min(34, drawH * 0.42);
+    const sprite = blockSprite(col.midi);
     ctx.globalAlpha = alpha;
-    ctx.drawImage(columnSprite(col.midi),
-      geom.x - drawW / 2, h - drawH, drawW, drawH);
-    drawnLeft = Math.min(drawnLeft, geom.x - drawW / 2);
-    drawnRight = Math.max(drawnRight, geom.x + drawW / 2);
+    ctx.drawImage(sprite, 0, 0, 72, 44, drawX, drawY, drawW, cap);
+    ctx.drawImage(sprite, 0, 44, 72, 104, drawX, drawY + cap, drawW, drawH - cap * 2);
+    ctx.drawImage(sprite, 0, 148, 72, 44, drawX, drawY + drawH - cap, drawW, cap);
+    noteBounds(drawX, drawX + drawW);
+    // 拖尾：按住时沿块身持续冒星尘；延音少量
+    const emitEvery = col.state === 'held' ? 78 : 240;
+    if (col.state !== 'released' && emitBudget > 0
+        && now - col.lastEmit >= emitEvery) {
+      col.lastEmit = now;
+      emitBudget--;
+      spawnParticles(geom.x + (Math.random() - 0.5) * drawW * 0.95,
+        bottomY - Math.random() * len * 0.85, col.midi, 1,
+        { spread: 6, spreadY: 6, up: 30 });
+    }
+  }
+  // 3) 星尘粒子：上浮 + 闪烁 + 衰减（对象池、上限、可见区裁剪）
+  ctx.globalCompositeOperation = dark ? 'lighter' : 'source-over';
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const pt = particles[i];
+    const age = now - pt.born;
+    if (age >= pt.ttl) {
+      particles[i] = particles[particles.length - 1];
+      particles.pop();
+      particlePool.push(pt);
+      continue;
+    }
+    pt.vy -= 13 * dt; // 浮力上飘
+    pt.vx *= 1 - 0.55 * dt;
+    pt.x += (pt.vx + Math.sin(now / 260 + pt.phase) * 7) * dt;
+    pt.y += pt.vy * dt;
+    if (pt.x < visibleRange.left || pt.x > visibleRange.right
+        || pt.y < -16 || pt.y > h + 8) continue;
+    const frac = age / pt.ttl;
+    const twinkle = 0.55 + 0.45 * Math.sin(now * 0.013 + pt.phase * 6.28);
+    ctx.globalAlpha = Math.min(1, Math.min(1, age / 90) * (1 - frac) * twinkle * (dark ? 1 : 1.3));
+    const s = pt.size * (0.75 + 0.55 * frac);
+    ctx.drawImage(particleSprite(pt.midi), pt.x - s / 2, pt.y - s / 2, s, s);
+    noteBounds(pt.x - s / 2, pt.x + s / 2);
   }
   ctx.globalAlpha = 1;
-  lastDrawnRange = drawnRight > drawnLeft ? { left: drawnLeft, right: drawnRight } : null;
+  ctx.globalCompositeOperation = 'source-over';
+  lastDrawnRange = drawnRight > drawnLeft
+    ? { left: drawnLeft - 8, right: drawnRight + 8 } : null;
 }
-// 单一 rAF 主循环：示范视觉事件队列 + 音柱绘制 + 进度 UI 节流。
+// 单一 rAF 主循环：示范视觉事件队列 + 特效绘制 + 进度 UI 节流。
 // 旧版示范视觉靠逐音 setTimeout，与音频同病；现在音频提前排进
 // 音频时钟，视觉事件在此按帧批量派发，不阻塞音频。
 let visualQueue = []; // {t(performance.now), type:'on'|'off'|'pedal', note?, midi?, down?}
@@ -1086,16 +1325,20 @@ function startCanvasLoop() {
       fpsFrames = 0; fpsLastT = now;
     }
     processVisualQueue(now);
+    const drawT0 = performance.now();
     drawColumns(now);
+    drawMsSamples.push(performance.now() - drawT0);
+    if (drawMsSamples.length > 900) drawMsSamples.splice(0, 300);
     if (demo.playing && now - lastProgressUiAt >= 50) {
       lastProgressUiAt = now;
       updateProgressUI(demoBeatNow());
       updatePhrase(demoBeatNow());
     }
-    if (columns.length || visualQueue.length || demo.playing) {
+    if (columns.length || particles.length || visualQueue.length || demo.playing) {
       rafId = requestAnimationFrame(tick);
     } else {
       loopRunning = false;
+      lastDrawAt = 0;
       const { w, h } = sizeCanvas();
       canvasCtx.clearRect(0, 0, w, h);
       lastDrawnRange = null;
@@ -1613,8 +1856,14 @@ let lastPhraseText = '';
 function updatePhrase(beat) {
   const idx = PIECE.sections.findIndex((s) => beat >= s.start && beat < s.end);
   const sec = idx >= 0 ? PIECE.sections[idx] : PIECE.sections[PIECE.sections.length - 1];
-  const bar = Math.floor(beat / PIECE.beatsPerBar) + 1;
-  const beatInBar = Math.floor(beat % PIECE.beatsPerBar) + 1;
+  // 引子 6/4（前 32 小节共 192 拍），其余 4/4：小节号按真实谱面算
+  const INTRO_BEATS = 192, INTRO_BARS = 32;
+  const bar = beat < INTRO_BEATS
+    ? Math.floor(beat / 6) + 1
+    : INTRO_BARS + Math.floor((beat - INTRO_BEATS) / PIECE.beatsPerBar) + 1;
+  const beatInBar = beat < INTRO_BEATS
+    ? Math.floor(beat % 6) + 1
+    : Math.floor((beat - INTRO_BEATS) % PIECE.beatsPerBar) + 1;
   const text = t('phraseLabel', {
     section: sec ? sectionName(sec, Math.max(0, idx)) : t('wholePiece'),
     bar, beat: beatInBar,
@@ -1819,6 +2068,7 @@ function setTheme(theme) {
   document.documentElement.dataset.theme = state.theme;
   try { localStorage.setItem('obg_piano_theme', state.theme); } catch (e) {}
   applyThemeButton();
+  prewarmFxSprites();
   startCanvasLoop();
 }
 function renderFaq() {
@@ -1910,15 +2160,34 @@ function wireControls() {
   });
   $('#btn-center-c').addEventListener('click', () => centerMiddleC(true));
 
+  /* 音色切换 + 采样预载（空闲时建音频实例后台加载，合成兜底可弹） */
+  renderTimbreSeg();
+  $$('[data-timbre]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.timbre = btn.dataset.timbre === 'synth' ? 'synth' : 'sample';
+      try { localStorage.setItem('obg_piano_timbre', state.timbre); } catch (e) {}
+      renderTimbreSeg();
+      ensureAudio().then((a) => {
+        if (a && a.setTimbre) try { a.setTimbre(state.timbre); } catch (e) {}
+        if (a && a.getSampleState) updateSampleProgress(a.getSampleState());
+      });
+    });
+  });
+  if (state.timbre === 'sample') {
+    const preload = () => { ensureAudio(); };
+    if ('requestIdleCallback' in window) requestIdleCallback(preload, { timeout: 2500 });
+    else setTimeout(preload, 900);
+  }
+
   /* 教学 */
   $('#btn-demo').addEventListener('click', () => {
     if (demo.playing) demoPause();
     else demoPlay();
   });
   $('#btn-demo-stop').addEventListener('click', () => demoStop(false));
-  $$('.p-seg-btn').forEach((btn) => {
+  $$('[data-speed]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      $$('.p-seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      $$('[data-speed]').forEach((b) => b.classList.toggle('active', b === btn));
       const wasPlaying = demo.playing;
       if (wasPlaying) demo.beat = demoBeatNow();
       state.speed = Number(btn.dataset.speed) || 1;
@@ -2030,9 +2299,18 @@ window.__pianoDebug = {
       tickLateMaxMs: Math.round(demo.tickLateMaxMs),
       visualQueue: visualQueue.length,
       columnsByState: byState,
+      particles: particles.length,
+      maxParticles: MAX_PARTICLES,
+      fxDrawMs: (() => {
+        if (!drawMsSamples.length) return null;
+        const s = [...drawMsSamples].sort((a, b) => a - b);
+        const q = (f) => +s[Math.min(s.length - 1, Math.floor(f * s.length))].toFixed(2);
+        return { n: s.length, p50: q(0.5), p95: q(0.95), max: +s[s.length - 1].toFixed(2) };
+      })(),
       voiceCount: audio && audio.voiceCount != null ? audio.voiceCount : null,
     };
   },
+  resetFxPerf() { drawMsSamples.length = 0; },
   columnCentre(midi) {
     const g = keyGeom.get(midi);
     return g ? g.x : null;
@@ -2054,5 +2332,6 @@ requestAnimationFrame(() => {
   sizeCanvas(true);
   computeKeyGeometry();
   updateVisibleRange();
+  prewarmFxSprites();
   document.documentElement.classList.add('piano-ready');
 });
