@@ -106,7 +106,7 @@ test('validateMapping：越界/未知/冲突检出，合法映射为空', () => 
 test('SCORE 结构：129 小节（严格逐音转录版）、双手、排序、动机', () => {
   assert.equal(SCORE.bars, 129);
   assert.equal(SCORE.totalBeats, 580, '引子 32 小节×6 拍 + 其余 97 小节×4 拍');
-  assert.equal(SCORE.notes.length, 2155, '严格转录音数 A514+B1257+C384');
+  assert.equal(SCORE.notes.length, 2161, '高清图复核版音数 A529+B1245+C387');
   assert.match(SCORE.keySignature, /Bb minor/);
   assert.equal(SCORE.tempo, 100, '主题基准速度照谱面 ♩=100');
   assert.equal(SCORE.pedalEvents.length, 0, '谱面无踏板标记，严格版不推断踏板');
