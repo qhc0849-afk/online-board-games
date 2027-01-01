@@ -9,8 +9,8 @@
 import {
   KEY_LAYOUT, PRESETS, SCORE, midiToName, nameToMidi,
   createFollowState, followAdvance,
-} from './piano-score.js?v=20270101d';
-import { createPianoAudio } from './piano-audio.js?v=20270101d';
+} from './piano-score.js?v=20270101e';
+import { createPianoAudio } from './piano-audio.js?v=20270101e';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -377,6 +377,8 @@ function normScore(raw) {
       hand: normHand(n.hand ?? n.side ?? n.staff) || (midi < 60 ? 'left' : 'right'),
       vel: clamp(Number.isFinite(vel) ? vel : 0.8, 0.05, 1),
       timing: Number(n.timing) || 0,
+      gate: clamp(Number(n.gate) || 1, 0.4, 1.05), // 停连：键保持比例（缺省全时值）
+      damp: clamp(Number(n.damp) || 0, 0, 0.75), // 停连：松键半制音深度
       bar: Number(n.bar ?? n.measure ?? NaN),
     });
   }
@@ -1761,14 +1763,14 @@ function demoScheduleTick() {
     if (note.start >= range.end || note.start > horizonBeat) break;
     demo.noteIdx++;
     if (state.hand !== 'both' && note.hand !== state.hand) continue;
-    const onBeat = note.start + (note.timing || 0); // rubato 微偏移
-    const offBeat = onBeat + note.dur;
+    const onBeat = note.start + (note.timing || 0); // rubato + 和弦展开微偏移
+    const offBeat = onBeat + note.dur * (note.gate ?? 1); // 停连 gate（视觉 off 同步）
     const onCtx = ctxTimeForBeat(onBeat);
     const offCtx = ctxTimeForBeat(offBeat);
     if (audio && audio.noteOn) {
       try {
         audio.noteOn(note.midi, note.vel, onCtx, 'demo');
-        audio.noteOff(note.midi, offCtx);
+        audio.noteOff(note.midi, offCtx, { damp: note.damp || 0 }); // 半制音，踏板下也出凹口
       } catch (e) {}
     }
     demo.scheduledNotes++;

@@ -7,7 +7,7 @@
 // 界面文案走 i18n.js 的 t(key)，语言切换时重渲染（字典由主代理维护）。
 
 import { registerDockPanel, openDockPanel, closeDockPanel } from './dock.js?v=20261219c';
-import { t, onLangChange, getLang } from './i18n.js?v=20270101d';
+import { t, onLangChange, getLang } from './i18n.js?v=20270101e';
 
 // 带占位符的文案：字典里写 {s} / {msg}，t(key, vars) 负责替换
 function tf(key, vars) { return t(key, vars); }

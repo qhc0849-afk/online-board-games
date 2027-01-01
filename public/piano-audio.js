@@ -50,7 +50,7 @@
 //   when 为 ctx.currentTime 时间轴上的绝对时间（秒），缺省为立即。
 // noteParams(midi, vel) 为纯函数，导出供测试断言参数单调性。
 
-import { midiToFreq } from './piano-score.js?v=20270101d';
+import { midiToFreq } from './piano-score.js?v=20270101e';
 
 const clamp01 = (v) => Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0));
 
@@ -62,9 +62,9 @@ export const SAMPLE_LAYOUT = {
   layers: ['pp', 'ff'],
   total: 52,
   chunks: [
-    { id: 'core-pp', file: './piano-samples-core-pp.js?v=20270101d', weight: 686596 },
-    { id: 'core-ff', file: './piano-samples-core-ff.js?v=20270101d', weight: 698036 },
-    { id: 'ext', file: './piano-samples-ext.js?v=20270101d', weight: 1262756 },
+    { id: 'core-pp', file: './piano-samples-core-pp.js?v=20270101e', weight: 686596 },
+    { id: 'core-ff', file: './piano-samples-core-ff.js?v=20270101e', weight: 698036 },
+    { id: 'ext', file: './piano-samples-ext.js?v=20270101e', weight: 1262756 },
   ],
 };
 const SAMPLE_TOTAL_WEIGHT = SAMPLE_LAYOUT.chunks.reduce((s, c) => s + c.weight, 0);
@@ -488,7 +488,9 @@ export function createPianoAudio(options = {}) {
     const fade = ctx.createGain();
     fade.gain.setValueAtTime(1, t0);
     fade.gain.setTargetAtTime(0.0001, t0 + Math.max(0.1, params.duration - 1.2), 0.25);
-    voiceGain.connect(filter);
+    const gateGain = ctx.createGain(); // 半制音（停连 damp）：松键时独立衰减，踏板下也生效
+    gateGain.gain.setValueAtTime(1, t0);
+    voiceGain.connect(gateGain); gateGain.connect(filter);
     filter.connect(fade); fade.connect(panner);
     panner.connect(dry);
     panner.connect(reverbSend);
@@ -528,7 +530,7 @@ export function createPianoAudio(options = {}) {
     noise.connect(bp); bp.connect(ng); ng.connect(panner);
     noise.start(t0); noise.stop(t0 + 0.12);
 
-    const voice = { midi, params, gain: voiceGain, oscs, sources: oscs, peak, heldByPedal: false,
+    const voice = { midi, params, gain: voiceGain, gateGain, oscs, sources: oscs, peak, heldByPedal: false,
       released: false, releaseAt: Infinity, startAt: t0, noteOffAt: Infinity,
       seq: voiceSeq++, tag: tag || null, noise };
     if (!voices.has(midi)) voices.set(midi, new Set());
@@ -583,7 +585,9 @@ export function createPianoAudio(options = {}) {
     const panner = typeof ctx.createStereoPanner === 'function'
       ? ctx.createStereoPanner() : ctx.createGain();
     if (panner.pan) panner.pan.value = params.pan * 0.6; // 采样本身立体声，声像减半
-    voiceGain.connect(filter);
+    const gateGain = ctx.createGain(); // 半制音（停连 damp），与合成同一语义
+    gateGain.gain.setValueAtTime(1, t0);
+    voiceGain.connect(gateGain); gateGain.connect(filter);
     filter.connect(panner);
     panner.connect(dry);
     panner.connect(reverbSend);
@@ -615,7 +619,7 @@ export function createPianoAudio(options = {}) {
     if (longest > 0.8) {
       voiceGain.gain.setTargetAtTime(0.0001, t0 + longest - 0.7, 0.22);
     }
-    const voice = { midi, params, gain: voiceGain, oscs: sources, sources, peak,
+    const voice = { midi, params, gain: voiceGain, gateGain, oscs: sources, sources, peak,
       heldByPedal: false, released: false, releaseAt: Infinity, startAt: t0,
       noteOffAt: Infinity, seq: voiceSeq++, tag: tag || null, noise: null,
       sampled: true };
@@ -636,7 +640,10 @@ export function createPianoAudio(options = {}) {
     return noteOnSynth(midi, vel, when, tag);
   }
 
-  function noteOff(midi, when) {
+  // opts.damp 0–0.75：半制音深度（示范停连层）。松键时刻起 gateGain
+  // 以 τ=60ms 衰减到 1-damp，即使踏板踩着也出脉冲凹口（满踏板下
+  // 只缩 gate 听不见）；damp 缺省/0 与旧版逐字一致，用户弹奏不带。
+  function noteOff(midi, when, opts) {
     const t = Math.max(when ?? ctx.currentTime, ctx.currentTime);
     const set = voices.get(midi);
     if (!set) return;
@@ -649,6 +656,13 @@ export function createPianoAudio(options = {}) {
     }
     if (!target) return;
     target.noteOffAt = t;
+    const damp = opts && Number.isFinite(opts.damp) ? Math.min(0.75, Math.max(0, opts.damp)) : 0;
+    if (damp > 0 && target.gateGain) {
+      const gg = target.gateGain.gain;
+      if (typeof gg.cancelScheduledValues === 'function') gg.cancelScheduledValues(t);
+      if (typeof gg.setValueAtTime === 'function') gg.setValueAtTime(1, t);
+      if (typeof gg.setTargetAtTime === 'function') gg.setTargetAtTime(1 - damp, t, 0.06);
+    }
     if (pedalDownAt(t)) target.heldByPedal = true; // 踏板下松键不衰减，等抬踏板统一释放
     else releaseVoice(target, t);
   }

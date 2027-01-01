@@ -420,6 +420,35 @@ test('演奏层示范：总时长/谱面速度标记/timing rubato/力度分层/
   assert.ok(spans.filter((s) => s[0] >= 388 && s[0] < 512).every((s) => s[1] <= 2),
     '高潮密集段半小节换踏板不糊');
   assert.ok(SCORE.notes.filter((n) => n.pedal).length > 2000, '绝大多数音在踏板下起音');
+  /* 停连 gate/damp：A 段不回归，B/C 角色分离（旋律连、内声部/低音脉冲） */
+  assert.ok(SCORE.notes.filter((n) => n.bar <= 58 || n.bar === 129)
+    .every((n) => n.gate === 1 && n.damp === 0), 'A 段与末小节 gate=1/damp=0');
+  assert.ok(SCORE.notes.every((n) => n.gate >= 0.4 && n.gate <= 1.05
+    && n.damp >= 0 && n.damp <= 0.75), 'gate/damp 钳制');
+  const med = (ns, k) => { const v = ns.map((n) => n[k]).sort((a, b) => a - b); return v[Math.floor(v.length / 2)]; };
+  const climax = SCORE.notes.filter((n) => n.bar >= 82 && n.bar <= 112);
+  const climaxTop = [...groups.values()].flatMap((g) => {
+    const rh = g.filter((n) => n.hand === 'R' && n.bar >= 82 && n.bar <= 112)
+      .sort((a, b) => b.midi - a.midi);
+    return rh.length ? [rh[0]] : [];
+  });
+  assert.ok(med(climaxTop, 'gate') >= 0.98 && med(climaxTop, 'damp') === 0,
+    '高潮旋律连奏 gate≈1/damp=0');
+  assert.ok(med(climax.filter((n) => n.hand === 'L' && n.dur <= 0.5), 'gate') <= 0.7
+    && med(climax.filter((n) => n.hand === 'L' && n.dur <= 0.5), 'damp') >= 0.5,
+    '高潮低音短促脉冲 gate 短/damp 深');
+  assert.ok(med(SCORE.notes.filter((n) => n.bar >= 113 && n.bar <= 120), 'damp')
+    < med(climax, 'damp'), '尾声前段比高潮更连（damp 更浅）');
+  // 和弦展开：B/C 同组 timing 随音高递增（低→高快速琶音）
+  let staggerOk = 0, staggerTot = 0;
+  for (const g of groups.values()) {
+    if (g.length < 3 || g[0].bar < 59 || g[0].bar >= 129) continue;
+    const s = [...g].sort((a, b) => a.midi - b.midi);
+    staggerTot++;
+    if (s.at(-1).timing >= s[0].timing) staggerOk++;
+  }
+  assert.ok(staggerTot > 100 && staggerOk / staggerTot > 0.9,
+    `和弦展开低→高 ${staggerOk}/${staggerTot}`);
   const frac = (f) => SCORE.notes.filter(f).length / SCORE.notes.length;
   assert.ok(frac((n) => n.midi >= 84) > 0.08, '高音区占比');
   assert.ok(frac((n) => n.midi < 48) > 0.08, '低音区占比');
@@ -528,6 +557,14 @@ test('音频调度：踏板分来源时间轴，noteOff 按发声时刻踏板状
   audio.clearPedalSchedule('demo');
   ctx.currentTime = 6;
   assert.equal(audio.pedalDown, false);
+  // 停连 damp：踏板下松键不释放但半制音衰减，缺省 damp=0 旧语义
+  audio.setPedal(true, 6, 'demo');
+  audio.noteOn(62, 0.9, 6, 'demo');
+  audio.noteOff(62, 6.4, { damp: 0.6 });
+  assert.equal(audio.voiceCount, 1, '踏板下 damp 不释放声部');
+  ctx.currentTime = 6.6;
+  audio.setPedal(false, 6.6, 'demo');
+  assert.equal(audio.voiceCount, 0, '抬踏板统一释放 damp 声部');
 });
 
 test('音频调度：声部上限偷最旧，noteParams 缓存', () => {

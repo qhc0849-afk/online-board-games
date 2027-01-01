@@ -2683,6 +2683,21 @@ const SECTIONS = [
  *  6. B→C 拼接空洞：B54 尾休止与 C1 首休止叠加成 2.82s 空洞
  *     （录音无此间隙），tempoMap 在纯休止拍 509–513.5 压缩时间
  *     （见 buildTempoMap），拍域/跟弹/seek/进度不变。
+ * 2027-01-01 深夜停连层（用户结合 songscription 在线钢琴卷帘：
+ * Played 模式亮色主体+深色踏板延长段、和弦快速琶音错开、左手
+ * 八分脉动连奏、呼吸只在攻击密度骤降处；录音量化见
+ * proactivity/20270101-piano-articulation/）：
+ *  7. gate（键保持比例，offBeat=start+timing+dur*gate）+ damp
+ *     （松键时半制音深度，踏板下也生效——审计实算满踏板下只缩
+ *     gate 仅 7/2187 音判定改变、等于听不见，必须 damp 分角色
+ *     阻尼）：旋律 gate≈1/damp 0 连奏跨小节，内声部/ostinato
+ *     gate 0.62–0.88 + damp 0.3–0.6 出脉冲凹口（录音高潮谷值
+ *     −8.7dB、低音带 −11.4dB、从不静默），低音高潮最短促、
+ *     高八度段踩住（录音低音带衰减比旋律慢 3 倍），尾声最连。
+ *     A 段与末小节 gate=1/damp=0 不回归；谱面音符/跟弹不变。
+ *  8. 和弦展开：同起音组按音高低→高微错开（每音 +0.005 拍、
+ *     封顶 0.02 拍，约 3–11ms 快速琶音，非绝对齐奏），叠加在
+ *     rubato timing 上且不破同手单调（组间距 ≥0.125 拍）。
  * 全部由音符数据确定性生成，无随机数。 */
 
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
@@ -2796,7 +2811,7 @@ function buildScore() {
   }
   const totalBeats = 580;
   const notes = STRICT_NOTES.map(([start, midi, dur, hand, vel, bar]) => ({
-    midi, start, dur, hand, vel, bar, timing: 0, pedal: false,
+    midi, start, dur, hand, vel, bar, timing: 0, pedal: false, gate: 1, damp: 0,
   }));
 
   // 同 start 分组判角色：右手最高音=旋律、其余右手=内声部、
@@ -2813,6 +2828,10 @@ function buildScore() {
     const roleOf = new Map();
     rh.forEach((n, i) => roleOf.set(n, i === 0 ? 'melody' : 'innerR'));
     lh.forEach((n, i) => roleOf.set(n, i === 0 ? 'bass' : 'innerL'));
+    // 和弦展开次序：同组低→高依次落键（快速琶音，见停连层注释 8）
+    const staggerOf = new Map();
+    [...group].sort((a, b) => a.midi - b.midi)
+      .forEach((n, i) => staggerOf.set(n, Math.min(i * 0.005, 0.02)));
 
     for (const n of group) {
       const role = roleOf.get(n);
@@ -2885,7 +2904,30 @@ function buildScore() {
         timing += 0.018 * ((n.bar - 122) / 6) ** 2; // 尾声渐慢收束（录音约 93–95 含渐慢）
       }
       if (n.bar === 129) timing = 0.03 + (n.hand === 'R' ? -0.003 : 0.003); // 末和弦收束
+      if (n.bar >= 59 && n.bar < 129) timing += staggerOf.get(n); // B/C 和弦展开
       n.timing = roundTo(clamp(timing, -0.06, 0.06), 4);
+
+      /* ---- 停连 gate/damp（B/C 分段分角色，A 段不回归） ---- */
+      if (n.bar >= 59 && n.bar < 129) {
+        // [gate, damp]：旋律连奏、内声部/ostinato 脉冲、低音分段
+        const ART = n.bar <= 65 ? { melody: [0.98, 0], innerR: [0.88, 0.25], bass: [0.95, 0.15], innerL: [0.85, 0.3] }
+          : n.bar <= 81 ? { melody: [0.82, 0.2], innerR: [0.7, 0.55], bass: [0.97, 0.1], innerL: [0.68, 0.55] }
+            : n.bar <= 112 ? { melody: [1.0, 0], innerR: [0.68, 0.55], bass: [0.58, 0.6], innerL: [0.62, 0.6] }
+              : n.bar <= 120 ? { melody: [1.02, 0], innerR: [0.92, 0.18], bass: [0.85, 0.22], innerL: [0.88, 0.25] }
+                : { melody: [0.98, 0], innerR: [0.82, 0.35], bass: [0.72, 0.45], innerL: [0.74, 0.45] };
+        let [gate, damp] = ART[role];
+        if (n.dur >= 2) { gate = Math.max(gate, 0.92); damp *= 0.5; } // 长音站得住
+        else if (n.dur >= 1) { gate = Math.max(gate, 0.85); damp *= 0.7; }
+        else if (n.dur <= 0.125) { gate = Math.max(gate, 0.9); damp = Math.min(damp, 0.2); } // 装饰音轻带过不掐
+        // 呼吸点（攻击密度骤降/乐句尾：桥末、高八度尾、高潮尾、
+        // 尾声 120/127 后）：句尾音收一收，余响桥接不静默
+        if ([65, 81, 112, 120, 127].includes(n.bar)
+          && start + n.dur >= barStartBeat[n.bar] - 1e-6) {
+          gate *= 0.8; damp = Math.min(0.75, damp + 0.3);
+        }
+        n.gate = roundTo(clamp(gate, 0.4, 1.05), 3);
+        n.damp = roundTo(clamp(damp, 0, 0.75), 3);
+      }
     }
     for (const n of group) {
       const repKey = n.hand + n.midi;
