@@ -25,18 +25,20 @@ export const isBlackKey = (midi) => BLACK_PC.has(((midi % 12) + 12) % 12);
 export const WF_RANGE = { lo: 21, hi: 108 };
 
 // 显示块长（Played 形态，分角色）：参考卷帘的块高是演奏门控，
-// 不是谱面时值的统一拉长——旋律短音约 1–1.2 拍，内声部/高 damp
-// 短音只有 0.22–0.3 拍，81 小节一类同音八分 ostinato 是
-// 0.13 拍细线（指法悬在线上方），左手四分重复和弦约 0.62 拍
-// 短块列，长音不变。旧版把所有 dur<1 拉到 0.95–1.15 拍，
-// 八分比四分还长、同音裁剪后叠成粗虚线柱（2027-01-02 三图
-// 对照根因）。发声/gate 不受影响，键盘亮键仍按 gate。
+// 不是谱面时值的统一拉长——旋律八分约 0.85 拍，内声部/高 damp
+// 八分约 0.38 拍（尾声 113+ 稀疏段 0.26），同音重复 ostinato
+// （81 高 damp、82–88 顶声部和弦组、122–128 十六/三十二分）
+// 是 0.07 拍细线（参考 2–4px，指法悬在线上方），左手四分重复
+// 和弦约 0.55 拍短块列，长音不变。旧版把所有 dur<1 拉到
+// 0.95–1.15 拍，八分比四分还长、同音裁剪后叠成粗虚线柱
+// （2027-01-02 三图对照根因；同日 356 拍后审计再细化分角色
+// 块长与指法锁定）。发声/gate 不受影响，键盘亮键仍按 gate。
 export function displayDur(dur) {
   return dur < 1 ? Math.min(1.15, Math.max(0.95, dur * 2.2)) : dur;
 }
 
 export const WF_BLOCK_W = { white: 0.82, black: 0.50 }; // ×whiteW，照参考卷帘量测收窄
-export const WF_THIN_DUR = 0.13;
+export const WF_THIN_DUR = 0.07; // 356拍后审计：0.13→0.07，贴参考 2–4px 细线
 
 // 每拍像素：基准 ppb≈whiteW×3.3（钳 36–96，参考卷帘
 // ppb/whiteW≈3.5），再受 fallH 约束把一屏压到约 7.6–9.5 拍
@@ -58,19 +60,29 @@ export function fingerFontSize(whiteW) {
 }
 
 /* 分角色显示时值：返回 Map note -> { dur, thin, role }。
- * 判定顺序（先到先得）：
- * 1. thin：同手同音间距 ≤0.55、连续 run≥3、dur≤0.5 且
- *    damp≥0.2（门控短）→ 0.13 拍细线。81 小节 40 音全中，
- *    59–60 锚点 0 中（单测锁定）。damp<0.2 的同型重复
- *    （高潮/尾声顶声部，gate 长）不压成细线，走 repeat-short。
- * 2. repeat-short：同型重复但门控长 → 0.42 拍短块。
- * 3. repeat-chord：左手 ≥3 音四分和弦、下一左手起音 ≤1.05 拍
- *    （77–79 小节），或左手同音四分重复 run≥2 → 0.62 拍，
+ * 判定顺序（先到先得，2027-01-02 356 拍后审计版）：
+ * 1. thin 0.07 拍：同手同音间距 ≤0.55、连续 run≥3、dur≤0.5 的
+ *    重复 run，且（damp≥0.2 或 dur≤0.25 或同起音组≥2 音）。
+ *    右手 run 整组判定——96 小节 65 单/双音交替、106 小节 87
+ *    内/顶交替的同音块长跳变由此统一为细线；82–88 顶声部
+ *    （damp=0 但在和弦组内）与 122–128 十六/三十二分
+ *    （dur≤0.25）全细线。左手逐音判定，且同起音组条款只在
+ *    尾声前（bar<113）生效——113 左手重复和弦组 damp 低、
+ *    dur0.5，保持 repeat-short 零细线（尾声稀疏形态），
+ *    114 仅 dur0.25 的十六分本身细线。59–60 锚点无此 run，
+ *    零细线不回归。
+ * 2. repeat-short 0.42 拍：重复 run 不满足 thin 条件者——
+ *    单音旋律重复（同起音组 1 音、damp<0.2、dur>0.25）与
+ *    尾声左手重复和弦。
+ * 3. repeat-chord 0.55 拍：左手 ≥3 音四分和弦、下一左手起音
+ *    ≤1.05 拍（77–79 小节），或左手同音四分重复 run≥2，
  *    呈短块列不粘连成长柱。
- * 4. 高 damp（≥0.45）内声部：八分 0.26、四分 0.55、
- *    更长 ×0.75。
- * 5. 旋律（右手同起音组最高音）短音延长到 0.95–1.2 拍；
- *    其余短音（内声部/左手伴奏）0.38–0.45 拍。
+ * 4. 高 damp（≥0.45）内声部：八分 0.38 拍（74–94 内声部；
+ *    bar≥113 尾声稀疏段 0.26）、四分 0.55、更长 ×0.75。
+ * 5. 旋律（右手同起音组最高音）八分延长封顶 0.85 拍
+ *    （旧 1.05）；装饰音（dur<0.4）≤同手下一音间距×0.9
+ *    封顶，十六分/三连音/倚音不与下一音重叠；其余短音
+ *    （内声部/左手伴奏）左 0.45/右 0.38，bar≥113 一律 0.26。
  * 6. 长音不变。 */
 export function classifyDisplayNotes(notes) {
   const list = notes || [];
@@ -81,11 +93,18 @@ export function classifyDisplayNotes(notes) {
     if (!groupOf.has(k)) groupOf.set(k, []);
     groupOf.get(k).push(n);
   }
-  const leftStarts = [...new Set(list.filter((n) => hand(n) === 'left').map((n) => n.start))]
-    .sort((a, b) => a - b);
-  const nextLeft = new Map(leftStarts.map((s, i) => [s, leftStarts[i + 1]]));
+  const startsOf = { left: [], right: [] };
+  for (const h of ['left', 'right']) {
+    startsOf[h] = [...new Set(list.filter((n) => hand(n) === h).map((n) => n.start))]
+      .sort((a, b) => a - b);
+  }
+  const nextStart = { left: new Map(), right: new Map() };
+  for (const h of ['left', 'right']) {
+    startsOf[h].forEach((s, i) => nextStart[h].set(s, startsOf[h][i + 1]));
+  }
+  const nextLeft = nextStart.left;
 
-  const repeatRun = new Set();
+  const repeatRuns = [];
   const repeatChord = new Set();
   const byPitch = new Map();
   for (const n of list) {
@@ -96,7 +115,7 @@ export function classifyDisplayNotes(notes) {
   for (const arr of byPitch.values()) {
     const sorted = [...arr].sort((a, b) => a.start - b.start);
     let run = [sorted[0]];
-    const flush = (set, minRun, ok) => {
+    const flushChord = (set, minRun, ok) => {
       if (run.length >= minRun && run.every(ok)) run.forEach((n) => set.add(n));
     };
     for (let i = 1; i <= sorted.length; i++) {
@@ -106,7 +125,7 @@ export function classifyDisplayNotes(notes) {
       if (cur && gap <= 0.55 && cur.dur <= 0.5 && prev.dur <= 0.5) {
         run.push(cur);
       } else {
-        flush(repeatRun, 3, () => true);
+        if (run.length >= 3) repeatRuns.push(run);
         run = cur ? [cur] : [];
       }
     }
@@ -121,7 +140,7 @@ export function classifyDisplayNotes(notes) {
       if (cur && gap >= 0.9 && gap <= 1.1 && chordOk(cur) && chordOk(prev)) {
         run.push(cur);
       } else {
-        flush(repeatChord, 2, chordOk);
+        flushChord(repeatChord, 2, chordOk);
         run = cur ? [cur] : [];
       }
     }
@@ -133,18 +152,31 @@ export function classifyDisplayNotes(notes) {
     if (g.length >= 3 && gap <= 1.05) repeatChord.add(n);
   }
 
+  // thin / repeat-short 分流：右手 run 整组、左手逐音（见上注）
+  const thinSet = new Set();
+  const repeatShortSet = new Set();
+  const thinQual = (n) => (n.damp ?? 0) >= 0.2 || n.dur <= 0.25
+    || ((groupOf.get(hand(n) + '@' + n.start) || []).length >= 2 && (n.bar ?? 0) < 113);
+  for (const run of repeatRuns) {
+    if (hand(run[0]) === 'right' && run.some(thinQual)) {
+      run.forEach((n) => thinSet.add(n));
+    } else {
+      run.forEach((n) => (thinQual(n) ? thinSet : repeatShortSet).add(n));
+    }
+  }
+
   const out = new Map();
   for (const n of list) {
     const damp = n.damp ?? 0;
     let dur; let role; let thin = false;
-    if (repeatRun.has(n) && damp >= 0.2) {
+    if (thinSet.has(n)) {
       dur = WF_THIN_DUR; role = 'thin'; thin = true;
-    } else if (repeatRun.has(n)) {
+    } else if (repeatShortSet.has(n)) {
       dur = 0.42; role = 'repeat-short';
     } else if (repeatChord.has(n)) {
-      dur = 0.62; role = 'repeat-chord';
+      dur = 0.55; role = 'repeat-chord';
     } else if (damp >= 0.45 && n.dur <= 0.5) {
-      dur = 0.26; role = 'inner-short';
+      dur = (n.bar ?? 0) >= 113 ? 0.26 : 0.38; role = 'inner-short';
     } else if (damp >= 0.45 && n.dur <= 1) {
       dur = 0.55; role = 'inner-short';
     } else if (damp >= 0.45) {
@@ -153,11 +185,14 @@ export function classifyDisplayNotes(notes) {
       const g = groupOf.get(hand(n) + '@' + n.start) || [n];
       const isTop = hand(n) === 'right' && n.midi === Math.max(...g.map((x) => x.midi));
       if (isTop && n.dur >= 0.4) {
-        dur = Math.min(1.2, Math.max(0.95, n.dur * 2.1)); role = 'melody';
+        dur = Math.min(0.85, Math.max(0.68, n.dur * 1.7)); role = 'melody';
       } else if (isTop) {
         dur = Math.min(0.6, Math.max(0.3, n.dur * 1.6)); role = 'ornament';
+        const gap = (nextStart[hand(n)].get(n.start) ?? Infinity) - n.start;
+        if (Number.isFinite(gap)) dur = Math.round(Math.min(dur, gap * 0.9) * 10000) / 10000;
       } else {
-        dur = hand(n) === 'left' ? 0.45 : 0.38; role = 'accomp-short';
+        dur = (n.bar ?? 0) >= 113 ? 0.26 : hand(n) === 'left' ? 0.45 : 0.38;
+        role = 'accomp-short';
       }
     } else {
       dur = n.dur; role = 'long';
@@ -188,6 +223,10 @@ const FINGER_ANCHOR = { // 59–60 锚点按参考卷帘截图逐音校准
 };
 export function computeFingerings(notes) {
   const out = new Map();
+  const anchorOf = (n, hand) => {
+    const off = n.bar >= 59 ? n.start - (296 + (n.bar - 59) * 4) : -1;
+    return FINGER_ANCHOR[`${n.bar}:${off}:${n.midi}:${hand}`];
+  };
   for (const hand of ['L', 'R']) {
     const mine = (notes || [])
       .filter((n) => handOf(n) === hand)
@@ -244,12 +283,49 @@ export function computeFingerings(notes) {
       const over = fingers[fingers.length - 1] - 5;
       if (over > 0) fingers = fingers.map((f) => Math.max(1, f - over));
       group.forEach((n, k) => {
-        const off = n.bar >= 59 ? n.start - (296 + (n.bar - 59) * 4) : -1;
-        const ov = FINGER_ANCHOR[`${n.bar}:${off}:${n.midi}:${hand}`];
+        const ov = anchorOf(n, hand);
         out.set(n, ov || Math.min(5, Math.max(1, fingers[k])));
       });
       lastStart = group[0].start;
       lastSingleU = group.length === 1 ? us[0] : null;
+      i = j;
+    }
+  }
+  /* 同音重复指法锁定（2027-01-02 356 拍后审计）：同手同音连续
+   * 重复（相邻间距 ≤1 拍成链）沿用链首指法，重复柱上指法数字
+   * 不跳变（如 106 小节 87 顶声部）；FINGER_ANCHOR 锚点音不被
+   * 锁定覆盖、且成为后续链的指法基准（59–60 锚点不变）。
+   * 守卫：锁定结果若破坏同起音组内指法单调（右手音高升指升、
+   * 左手反之，如 96 小节 65 首现单音 1 指后入和弦），整组回退
+   * 原推算并以回退值重置链，避免不可能的交叉指法。 */
+  for (const hand of ['L', 'R']) {
+    const mine = (notes || [])
+      .filter((n) => handOf(n) === hand)
+      .sort((a, b) => a.start - b.start || a.midi - b.midi);
+    const lastByMidi = new Map(); // midi -> { start, finger } 链基准
+    let i = 0;
+    while (i < mine.length) {
+      let j = i + 1;
+      while (j < mine.length && Math.abs(mine[j].start - mine[i].start) < 1e-3) j++;
+      const group = mine.slice(i, j); // 已按 midi 升序
+      const proposed = group.map((n) => {
+        const prev = lastByMidi.get(n.midi);
+        if (prev && n.start - prev.start <= 1 + 1e-9 && !anchorOf(n, hand)) {
+          return prev.finger;
+        }
+        return out.get(n);
+      });
+      let monotonic = true;
+      for (let k = 1; k < group.length; k++) {
+        if (group[k].midi === group[k - 1].midi) continue;
+        if (hand === 'R' ? proposed[k] < proposed[k - 1]
+          : proposed[k] > proposed[k - 1]) monotonic = false;
+      }
+      group.forEach((n, k) => {
+        const finger = monotonic ? proposed[k] : out.get(n);
+        out.set(n, finger);
+        lastByMidi.set(n.midi, { start: n.start, finger });
+      });
       i = j;
     }
   }
