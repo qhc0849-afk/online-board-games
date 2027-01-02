@@ -115,7 +115,7 @@ test('validateMapping：越界/未知/冲突检出，合法映射为空', () => 
 test('SCORE 结构：129 小节（严格逐音转录版）、双手、排序、动机', async () => {
   assert.equal(SCORE.bars, 129);
   assert.equal(SCORE.totalBeats, 580, '引子 32 小节×6 拍 + 其余 97 小节×4 拍');
-  assert.equal(SCORE.notes.length, 2208, '2027-01-02 356拍后审计版音数（2205+79/108补音+111双音净+3）');
+  assert.equal(SCORE.notes.length, 2207, '2027-01-02 378–510审计版音数（2208+106/110/108改音高−108@2删92净−1）');
   assert.match(SCORE.keySignature, /Bb minor/);
   assert.equal(SCORE.tempo, 100, '主题基准速度照谱面 ♩=100');
   assert.ok(SCORE.pedalEvents.length > 300, '演奏层踏板事件非空');
@@ -126,8 +126,17 @@ test('SCORE 结构：129 小节（严格逐音转录版）、双手、排序、�
   const notesHash = createHash('sha256')
     .update(JSON.stringify(SCORE.notes.map((n) => [n.midi, n.start, n.dur, n.hand, n.bar])))
     .digest('hex');
-  assert.equal(notesHash, 'c7029f76c19fb64177e3266e7b50abb58b0f5cd66a695a8c09be284b41b4e396',
-    '谱面音符与2027-01-02 356拍后审计版逐音一致');
+  assert.equal(notesHash, 'b2f36822a98c75198b0446a3a24ceec186fbd44e79838d4c3d3e7a2cb7763e18',
+    '谱面音符与2027-01-02 378–510审计版逐音一致');
+  // 378–510 段外逐音不变：编码+演奏层（vel/timing/gate/damp）哈希锁定
+  const outside378 = SCORE.notes.filter((n) => n.start < 378 || n.start >= 510);
+  assert.equal(outside378.length, 1206, '378–510段外音数不变');
+  assert.equal(createHash('sha256')
+    .update(JSON.stringify(outside378.map((n) => [n.midi, n.start, n.dur, n.hand, n.bar,
+      n.vel, n.timing, n.gate, n.damp])))
+    .digest('hex'),
+  'db52f66993345dc5e807e3188172d8a17ecff307968c5ad6ce8d21bd281b70b5',
+  '378–510段外逐音哈希不变（与h版对照）');
   // 356 拍前编码不动：音数与哈希抽查锁定（本轮五处改动均 ≥379.5 拍）
   const pre356 = SCORE.notes.filter((n) => n.start < 356);
   assert.equal(pre356.length, 717, '356拍前音数不变');
@@ -233,7 +242,10 @@ test('SCORE 结构：129 小节（严格逐音转录版）、双手、排序、�
   // 79@3.5 恢复75、108@2.5 补90、107@2 长和弦80/85（连音跨108@0
   // 同一合并音 dur3）、111@2 双音77/82、112@0.5 下音77
   assert.deepEqual(rhAtBeat(379.5).map((n) => [n.midi, n.dur]), [[75, 0.5]], '79@3.5 恢复右手75');
-  assert.deepEqual(rhAtBeat(494.5).map((n) => [n.midi, n.dur]), [[90, 0.5]], '108@2.5 补右手90');
+  assert.deepEqual(rhAtBeat(494.5).map((n) => [n.midi, n.dur]), [[92, 0.5]], '108@2.5 单音确证92');
+  assert.deepEqual(rhAtBeat(487).map((n) => n.midi), [82, 87, 92], '106@3 顶音确证92非90');
+  assert.deepEqual(rhAtBeat(494).map((n) => n.midi), [87], '108@2 删92只剩87');
+  assert.deepEqual(rhAtBeat(503).map((n) => n.midi), [82, 87, 92], '110@3 顶音确证92非90');
   assert.deepEqual(rhAtBeat(490).map((n) => [n.midi, n.dur]), [[80, 3], [85, 3]],
     '107@2 长和弦80/85非82/87，连音段108@0同音');
   assert.deepEqual(rhAtBeat(506).map((n) => n.midi), [77, 82], '111@2 双音77/82非单音75');
@@ -242,7 +254,7 @@ test('SCORE 结构：129 小节（严格逐音转录版）、双手、排序、�
   const [inner77, top82] = rhAtBeat(506);
   assert.ok(inner77.damp > top82.damp && inner77.gate < top82.gate, '111@2 77内/82顶分层');
   assert.equal(rhAtBeat(379.5)[0].vel, 0.62, '79补音75 vel 0.62 随顶声部层不尖出');
-  assert.equal(rhAtBeat(494.5)[0].vel, 0.54, '108补音90 vel 0.54 轻带过');
+  assert.equal(rhAtBeat(494.5)[0].vel, 0.74, '108@2.5 峰值92 vel 0.74（378–510层）');
 });
 
 test('follow 跟弹：对/错/和弦部分/完成/手过滤', () => {
@@ -307,7 +319,10 @@ test('follow 跟弹：对/错/和弦部分/完成/手过滤', () => {
   // 跟弹目标随 356 拍后审计同步
   assert.deepEqual(groupAt(379.5), [75], '跟弹79@3.5恢复75');
   assert.deepEqual(groupAt(490), [80, 85], '跟弹107@2为80/85');
-  assert.deepEqual(groupAt(494.5), [90], '跟弹108@2.5补90');
+  assert.deepEqual(groupAt(494.5), [92], '跟弹108@2.5确证92');
+  assert.deepEqual(groupAt(487), [82, 87, 92], '跟弹106@3含确证92');
+  assert.deepEqual(groupAt(494), [87], '跟弹108@2删92');
+  assert.deepEqual(groupAt(503), [82, 87, 92], '跟弹110@3含确证92');
   assert.deepEqual(groupAt(506), [77, 82], '跟弹111@2双音77/82');
   assert.deepEqual(groupAt(508.5), [77, 82], '跟弹112@0.5为77/82');
 });
@@ -521,15 +536,14 @@ test('演奏层示范：总时长/谱面速度标记/timing rubato/力度分层/
     `项目2修正：高潮内声部 75–78 封顶退后（中位 ${medOf(innerNotes(82, 104, 75, 78))}，旧 0.89 盖顶）`);
   // 105–111 双层：顶 87≈0.60、82 层 0.78–0.82、峰值封顶 0.80
   const top87 = topNotes(105, 111).filter((n) => n.midi === 87);
-  assert.ok(top87.every((n) => n.vel >= 0.60 && n.vel <= 0.64),
-    `项目2修正：105–111 顶 87 抬回 0.60（旧 0.45 vs 内 82 的 0.84）`);
+  assert.ok(top87.every((n) => n.vel >= 0.62 && n.vel <= 0.67),
+    `378–510层：105–111 顶 87→0.64±轮廓（旧 0.60、内 82 的 0.68 三层收窄）`);
   assert.ok(SCORE.notes.filter((n) => n.bar >= 105 && n.bar <= 111 && n.hand === 'R' && n.midi === 82)
     .filter((n) => n.vel > 0.5).every((n) => n.vel >= 0.6 && n.vel <= 0.70),
   '项目2修正：105–111 内声部 82 层封顶 0.70 双层保留');
-  assert.ok(SCORE.notes.filter((n) => n.bar >= 105 && n.bar <= 111 && n.midi >= 89
-    && n.start !== 494.5)
-    .every((n) => n.vel >= 0.68 && n.vel <= 0.72),
-  '项目2修正：105–111 峰值 89–92 抬回 0.68–0.71（108 补 90 除外 0.54）');
+  assert.ok(SCORE.notes.filter((n) => n.bar >= 105 && n.bar <= 111 && n.midi >= 89)
+    .every((n) => n.vel >= 0.70 && n.vel <= 0.74),
+  '378–510层：105–111 峰值 89→0.70/92→0.74（含108@2.5确证92）');
   // 项目2全局护栏逐组：65–81 顶≥内+0.03、82–104 顶≥内+0.02 内≤0.72、
   // 105–111 顶≥内−0.10 内≤0.70、82–112 低音≤0.68、112 顶 0.72 消断崖
   for (const g of groups.values()) {
@@ -558,9 +572,57 @@ test('演奏层示范：总时长/谱面速度标记/timing rubato/力度分层/
     .every((n) => n.vel <= 0.72), '112 顶 0.72 消 0.95 断崖');
   const ostVels = SCORE.notes.filter((n) => n.bar >= 89 && n.bar <= 104 && n.hand === 'L')
     .map((n) => n.vel).sort((a, b) => a - b);
-  assert.ok(ostVels[Math.floor(ostVels.length / 2)] >= 0.58
-    && ostVels[Math.floor(ostVels.length / 2)] <= 0.62,
-  `89–104 ostinato 中位 ${ostVels[Math.floor(ostVels.length / 2)]}（旧 0.71）`);
+  assert.ok(ostVels[Math.floor(ostVels.length / 2)] >= 0.62
+    && ostVels[Math.floor(ostVels.length / 2)] <= 0.65,
+  `89–104 ostinato 中位 ${ostVels[Math.floor(ostVels.length / 2)]}（项目2层0.62+378–510 RMS补偿0.04、护栏封顶）`);
+  /* 378–510 层专项（79@2–112@2，段外哈希见 SCORE 结构例） */
+  const in378 = SCORE.notes.filter((n) => n.start >= 378 && n.start < 510);
+  const rhTopAt = (st) => in378.filter((n) => n.start === st && n.hand === 'R')
+    .sort((a, b) => b.midi - a.midi)[0];
+  assert.equal(rhTopAt(378).vel, 0.68, '79@2 尖峰0.764→0.68');
+  assert.ok(in378.filter((n) => n.bar === 81).every((n) => n.timing <= 0.02),
+    '81 timing钳≤+0.02');
+  assert.ok(in378.filter((n) => n.bar === 81 && n.hand === 'R' && (n.midi === 63 || n.midi === 65))
+    .every((n) => n.vel >= 0.58 && n.vel <= 0.62), '81顶63/65→0.60±呼吸轮廓');
+  const lowTops8288 = [...groups.values()].flatMap((g) => {
+    const rh = g.filter((n) => n.hand === 'R').sort((a, b) => b.midi - a.midi);
+    return rh.length && g[0].bar >= 82 && g[0].bar <= 88 ? [rh[0]] : [];
+  });
+  assert.ok(lowTops8288.every((n) => n.midi <= 68 && n.vel <= 0.68
+    && n.gate <= 0.78 && n.damp >= 0.34 && n.damp <= 0.44),
+  '82–88低顶音去砸 vel≤0.68/gate≤0.78/damp0.34–0.44（旧vel中位0.736/gate1/damp0）');
+  assert.ok(medOf(lowTops8288) >= 0.58 && medOf(lowTops8288) <= 0.65,
+    `82–88低顶音vel中位${medOf(lowTops8288)}`);
+  const lowTops89104 = [...groups.values()].flatMap((g) => {
+    const rh = g.filter((n) => n.hand === 'R').sort((a, b) => b.midi - a.midi);
+    return rh.length && g[0].bar >= 89 && g[0].bar <= 104 && rh[0].midi <= 68 ? [rh[0]] : [];
+  });
+  assert.ok(lowTops89104.length === 48 && lowTops89104.every((n) => n.vel <= 0.68
+    && n.gate <= 0.78 && n.damp <= 0.44), '89–104低顶音组同样压');
+  assert.ok(in378.filter((n) => n.bar >= 89 && n.bar <= 104 && n.hand === 'R'
+    && (n.midi === 77 || n.midi === 78)).every((n) => n.vel <= 0.72),
+  '89–104真顶77/78不抬（顶层≤0.66、内层封顶0.72）');
+  assert.ok(in378.filter((n) => n.bar >= 105).every((n) => Math.abs(n.timing) <= 0.03),
+    '105–112 timing钳±0.03');
+  assert.ok(in378.filter((n) => n.bar >= 105 && n.bar <= 112 && n.hand === 'R' && n.midi === 82)
+    .every((n) => n.vel <= 0.70), '105–112内82→0.68±轮廓封顶0.70');
+  for (const g of groups.values()) {
+    const st = g[0].start; const bar = g[0].bar;
+    if (st < 378 || st >= 510 || bar < 82) continue;
+    const rh = g.filter((n) => n.hand === 'R').sort((a, b) => b.midi - a.midi);
+    const lh = g.filter((n) => n.hand === 'L').sort((a, b) => a.midi - b.midi);
+    if (lh.length > 1) assert.ok(Math.max(...lh.slice(1).map((n) => n.vel)) <= 0.64,
+      `innerL封顶0.64 @${st}`);
+    if (rh.length && lh.length) assert.ok(lh[0].vel <= rh[0].vel - 0.03 + 1e-9,
+      `bass≤顶−0.03 @${st}`);
+    for (const n of g.filter((x) => x.dur <= 1)) {
+      const boundary = Math.ceil((st + 0.01) / 2) * 2;
+      if (boundary - st <= n.dur) {
+        assert.ok(st + n.timing + n.dur * n.gate <= boundary - 0.01 + 1e-9,
+          `offBeat不落踏板边界后 @${st} midi${n.midi}`);
+      }
+    }
+  }
   /* E7 soundMidi：仅 63–64 右手 >68 发声降四度 8 音，谱面
      midi/跟弹目标不变；范围外 soundMidi 恒等于 midi。 */
   const soundDiffs = SCORE.notes.filter((n) => n.soundMidi !== n.midi);
@@ -670,11 +732,12 @@ test('演奏层示范：总时长/谱面速度标记/timing rubato/力度分层/
       .sort((a, b) => b.midi - a.midi);
     return rh.length ? [rh[0]] : [];
   });
-  assert.ok(med(climaxTop, 'gate') >= 0.98 && med(climaxTop, 'damp') === 0,
-    '高潮旋律连奏 gate≈1/damp=0');
-  assert.ok(med(climax.filter((n) => n.hand === 'L' && n.dur <= 0.5), 'gate') <= 0.7
-    && med(climax.filter((n) => n.hand === 'L' && n.dur <= 0.5), 'damp') >= 0.5,
-    '高潮低音短促脉冲 gate 短/damp 深');
+  assert.ok(med(climaxTop, 'gate') >= 0.75 && med(climaxTop, 'gate') <= 0.85
+    && med(climaxTop, 'damp') >= 0.25 && med(climaxTop, 'damp') <= 0.35,
+  '378–510层：高潮顶音 gate1/damp0 已改半踏板（中位 gate0.80/damp0.30）');
+  assert.ok(med(climax.filter((n) => n.hand === 'L' && n.dur <= 0.5), 'gate') <= 0.75
+    && med(climax.filter((n) => n.hand === 'L' && n.dur <= 0.5), 'damp') >= 0.45,
+    '378–510层：高潮非顶半踏板 gate=顶×0.8/damp=顶+0.2（左手中位0.72/0.45）');
   assert.ok(med(SCORE.notes.filter((n) => n.bar >= 113 && n.bar <= 120), 'damp')
     < med(climax, 'damp'), '尾声前段比高潮更连（damp 更浅）');
   // 和弦展开：尾声同组 timing 随音高递增（低→高快速琶音）；

@@ -20,9 +20,9 @@ import {
   personalityOf, cooldownLeft, buildWorldReviewPrompt, localWorldReview, peaceVictoryProgress,
 } from './shared/world.js';
 import * as WorldShared from './shared/world.js';
-import { getLang, onLangChange, t } from './i18n.js?v=20270102h';
+import { getLang, onLangChange, t } from './i18n.js?v=20270102j';
 import { sound } from './sound.js';
-import { robotEvent } from './robot.js?v=20270102h';
+import { robotEvent } from './robot.js?v=20270102j';
 import { showGameOverSplash } from './gameover-splash.js';
 
 const L = {
@@ -250,6 +250,9 @@ let eventBusy = false;
 let prevOwners = {}; // 领土易主发光扩散检测
 let tooltipTerr = null;
 let pickFaction = 'china';
+let pickFaction2 = 'usa';
+let pickLocal = false;
+let pickTarget = 1;
 let pickLevel = 2;
 let MAP = null;
 let defeatModalOpen = false;
@@ -276,7 +279,7 @@ let fxItems = []; let fxRaf = 0;
 const perfStats = { baseMs: 0, baseN: 0, labelMs: 0, labelN: 0, updateMs: 0, updateN: 0 };
 const OVERSCAN = 0.15; // 位图四周预留 15% 平移余量
 async function ensureMap() {
-  if (!MAP) MAP = await import('./world-map-data.js?v=20270102h');
+  if (!MAP) MAP = await import('./world-map-data.js?v=20270102j');
   return MAP;
 }
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -474,7 +477,8 @@ export function initWorld(h) {
   };
 }
 
-export function openWorld() {
+export function openWorld(localMode) {
+  if (typeof localMode === 'boolean') pickLocal = localMode;
   hooks.showView('world');
   if (state) document.body.classList.add('world-fs');
   ensureMap().catch(() => {});
@@ -483,8 +487,8 @@ export function openWorld() {
   lastTickAt = performance.now();
 }
 
-function startGame(faction, level, seed) {
-  state = createWorldGame({ player: faction, level, seed });
+function startGame(faction, level, seed, humans) {
+  state = createWorldGame({ player: faction, level, seed, humans });
   selected = territoriesOf(state, state.player)[0] || null;
   attackTarget = null; mode = null; logLines = []; showHistory = false;
   paused = false; speed = 1; defeatModalOpen = false; gameOverShown = false;
@@ -509,7 +513,7 @@ function factionCards() {
     const lands = TERRITORIES.filter((x) => x.owner === f.id);
     const troops = lands.reduce((s, x) => s + x.troops, 0);
     const pers = PERSONALITIES[f.id];
-    return `<button class="world-faction ${pickFaction === f.id ? 'active' : ''}" data-faction="${f.id}" style="--fc:${f.color}">
+    return `<button class="world-faction ${(pickFaction === f.id || (pickLocal && pickFaction2 === f.id)) ? 'active' : ''}" data-faction="${f.id}" style="--fc:${f.color}">
       <span class="world-faction-name">${esc(getLang() === 'en' ? f.en : f.zh)}</span>
       <span class="world-faction-meta">${w('startLands')} ${lands.length} · ${w('troops')} ${troops}</span>
       <span class="world-faction-trait">${esc(getLang() === 'en' ? f.traitEn : f.traitZh)}</span>
@@ -534,6 +538,15 @@ function renderSetup() {
       <button class="btn small ghost" id="world-rules-btn">${w('rules')}</button>
     </div>
     <p class="world-sub">${w('sub')}</p>
+    <div class="world-levels">
+      <button class="btn ${!pickLocal ? 'primary' : ''}" id="world-mode-solo">${getLang() === 'en' ? 'Solo vs AI' : '单人 vs AI'}</button>
+      <button class="btn ${pickLocal ? 'primary' : ''}" id="world-mode-local">${getLang() === 'en' ? 'Local 2P' : '本地双人'}</button>
+    </div>
+    ${pickLocal ? `<p class="world-sub">${getLang() === 'en' ? 'Pick a faction for each player; switch control in game (auto-pauses).' : '分别为两位玩家选势力；对局中点「切换操控」轮流操作（自动暂停）。'}</p>
+    <div class="world-levels">
+      <button class="btn ${pickTarget === 1 ? 'primary' : ''}" id="world-pick-p1">${getLang() === 'en' ? 'Player 1' : '玩家1'}：${esc(fname(pickFaction))}</button>
+      <button class="btn ${pickTarget === 2 ? 'primary' : ''}" id="world-pick-p2">${getLang() === 'en' ? 'Player 2' : '玩家2'}：${esc(fname(pickFaction2))}</button>
+    </div>` : ''}
     <h3 class="world-h3">${w('pickFaction')}</h3>
     <div class="world-factions">${factionCards()}</div>
     <h3 class="world-h3">${w('difficulty')}</h3>
@@ -545,8 +558,14 @@ function renderSetup() {
   $('#world-rules-btn').addEventListener('click', () => {
     const el = $('#world-rules'); el.hidden = !el.hidden; sound.play('select');
   });
+  const soloBtn = $('#world-mode-solo'); if (soloBtn) soloBtn.addEventListener('click', () => { pickLocal = false; renderSetup(); });
+  const localBtn = $('#world-mode-local'); if (localBtn) localBtn.addEventListener('click', () => { pickLocal = true; renderSetup(); });
+  const p1Btn = $('#world-pick-p1'); if (p1Btn) p1Btn.addEventListener('click', () => { pickTarget = 1; renderSetup(); });
+  const p2Btn = $('#world-pick-p2'); if (p2Btn) p2Btn.addEventListener('click', () => { pickTarget = 2; renderSetup(); });
   root.querySelectorAll('[data-faction]').forEach((b) => b.addEventListener('click', () => {
-    pickFaction = b.dataset.faction; sound.play('select'); renderSetup();
+    if (pickLocal && pickTarget === 2) pickFaction2 = b.dataset.faction;
+    else pickFaction = b.dataset.faction;
+    sound.play('select'); renderSetup();
   }));
   root.querySelectorAll('[data-level]').forEach((b) => b.addEventListener('click', () => {
     pickLevel = Number(b.dataset.level); sound.play('select'); renderSetup();
@@ -555,7 +574,9 @@ function renderSetup() {
     sound.playClip('pk');
     await ensureMap();
     robotEvent('happy');
-    startGame(pickFaction, pickLevel, Date.now() % 2147483647);
+    if (pickLocal && pickFaction2 === pickFaction) pickFaction2 = pickFaction === 'usa' ? 'china' : 'usa';
+    startGame(pickFaction, pickLevel, Date.now() % 2147483647,
+      pickLocal ? [pickFaction, pickFaction2] : [pickFaction]);
   });
 }
 
@@ -1043,6 +1064,7 @@ function militaryHtml() {
 function clockBarHtml() {
   return `<div class="world-controls" id="world-clock">
     <button class="world-glass-btn" id="world-pause">${paused ? w('resume') : w('pause')}</button>
+    ${state && state.humans && state.humans.length > 1 ? `<button class="world-glass-btn" id="world-switch-human">${getLang() === 'en' ? 'Switch control' : '切换操控'}：${esc(fname(state.player))}</button>` : ''}
     ${[0.5, 1, 2, 3].map((n) => `<button class="world-glass-btn world-speed-btn ${!paused && speed === n ? 'active' : ''}" data-speed="${n}">${w('speed', { n })}</button>`).join('')}
     <span class="sep"></span>
     <button class="world-glass-btn" id="world-zoom-out" aria-label="zoom out">${w('zoomOut')}</button>
@@ -2301,6 +2323,15 @@ function wireClock() {
   const pauseBtn = $('#world-pause');
   if (pauseBtn) pauseBtn.addEventListener('click', () => {
     paused = !paused; lastTickAt = performance.now(); sound.play('select'); updateClockBar();
+  });
+  const switchBtn = $('#world-switch-human');
+  if (switchBtn) switchBtn.addEventListener('click', () => {
+    const other = (state.humans || []).find((id) => id !== state.player);
+    if (!other) return;
+    state = { ...state, player: other, playerDefeated: territoriesOf(state, other).length === 0 };
+    selected = territoriesOf(state, other)[0] || null;
+    attackTarget = null; mode = null; paused = true; lastTickAt = performance.now();
+    sound.play('select'); renderGame();
   });
   document.querySelectorAll('#world-clock [data-speed]').forEach((b) => b.addEventListener('click', () => {
     speed = Number(b.dataset.speed); paused = false;

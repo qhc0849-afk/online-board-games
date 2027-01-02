@@ -342,7 +342,10 @@ export function validateMapping(map) {
  * 75（85%）、108@2.5 补右手 90（存在 85%/音高 40%）、
  * 107@2 长和弦 82/87→80/85（65%，连音跨入 108@0 同一合并音）、
  * 111@2 单音 75→77/82 双音（70%）、112@0.5 下音 75→77（60%）；
- * 90/94/98/102 @0 疑漏内音（55%）仍未盲改。
+ * 90/94/98/102 @0 疑漏内音（55%）仍未盲改。2027-01-02
+ * 378–510 拍三路审计确证改（2208→2207 音、跟弹同步、段外
+ * 逐音不变）：106@3 与 110@3 顶音 90→92、108@2 删 92、
+ * 108@2.5 单音 90→92；其余低置信不盲改。
  * 下表每行一音：[start拍, midi, dur拍, hand, vel, 全局小节]。 */
 const STRICT_NOTES = [
   // bar 1
@@ -2123,7 +2126,7 @@ const STRICT_NOTES = [
   [487, 60, 0.5, 'L', 0.58, 106],
   [487, 82, 0.5, 'R', 0.58, 106],
   [487, 87, 0.5, 'R', 0.58, 106],
-  [487, 90, 0.5, 'R', 0.58, 106],
+  [487, 92, 0.5, 'R', 0.58, 106], // 106@3 顶音确证 90→92（378–510 审计）
   [487.5, 51, 0.5, 'L', 0.58, 106],
   [487.5, 56, 0.5, 'L', 0.58, 106],
   [487.5, 60, 0.5, 'L', 0.58, 106],
@@ -2172,11 +2175,10 @@ const STRICT_NOTES = [
   [493.5, 51, 0.5, 'L', 0.58, 108],
   [494, 41, 0.5, 'L', 0.58, 108],
   [494, 44, 0.5, 'L', 0.58, 108],
-  [494, 87, 0.5, 'R', 0.58, 108],
-  [494, 92, 0.5, 'R', 0.58, 108],
+  [494, 87, 0.5, 'R', 0.58, 108], // 108@2 删 92（确证，378–510 审计）
   [494.5, 44, 0.5, 'L', 0.58, 108],
   [494.5, 48, 0.5, 'L', 0.58, 108],
-  [494.5, 90, 0.5, 'R', 0.58, 108], // @2.5 补漏攻击（存在85%/音高40%，356拍后审计）
+  [494.5, 92, 0.5, 'R', 0.58, 108], // @2.5 单音确证 90→92（原补漏攻击，378–510 审计）
 
 
   [495, 41, 0.5, 'L', 0.58, 108],
@@ -2244,7 +2246,7 @@ const STRICT_NOTES = [
   [503, 60, 0.5, 'L', 0.58, 110],
   [503, 82, 0.5, 'R', 0.58, 110],
   [503, 87, 0.5, 'R', 0.58, 110],
-  [503, 90, 0.5, 'R', 0.58, 110],
+  [503, 92, 0.5, 'R', 0.58, 110], // 110@3 顶音确证 90→92（378–510 审计）
   [503.5, 51, 0.5, 'L', 0.58, 110],
   [503.5, 56, 0.5, 'L', 0.58, 110],
   [503.5, 60, 0.5, 'L', 0.58, 110],
@@ -2861,6 +2863,35 @@ const SECTIONS = [
  *     105–111 顶≥内−0.10 且内≤0.70、82–112 低音≤0.68
  *     （护栏靠压内声部实现，不顶破定点顶音带）；timing 钳
  *     ±0.06 且顶音不晚于同组内声部。
+ * 2027-01-02 第 378–510 拍（79@2–112@2）演奏听感修正
+ * （三路审计：编码确证改见 STRICT_NOTES 头注，其余低置信
+ * 不盲改；听感根因是低顶音同音重复砸与三层倒置，录音
+ * 82–88 主导 72–84 为 pad 层不可补、不抬顶不加音）：
+ *  15. buildScore 末尾后处理，只动 start∈[378,510) 的
+ *     vel/gate/damp/timing（段外逐音不变、踏板事件不变、
+ *     跟弹随编码确证改同步净 −1 音）：79@2 尖峰 0.764→0.68；
+ *     80 长音加延音（gate 抬/damp 降）；81 timing 钳 ≤+0.02、
+ *     vel 呼吸轮廓、左手 −0.05、顶 63/65→0.60、bass→0.54。
+ *     82–88 低顶音（≤68，RH 全 61–65 同音重复、旧 vel 中位
+ *     0.736/gate1/damp0）去砸：vel −0.10、gate≈0.70、
+ *     damp≈0.44、重复逐次衰减（0.44 保瀑布流旋律/装饰块长不被 damp≥0.45 显示阈值误分类），内声部微抬但封顶顶音下
+ *     0.03 不反转；89–104 低顶音组（≤68）同样压，内声部
+ *     70–75 微抬 +0.03、真顶 77/78 不抬。105–112 三层倒置
+ *     （顶 87 的 0.60/内 82 的 0.70/LH 0.68）收窄：左手
+ *     ×0.92、innerL 封顶 0.64、bass 封顶 0.63，顶 87→0.64、
+ *     内 82→0.68、峰值 90→0.72/92→0.74，顶 gate 0.75–0.85/
+ *     damp 0.25–0.35、vel ±0.03 轮廓、timing 钳 ±0.03。
+ *     全局 82–112 顶音 gate1/damp0 改 gate 0.90/
+ *     damp 0.25（低顶音与 105–112 按上段值），短音
+ *     offBeat 不落踏板边界之后；非顶音 gate=顶音×0.8、
+ *     damp=顶音+0.2 温和半踏板（相对顶音，变体选优：
+ *     按现值×0.8/+0.2 谷值过深、重心上漂，实测变差弃用）。护栏 innerL≤0.64（82–112）、
+ *     bass≤顶音−0.03、82–104 内声部≤0.72 且顶≥内+0.02。
+ *     89–112 内声部/左手 vel 微抬（+0.04，封顶护栏内）
+ *     作 RMS 弧约 +0.5dB 等效补偿，避免去砸后整段变静
+ *     （实测 89–104 段 RMS 仅 −0.11dB、105–112 −0.33dB）。定点值经离线渲染对照原
+ *     录音变体选优（chroma/重心/谷深/RMS，不追 pad 主导
+ *     mae），见 CONTRACT 与 proactivity 报告。
  * 全部由音符数据确定性生成，无随机数。 */
 
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
@@ -3618,6 +3649,138 @@ function buildScore() {
         melody.timing = roundTo(
           Math.min(melody.timing, ...innerR.map((n) => n.timing)), 4);
       }
+    }
+  }
+
+  /* ---- 378–510 拍演奏听感修正（见演奏层注释 15；后处理，
+     只动 start∈[378,510) 的 vel/gate/damp/timing，段外逐音
+     不变、踏板事件不变。顺序：分段定点 → RMS 补偿 → 护栏
+     封顶 → gate/damp 与 offBeat 踏板边界 → timing 钳制） ---- */
+  {
+    // 变体选优参数（离线渲染对照录音后定版，见报告）
+    const L15 = { lowCut: 0.1, lowGate: 0.70, lowDamp: 0.44, innerUp: 0.02, inner7075Up: 0.03, mel7275Cut: 0, topGate: 0.9, topDamp: 0.25, nonTopGateF: 0.8, nonTopDampAdd: 0.2, lh105F: 0.92, rmsComp: 0.04, sustain80: 1, breath81: 0.02, top105Gate: 0.80, top105Damp: 0.30, contour105: 0.03, bar112Top: 0.70, innerCap82: 0.03, innerCap89: 0.02 };
+    const setV = (n, v) => { n.vel = roundTo(clamp(v, 0.05, 0.95), 3); };
+    const capV = (n, hi) => { if (n.vel > hi) setV(n, hi); };
+    // 顶音同音重复计数（去砸重复衰减用，跨组连续同 midi）
+    const melRep = new Map();
+    let lastMel = null, lastMelStart = -9, melCount = 0;
+    for (const [start, group] of [...groups.entries()].sort((a, b) => a[0] - b[0])) {
+      const rh = group.filter((n) => n.hand === 'R').sort((a, b) => b.midi - a.midi);
+      if (!rh.length) continue;
+      melCount = rh[0].midi === lastMel && start - lastMelStart <= 1.01 ? melCount + 1 : 0;
+      melRep.set(rh[0], melCount);
+      lastMel = rh[0].midi; lastMelStart = start;
+    }
+    const breath81 = [-0.015, -0.005, 0.01, 0.02, 0.015, 0, -0.01, -0.02];
+    const contour105 = { 0: 0.02, 0.5: -0.015, 1: 0, 1.5: -0.02, 2: 0.025, 2.5: -0.01, 3: 0.03, 3.5: -0.015 };
+    for (const [start, group] of groups) {
+      if (start < 378 || start >= 510) continue;
+      const bar = group[0].bar;
+      const beatInBar = start - barStartBeat[bar - 1];
+      const rh = group.filter((n) => n.hand === 'R').sort((a, b) => b.midi - a.midi);
+      const lh = group.filter((n) => n.hand === 'L').sort((a, b) => a.midi - b.midi);
+      const melody = rh[0], innerR = rh.slice(1), bass = lh[0], innerL = lh.slice(1);
+      const lowTop = melody && melody.midi <= 68 && bar >= 82 && bar <= 104;
+      const repDecay = melody ? Math.min(melRep.get(melody) || 0, 4) * 0.008 : 0;
+
+      /* 分段 vel 定点 */
+      if (start === 378 && melody) setV(melody, 0.68); // 79@2 尖峰 0.764→0.68
+      if (bar === 81) { // timing 钳与 vel 呼吸在下；左手 −0.05、顶→0.60、bass→0.54
+        const br = (breath81[Math.round(beatInBar * 2)] || 0) * (L15.breath81 / 0.02);
+        if (melody) setV(melody, 0.60 + br);
+        innerR.forEach((n) => setV(n, n.vel + br));
+        if (bass) setV(bass, 0.54 + br * 0.5);
+        innerL.forEach((n) => setV(n, n.vel - 0.05 + br * 0.5));
+      }
+      if (bar >= 82 && bar <= 88) { // 低顶音同音重复去砸、内声部微抬
+        if (melody) setV(melody, melody.vel - L15.lowCut - repDecay);
+        innerR.forEach((n) => setV(n, n.vel + L15.innerUp));
+        innerL.forEach((n) => setV(n, n.vel + L15.innerUp * 0.5));
+      }
+      if (bar >= 89 && bar <= 104) {
+        if (lowTop) setV(melody, melody.vel - L15.lowCut - repDecay);
+        else if (melody && melody.midi >= 69 && melody.midi <= 76) {
+          setV(melody, melody.vel - L15.mel7275Cut); // 72–75 顶层（变体项，真顶 77/78 不抬不动）
+        }
+        // 内 70–75 微抬 + RMS 补偿；其余内/左手只吃 RMS 补偿
+        innerR.forEach((n) => setV(n, n.vel + L15.rmsComp
+          + (n.midi >= 70 && n.midi <= 75 ? L15.inner7075Up : 0)));
+        lh.forEach((n) => setV(n, n.vel + L15.rmsComp));
+      }
+      if (bar >= 105 && bar <= 112) { // 三层倒置收窄 + 轮廓
+        const ct = (contour105[beatInBar] || 0) * (L15.contour105 / 0.03);
+        lh.forEach((n) => setV(n, n.vel * L15.lh105F)); // 左手瘦身
+        if (melody) {
+          if (bar === 112) setV(melody, melody.midi >= 87 ? L15.bar112Top : L15.bar112Top - 0.02);
+          else if (melody.midi >= 92) setV(melody, 0.74);
+          else if (melody.midi === 90) setV(melody, 0.72);
+          else if (melody.midi === 89) setV(melody, 0.70);
+          else if (melody.midi === 87) setV(melody, 0.64 + ct);
+          else if (melody.midi >= 84) setV(melody, 0.62 + ct * 0.5);
+          else if (melody.midi === 82) setV(melody, 0.66 + ct * 0.5);
+          else setV(melody, 0.62 + (melody.midi - 73) * 0.01 + ct * 0.5); // 111 尾 73/75/77
+        }
+        innerR.forEach((n) => {
+          if (n.midi === 82 || n.midi === 87) setV(n, 0.68 + ct * 0.5);
+          else if (n.midi >= 83) setV(n, 0.66);
+          else if (n.midi >= 79) setV(n, 0.64);
+          else setV(n, Math.min(n.vel, 0.62) + L15.rmsComp * 0.5); // 内 77 退后、微补偿
+        });
+      }
+
+      /* 护栏：innerL 封顶、bass≤顶−0.03、内声部不反转顶音 */
+      if (bar >= 82) {
+        innerL.forEach((n) => capV(n, 0.64));
+        if (bass) capV(bass, bar >= 105 ? 0.63 : 0.68);
+        if (bass && melody) capV(bass, melody.vel - 0.03);
+        if (melody && bar <= 88) innerR.forEach((n) => capV(n, melody.vel - L15.innerCap82));
+        if (melody && bar >= 89 && bar <= 104) {
+          innerR.forEach((n) => capV(n, Math.min(0.72, melody.vel - L15.innerCap89)));
+        }
+        if (melody && bar >= 105) innerR.forEach((n) => capV(n, melody.vel + 0.04));
+      }
+
+      /* gate/damp：顶音分段值、非顶半踏板、80 长音延音 */
+      if (bar === 80) {
+        group.filter((n) => n.dur >= 1.5).forEach((n) => {
+          n.gate = roundTo(Math.min(1.02, n.gate + 0.08 * L15.sustain80), 3);
+          n.damp = roundTo(n.damp * (1 - 0.5 * L15.sustain80), 3);
+        });
+      }
+      if (bar >= 82) {
+        if (melody) {
+          if (lowTop) { // 去砸：短 gate + 半制音，重复音不再连砸
+            melody.gate = roundTo(melody.dur >= 1 ? L15.lowGate + 0.08 : L15.lowGate, 3);
+            melody.damp = roundTo(melody.dur >= 1 ? L15.lowDamp - 0.10 : L15.lowDamp, 3);
+          } else if (bar >= 105) {
+            melody.gate = roundTo(melody.dur >= 2 ? L15.top105Gate + 0.05
+              : melody.midi >= 89 ? L15.top105Gate + 0.02 : L15.top105Gate, 3);
+            melody.damp = roundTo(melody.dur >= 2 ? L15.top105Damp - 0.05
+              : melody.midi >= 89 ? L15.top105Damp - 0.02 : L15.top105Damp, 3);
+          } else { // 全局顶音 gate 0.90–0.94 / damp 0.18–0.25
+            melody.gate = roundTo(melody.dur >= 2 ? L15.topGate + 0.02 : L15.topGate, 3);
+            melody.damp = roundTo(melody.dur >= 2 ? L15.topDamp - 0.03 : L15.topDamp, 3);
+          }
+        }
+        [...innerR, ...lh].forEach((n) => { // 非顶半踏板(相对顶音)
+          n.gate = roundTo(Math.max(0.4, (melody ? melody.gate : L15.topGate) * L15.nonTopGateF), 3);
+          n.damp = roundTo(Math.min(0.75, (melody ? melody.damp : L15.topDamp) + L15.nonTopDampAdd), 3);
+        });
+        // 短音 offBeat 不落踏板边界之后（踏板每 2 拍换，偶数拍）
+        group.filter((n) => n.dur <= 1).forEach((n) => {
+          const boundary = Math.ceil((start + 0.01) / 2) * 2;
+          if (boundary - start <= n.dur
+            && start + n.timing + n.dur * n.gate > boundary - 0.01) {
+            n.gate = roundTo(Math.max(0.4,
+              (boundary - 0.01 - start - n.timing) / n.dur), 3);
+          }
+        });
+      }
+
+      /* timing 钳制（81 ≤+0.02、105–112 ±0.03；钳制为单调
+         函数，顶音不晚于内声部的层 14 护栏不破） */
+      if (bar === 81) group.forEach((n) => { n.timing = roundTo(Math.min(n.timing, 0.02), 4); });
+      if (bar >= 105) group.forEach((n) => { n.timing = roundTo(clamp(n.timing, -0.03, 0.03), 4); });
     }
   }
 

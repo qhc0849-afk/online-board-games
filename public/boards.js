@@ -218,6 +218,7 @@ export function createBoard(canvas, opts = {}) {
     movable: null, // 飞行棋可移动飞机 [{x,y,plane?,color?}]
     winLine: null, // 终局连线 [{x,y}] | [[x,y]]（五子棋/井字棋）
     winLineProgress: null, // 0..1 外部驱动进度；null=内部自动动画
+    flip: false, // 本地双人翻转视角（整盘旋转180度，点按坐标同步反转）
   };
   let anims = []; // {kind:'spawn'|'slide'|'fade', ...}
   let rafId = 0;
@@ -284,7 +285,8 @@ export function createBoard(canvas, opts = {}) {
     const rect = canvas.getBoundingClientRect();
     const sx = rect.width ? layout.w / rect.width : 1;
     const sy = rect.height ? layout.h / rect.height : 1;
-    return { px: (clientX - rect.left) * sx, py: (clientY - rect.top) * sy };
+    const px = (clientX - rect.left) * sx, py = (clientY - rect.top) * sy;
+    return meta.flip ? { px: layout.w - px, py: layout.h - py } : { px, py };
   }
 
   function pixelToPoint(clientX, clientY) {
@@ -1142,6 +1144,7 @@ export function createBoard(canvas, opts = {}) {
     const now = performance.now();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, layout.w, layout.h);
+    if (meta.flip) { ctx.translate(layout.w, layout.h); ctx.scale(-1, -1); }
     const stat = ensureStatic();
     if (stat) ctx.drawImage(stat, 0, 0, layout.w, layout.h);
     else drawBoardBase();

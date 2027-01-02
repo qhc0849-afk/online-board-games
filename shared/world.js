@@ -509,6 +509,8 @@ export function personalityOf(state, id) {
 
 export function createWorldGame(options = {}) {
   const player = FACTION_BY_ID[options.player] ? options.player : 'china';
+  const humans = [...new Set((options.humans || [player]).filter((id) => FACTION_BY_ID[id]))];
+  if (!humans.includes(player)) humans.unshift(player);
   const level = Math.min(5, Math.max(1, options.level || 2));
   const owners = {}; const troops = {}; const infra = {}; const occupiedSince = {};
   for (const t of TERRITORIES) {
@@ -528,7 +530,7 @@ export function createWorldGame(options = {}) {
     nextThink[f.id] = 1 + (i % 5); // AI 思考错峰，避免同月齐动
   });
   const state = {
-    player, level,
+    player, humans, level,
     tick: 0, month: 0, year: WORLD_START_YEAR,
     owners, troops, infra, tech, reserves,
     truces: {}, hostility: {}, tradeCd: {}, tradeCount,
@@ -2357,7 +2359,7 @@ export function tickWorld(state, opts = {}) {
   // AI 错峰思考（玩家势力除外；旁观或 bot 模拟时全部 AI 操控）
   for (const f of allFactions(s)) {
     if (!territoriesOf(s, f.id).length) continue;
-    if (f.id === s.player && !s.spectating && !opts.botPlayer) continue;
+    if (((s.humans || [s.player]).includes(f.id)) && !s.spectating && !opts.botPlayer) continue;
     if (s.tick < (s.nextThink[f.id] || 0)) continue;
     s = aiThink(s, f.id, reports);
     const interval = AI_THINK_MONTHS[s.level - 1] * (0.8 + nextRand(s) * 0.5);

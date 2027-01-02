@@ -9,9 +9,9 @@
 import {
   KEY_LAYOUT, PRESETS, SCORE, midiToName, nameToMidi,
   createFollowState, followAdvance,
-} from './piano-score.js?v=20270102h';
-import { createPianoAudio } from './piano-audio.js?v=20270102h';
-import { createWaterfall } from './piano-waterfall.js?v=20270102h';
+} from './piano-score.js?v=20270102j';
+import { createPianoAudio } from './piano-audio.js?v=20270102j';
+import { createWaterfall } from './piano-waterfall.js?v=20270102j';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];

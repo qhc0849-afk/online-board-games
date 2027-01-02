@@ -4,14 +4,14 @@
 import { sound } from './sound.js';
 import { createBoard, ludoPlaneXY } from './boards.js';
 import { initAiChat } from './ai-chat.js';
-import { initMusic } from './music.js?v=20270102h';
+import { initMusic } from './music.js?v=20270102j';
 import { initDailyQuote } from './quotes.js';
 import { showGameOverSplash, preloadGameOverImg } from './gameover-splash.js';
-import { startHomeFx, stopHomeFx, getAiStone, clearAiStone } from './home-fx.js?v=20270102h';
-import { coverThen, startFlash, revealOnly, whenRevealed, isCurtainCovered } from './transition.js?v=20270102h';
-import { initRobot, robotEvent } from './robot.js?v=20270102h';
-import { initWorld, openWorld } from './world.js?v=20270102h';
-import { t, getLang, setLang, applyI18n, onLangChange, gameName, randomNameForLang } from './i18n.js?v=20270102h';
+import { startHomeFx, stopHomeFx, getAiStone, clearAiStone } from './home-fx.js?v=20270102j';
+import { coverThen, startFlash, revealOnly, whenRevealed, isCurtainCovered } from './transition.js?v=20270102j';
+import { initRobot, robotEvent } from './robot.js?v=20270102j';
+import { initWorld, openWorld } from './world.js?v=20270102j';
+import { t, getLang, setLang, applyI18n, onLangChange, gameName, randomNameForLang } from './i18n.js?v=20270102j';
 import { RoomChannel, MQTT_BROKER_CN } from './mqtt-room.js';
 import { createHostEngine } from './room-host.js';
 import {
@@ -171,7 +171,7 @@ function askNickname() {
 
 // ---------- 会话状态 ----------
 const session = {
-  mode: null, // 'online' | 'ai'
+  mode: null, // 'online' | 'ai' | 'local'
   game: null,
   size: 9,
   roomId: null,
@@ -216,6 +216,8 @@ const session = {
   selected: null,
   mod: null,
   ai: null, // { level, humanColor, aiColor, states: [], moves: [], thinking: false }
+  local: null, // 本地双人 { states: [], moves: [] }，myColor 始终=当前回合方
+  flip: false, // 本地双人翻转视角
   reconnectAttempts: 0,
   shouldReconnect: false,
   over: false,
@@ -320,6 +322,7 @@ function syncBoard(meta = {}) {
     suggest: session.suggest || null,
     movable: ludoMovablePoints(),
     winLine: session.winLine || session.state.winLine || null,
+    flip: !!session.flip,
     ...meta,
   });
 }
@@ -387,7 +390,11 @@ function renderPlayers() {
       <span class="player-meta">${color ? COLOR_LABEL[color] + ' · ' : ''}${conn}</span>
     </div>`;
   };
-  if (session.mode === 'ai') {
+  if (session.mode === 'local') {
+    const c1 = firstColor(session.game), c2 = otherColor(session.game, c1);
+    box.innerHTML = mk({ name: t('local.player1'), color: c1, connected: true })
+      + mk({ name: t('local.player2'), color: c2, connected: true });
+  } else if (session.mode === 'ai') {
     const human = { name: session.myName || getNickname(), color: session.ai.humanColor, connected: true };
     const aiName = t('ai.computer', { level: AI_LEVEL_NAMES[session.ai.level] || '' });
     const ai = { name: aiName, color: session.ai.aiColor, connected: true };
@@ -449,6 +456,7 @@ function sendChat() {
   if (!text) return;
   if (text.length > 200) { toast(t('chat.tooLong')); return; }
   if (session.mode === 'ai') { toast(t('chat.aiNo')); return; }
+  if (session.mode === 'local') { toast(t('local.chatNo')); return; }
   if (!publishRoom({ t: 'chat', name: session.myName, text: text.slice(0, 200) })) {
     toast(t('chat.notConnected'));
     return;
@@ -468,7 +476,7 @@ function renderRematchButtons() {
   const mid = $('#btn-rematch-midgame');
   const post = $('#btn-rematch');
   if (!mid || !post) return;
-  if (session.mode === 'ai') {
+  if (session.mode === 'ai' || session.mode === 'local') {
     mid.style.display = 'none';
     post.style.display = '';
     return;
@@ -561,6 +569,15 @@ function renderTurnBanner() {
   }
   if (!session.state) { banner.hidden = true; return; }
   if (session.spectating) { banner.hidden = false; banner.textContent = t('banner.spectating'); return; }
+  if (session.mode === 'local') {
+    const turn = turnOf(session.state, session.game);
+    banner.hidden = false;
+    banner.classList.add('your-turn');
+    banner.textContent = session.game === 'ludo' && session.state.dice == null
+      ? t('local.turn', { player: turn === firstColor(session.game) ? t('local.player1') : t('local.player2'), color: COLOR_LABEL[turn] }) + ' · ' + t('banner.ludoRoll')
+      : t('local.turn', { player: turn === firstColor(session.game) ? t('local.player1') : t('local.player2'), color: COLOR_LABEL[turn] });
+    return;
+  }
   if (isMyTurn()) {
     banner.hidden = false;
     banner.textContent = session.game === 'ludo'
@@ -605,9 +622,10 @@ function enterRoomView() {
     (session.game === 'go' || session.game === 'gomoku' ? t('room.sizeSuffix', { size: session.size }) : '');
   const nameEl = $('#room-name');
   if (nameEl) nameEl.textContent = session.roomName || '';
-  $('#room-code').textContent = session.code ? t('room.code', { code: session.code }) : t('room.aiMode');
+  $('#room-code').textContent = session.code ? t('room.code', { code: session.code }) : (session.mode === 'local' ? t('local.mode') : t('room.aiMode'));
   $('#btn-copy-code').style.display = session.code ? '' : 'none';
-  $('#btn-undo').style.display = session.mode === 'ai' ? '' : 'none';
+  $('#btn-undo').style.display = (session.mode === 'ai' || session.mode === 'local') ? '' : 'none';
+  $('#btn-flip').style.display = session.mode === 'local' ? '' : 'none';
   // AI 指点只在人机对战出现（真人对战不加，免得不公平）
   $('#btn-guide').style.display = session.mode === 'ai' ? '' : 'none';
   session.suggest = null;
@@ -615,8 +633,8 @@ function enterRoomView() {
   preloadGameOverImg(); // 终局动画图后台预热，结算时不用等下载
   $('#btn-pass').style.display = session.game === 'go' ? '' : 'none';
   $('#btn-dice').style.display = session.game === 'ludo' ? '' : 'none';
-  $('#chat-input').disabled = session.mode === 'ai';
-  $('#chat-input').placeholder = session.mode === 'ai' ? t('room.chatPhAi') : t('room.chatPh');
+  $('#chat-input').disabled = session.mode === 'ai' || session.mode === 'local';
+  $('#chat-input').placeholder = session.mode === 'local' ? t('local.chatNo') : session.mode === 'ai' ? t('room.chatPhAi') : t('room.chatPh');
   $('#chat-log').innerHTML = '';
   session.history = [];
   renderHistory();
@@ -726,7 +744,7 @@ function handleBoardPoint(x, y) {
     return;
   }
   const move = { x, y };
-  if (session.mode === 'ai') {
+  if (session.mode === 'ai' || session.mode === 'local') {
     applyLocalMove(move);
   } else {
     if (session.mod) {
@@ -764,7 +782,7 @@ function pieceAt(x, y) {
 
 function submitMove(move) {
   session.selected = null;
-  if (session.mode === 'ai') {
+  if (session.mode === 'ai' || session.mode === 'local') {
     applyLocalMove(move);
   } else {
     if (session.mod) {
@@ -1042,6 +1060,30 @@ async function startAiGame(game, level, side, size) {
   maybeAiMove();
 }
 
+async function startLocalGame(game, size) {
+  let mod;
+  try { mod = await loadShared(game); } catch (e) { toast(t('ai.moduleFail', { game })); return; }
+  session.mode = 'local';
+  session.myName = null;
+  session.game = game;
+  session.size = size || DEFAULT_AI_SIZE[game] || 9;
+  session.code = null; session.roomId = null; session.mod = mod;
+  session.over = false; session.spectating = false; session.players = [];
+  session.host = null; session.rematchProposal = null; session.rematchAccepted = false;
+  session.pendingMove = null; session.lastWinner = null; session.ai = null; session.flip = false;
+  const options = game === 'go' ? { size: session.size, komi: 7.5 }
+    : game === 'gomoku' ? { size: session.size } : {};
+  session.state = mod.createGame(options);
+  session.local = { states: [session.state], moves: [] };
+  session.myColor = turnOf(session.state, game) || firstColor(game);
+  lastMove = null; session.selected = null; myTurnNotified = false;
+  enterRoomView();
+  setConn('offline', t('local.mode'));
+  addChatMsg({ system: true, text: t('local.started') });
+  session.pkShown = true;
+  showPkSplash(t('local.player1'), t('local.player2'), gameName(game));
+}
+
 function applyLocalMove(move) {
   const mod = session.mod;
   const legal = mod.legalMoves(session.state);
@@ -1052,18 +1094,20 @@ function applyLocalMove(move) {
   }
   const result = mod.applyMove(session.state, move);
   session.state = result.state;
-  session.ai.states.push(result.state);
-  session.ai.moves.push(move);
+  const store = session.mode === 'local' ? session.local : session.ai;
+  store.states.push(result.state);
+  store.moves.push(move);
   session.history.push(move);
   lastMove = move;
   session.suggest = null; // 落子后指点圈消失
+  if (session.mode === 'local') session.myColor = turnOf(session.state, session.game) || session.myColor;
   playMoveSound(result.events);
   renderHistory();
   renderPlayers();
   syncBoard();
   renderTurnBanner();
   checkLocalGameOver(result);
-  if (!session.over) maybeAiMove();
+  if (!session.over && session.mode === 'ai') maybeAiMove();
 }
 
 function maybeAiMove() {
@@ -1116,18 +1160,20 @@ function checkLocalGameOver(result) {
 }
 
 function undoAiMove() {
-  if (session.mode !== 'ai' || !session.ai) return;
-  if (session.ai.thinking) { toast(t('ai.thinkingWait')); return; }
-  const n = session.ai.states.length;
+  const store = session.mode === 'local' ? session.local : session.ai;
+  if (!store) return;
+  if (session.mode === 'ai' && session.ai.thinking) { toast(t('ai.thinkingWait')); return; }
+  const n = store.states.length;
   if (n <= 1) { toast(t('ai.noUndo')); return; }
-  // 退回两手（自己 + 电脑），若电脑还没走则退一手
-  const steps = n >= 3 ? 2 : 1;
+  // 人机退回两手（自己 + 电脑）；本地双人直接悔一步
+  const steps = session.mode === 'local' ? 1 : (n >= 3 ? 2 : 1);
   for (let i = 0; i < steps; i++) {
-    session.ai.states.pop();
-    session.ai.moves.pop();
+    store.states.pop();
+    store.moves.pop();
     session.history.pop();
   }
-  session.state = session.ai.states[session.ai.states.length - 1];
+  session.state = store.states[store.states.length - 1];
+  if (session.mode === 'local') session.myColor = turnOf(session.state, session.game) || session.myColor;
   lastMove = session.history[session.history.length - 1] || null;
   session.over = false;
   session.selected = null;
@@ -1209,7 +1255,7 @@ function showGameOver(winner, reason) {
   renderTurnBanner();
   renderWaitingOverlay();
   syncBoard();
-  const me = session.mode === 'ai' ? session.ai.humanColor : session.myColor;
+  const me = session.mode === 'local' ? null : session.mode === 'ai' ? session.ai.humanColor : session.myColor;
   // 作废（winner 为 null 且原因为离开）不是和棋：标题与正文都写“对局作废”，
   // 不能写“双方握手言和”——对方是走了，不是握手。
   const abandoned = winner === null && /离开|作废/.test(reason || '');
@@ -1262,7 +1308,7 @@ function showGameOver(winner, reason) {
   if (!winner || abandoned) { showSettlement(null); return; }
 
   // 复盘请求与终局动画并行发，动画播完时多半已经回来了；AI 失败/超时走本地复盘。
-  const analysisPromise = fetchAi('analyze', buildAnalysisPrompt(winner, reason, me), 12000)
+  const analysisPromise = session.mode === 'local' ? null : fetchAi('analyze', buildAnalysisPrompt(winner, reason, me), 12000)
     .then((reply) => (reply
       ? { text: reply.trim().slice(0, 220), ai: true }
       : { text: localAnalysis(winner, reason, me), ai: false }))
@@ -1615,6 +1661,7 @@ function buildGuidePrompt() {
  * - 对方拒绝则留在当前房间，可稍后再提或离开。
  */
 function rematch() {
+  if (session.mode === 'local') { void startLocalGame(session.game, session.size); return; }
   if (session.mode === 'ai') {
     const { level, humanColor } = session.ai;
     const nextSide = otherColor(session.game, humanColor); // 换先
@@ -2466,6 +2513,30 @@ function openAiSettingsModal(game) {
   });
 }
 
+// ---------- 本地双人设置弹窗 ----------
+function openLocalSettingsModal(game) {
+  const sizeOpts = BOARD_SIZE_OPTIONS[game];
+  const defaultSize = DEFAULT_AI_SIZE[game];
+  const modal = showModal(`
+    <h3>${t('local.title', { game: gameName(game) })}</h3>
+    <p class="form-note">${t('local.note')}</p>
+    ${sizeOpts ? `<div class="form-group"><span class="form-label">${t('ai.boardSize')}</span>
+      <div class="radio-row">${sizeOpts.map(([label, size]) => `
+        <label class="radio-pill"><input type="radio" name="local-size" value="${size}" ${size === defaultSize ? 'checked' : ''}><span>${t(label)}（${t('size.lines', { size })}）</span></label>`).join('')}
+      </div></div>` : ''}
+    <div class="modal-actions">
+      <button class="btn" id="btn-local-cancel">${t('common.cancel')}</button>
+      <button class="btn primary" id="btn-local-start">${t('local.start')}</button>
+    </div>`);
+  modal.querySelector('#btn-local-cancel').addEventListener('click', closeModal);
+  modal.querySelector('#btn-local-start').addEventListener('click', () => {
+    const sizeInput = modal.querySelector('input[name="local-size"]:checked');
+    const size = sizeInput ? parseInt(sizeInput.value, 10) : defaultSize;
+    closeModal();
+    void startLocalGame(game, size);
+  });
+}
+
 // ---------- 建房弹窗 ----------
 function openCreateRoomModal(game) {
   const sizeOpts = BOARD_SIZE_OPTIONS[game];
@@ -2835,6 +2906,8 @@ function leaveRoom() {
   gameOverSeq++; // 离开后旧局的结算/复盘异步回调全部作废
   settlementPending = false;
   session.ai = null;
+  session.local = null;
+  session.flip = false;
   session.state = null;
   session.history = [];
   session.players = [];
@@ -2882,7 +2955,10 @@ function resign() {
   modal.querySelector('#btn-cancel-resign').addEventListener('click', closeModal);
   modal.querySelector('#btn-confirm-resign').addEventListener('click', () => {
     closeModal();
-    if (session.mode === 'ai') {
+    if (session.mode === 'local') {
+      session.over = true;
+      showGameOver(otherColor(session.game, turnOf(session.state, session.game) || session.myColor), t('over.resigned'));
+    } else if (session.mode === 'ai') {
       session.over = true;
       showGameOver(session.ai.aiColor, t('over.resigned'));
     } else if (session.mode === 'online') {
@@ -3023,7 +3099,10 @@ function wireHome() {
     if (game === 'world') {
       // 世界棋局是单人沙盘推演，不走匹配/房间流程
       card.querySelector('[data-action="world-start"]').addEventListener('click', () => {
-        sound.play('select'); openWorld();
+        sound.play('select'); openWorld(false);
+      });
+      card.querySelector('[data-action="world-local"]').addEventListener('click', () => {
+        sound.play('select'); openWorld(true);
       });
       card.querySelector('[data-action="world-rules"]').addEventListener('click', () => {
         sound.play('select'); openWorld();
@@ -3059,6 +3138,10 @@ function wireHome() {
       sound.play('select');
       openAiSettingsModal(game);
     });
+    card.querySelector('[data-action="local"]').addEventListener('click', () => {
+      sound.play('select');
+      openLocalSettingsModal(game);
+    });
     card.querySelector('[data-action="tutorial"]').addEventListener('click', () => {
       sound.play('select');
       tutGame = game;
@@ -3079,6 +3162,9 @@ function wireRoom() {
   $('#btn-resign').addEventListener('click', resign);
   $('#btn-undo').addEventListener('click', undoAiMove);
   $('#btn-guide').addEventListener('click', () => { void askGuide(); });
+  $('#btn-flip').addEventListener('click', () => {
+    session.flip = !session.flip; sound.play('select'); syncBoard();
+  });
   $('#btn-dice').addEventListener('click', () => {
     if (session.game !== 'ludo' || session.over || !isMyTurn()) return;
     if (session.state && session.state.dice == null) {
@@ -3091,7 +3177,7 @@ function wireRoom() {
   $('#btn-copy-code').addEventListener('click', copyRoomCode);
   $('#btn-pass').addEventListener('click', () => {
     if (session.game !== 'go' || session.over || !isMyTurn()) return;
-    if (session.mode === 'ai') applyLocalMove({ pass: true });
+    if (session.mode === 'ai' || session.mode === 'local') applyLocalMove({ pass: true });
     else sendMove({ pass: true });
   });
   $('#chat-send').addEventListener('click', sendChat);
