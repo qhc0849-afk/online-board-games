@@ -2737,6 +2737,24 @@ const SECTIONS = [
  *     双层（峰值组非顶封顶 0.74 让峰值站出、余组非旋律
  *     封顶 0.76）。范围外 59–62、112+ 不动（114–116 同型层错
  *     本轮不动）；踏板/gate/damp/跟弹目标不回归。
+ * 2027-01-02 第 313–507 拍感知音调偏高修正（用户「还是错位、
+ * 音调比原曲高」；离线采样等价渲染 vs 录音逐句比感知主导/
+ * 音区重心，底稿 proactivity/20270102-piano-beat313-high/）：
+ * 现版主导/重心逐段偏高——63–64 主导差中位 +7 半音、66–81
+ * 重心 +4.05、105–111 频谱亮度 1.38×；80–104 重心已低
+ * −4.04 不再降。变体选优（顶降八度/再压制/降四五度/分段
+ * 混合）取分段混合 E7：exact 0.200→0.215、chroma
+ * 0.987→0.990、主导中位 桥 74→70 / 66–72 87→84 /
+ * 105–111 87→82。
+ *  12. 新增演奏层 soundMidi（发声音高，缺省=谱面 midi；谱面
+ *     midi/跟弹目标不变，示范音块/键盘亮键跟随 soundMidi 与
+ *     发声一致）。只动 start∈[313,508)：63–64 右手 >68 发声
+ *     降四度（−5）；65–72 顶声部 vel×0.45、右手内声部
+ *     +0.12 前置（主导线落到下方内层、采样滤波随 vel 变暗）；
+ *     73–79 顶声部 vel×0.85 轻压（该段本已接近录音），其中
+ *     ≥84 的内声部音 +0.12；80–104 不动；105–111 顶声部
+ *     vel×0.45、内声部 +0.12（82 层成主导）。范围外逐音
+ *     不变；踏板/gate/damp/timing 不回归。
  * 全部由音符数据确定性生成，无随机数。 */
 
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
@@ -3029,7 +3047,8 @@ function buildScore() {
   }
   const totalBeats = 580;
   const notes = STRICT_NOTES.map(([start, midi, dur, hand, vel, bar]) => ({
-    midi, start, dur, hand, vel, bar, timing: 0, pedal: false, gate: 1, damp: 0,
+    midi, soundMidi: midi, start, dur, hand, vel, bar,
+    timing: 0, pedal: false, gate: 1, damp: 0,
   }));
 
   // 力度档平滑（2027-01-01 第 200 拍后修正）：主题段单小节力度档
@@ -3251,6 +3270,29 @@ function buildScore() {
         }
         // 65 入口与 66–81 顶音 <84 的组（73–75/77–81）不动，
         // 作为恢复段两侧的力度锚。
+      }
+
+      /* ---- 第 313–507 拍感知偏高修正 E7（见演奏层注释 12；
+         只动 start∈[313,508) 的 soundMidi/vel，谱面 midi 与
+         跟弹目标不变，踏板/gate/damp/timing 不回归） ---- */
+      if (start >= 313 && start < 508) {
+        if (n.bar <= 64) {
+          if (n.hand === 'R' && n.midi > 68) n.soundMidi = n.midi - 5;
+        } else if (n.bar <= 81) {
+          if (n.bar >= 73 && n.bar <= 79 && role === 'melody') {
+            n.vel = roundTo(n.vel * 0.85, 3);
+          } else if (n.bar <= 72 || n.midi >= 84) {
+            if (role === 'melody') n.vel = roundTo(n.vel * 0.45, 3);
+            else if (role === 'innerR') {
+              n.vel = roundTo(Math.min(0.92, n.vel + 0.12), 3);
+            }
+          }
+        } else if (n.bar >= 105) {
+          if (role === 'melody') n.vel = roundTo(n.vel * 0.45, 3);
+          else if (role === 'innerR') {
+            n.vel = roundTo(Math.min(0.92, n.vel + 0.12), 3);
+          }
+        } // 80–104 高潮重心已低于录音，不动
       }
 
       /* ---- rubato timing（平滑函数，无锯齿） ---- */

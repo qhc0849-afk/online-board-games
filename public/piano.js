@@ -9,8 +9,8 @@
 import {
   KEY_LAYOUT, PRESETS, SCORE, midiToName, nameToMidi,
   createFollowState, followAdvance,
-} from './piano-score.js?v=20270101i';
-import { createPianoAudio } from './piano-audio.js?v=20270101i';
+} from './piano-score.js?v=20270102a';
+import { createPianoAudio } from './piano-audio.js?v=20270102a';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -373,7 +373,11 @@ function normScore(raw) {
     let vel = Number(n.vel ?? n.velocity ?? n.volume ?? 0.8);
     if (vel > 1.5) vel /= 127;
     notes.push({
-      midi, start, dur,
+      midi,
+      // 演奏层发声音高（313–507 拍感知偏高修正）：示范发声与音块/
+      // 亮键跟随 soundMidi，谱面 midi 与跟弹目标不变；缺省=midi。
+      soundMidi: parseNote(n.soundMidi) ?? midi,
+      start, dur,
       hand: normHand(n.hand ?? n.side ?? n.staff) || (midi < 60 ? 'left' : 'right'),
       vel: clamp(Number.isFinite(vel) ? vel : 0.8, 0.05, 1),
       timing: Number(n.timing) || 0,
@@ -1669,8 +1673,9 @@ function demoBeatNow() {
   return secToBeat(demo.anchorSec + elapsedSec * state.speed);
 }
 function demoVisualOn(note) {
-  demoActive.set(note.midi, (demoActive.get(note.midi) || 0) + 1);
-  visualOn(note.midi, note.hand);
+  const sm = note.soundMidi ?? note.midi; // 音块/亮键与发声一致
+  demoActive.set(sm, (demoActive.get(sm) || 0) + 1);
+  visualOn(sm, note.hand);
 }
 function demoVisualOff(midi) {
   const n = (demoActive.get(midi) || 1) - 1;
@@ -1767,15 +1772,16 @@ function demoScheduleTick() {
     const offBeat = onBeat + note.dur * (note.gate ?? 1); // 停连 gate（视觉 off 同步）
     const onCtx = ctxTimeForBeat(onBeat);
     const offCtx = ctxTimeForBeat(offBeat);
+    const soundMidi = note.soundMidi ?? note.midi; // 演奏层发声音高
     if (audio && audio.noteOn) {
       try {
-        audio.noteOn(note.midi, note.vel, onCtx, 'demo');
-        audio.noteOff(note.midi, offCtx, { damp: note.damp || 0 }); // 半制音，踏板下也出凹口
+        audio.noteOn(soundMidi, note.vel, onCtx, 'demo');
+        audio.noteOff(soundMidi, offCtx, { damp: note.damp || 0 }); // 半制音，踏板下也出凹口
       } catch (e) {}
     }
     demo.scheduledNotes++;
     queueVisual({ t: perfTimeForCtx(onCtx), type: 'on', note });
-    queueVisual({ t: perfTimeForCtx(offCtx), type: 'off', midi: note.midi });
+    queueVisual({ t: perfTimeForCtx(offCtx), type: 'off', midi: soundMidi });
   }
   while (demo.pedalIdx < PIECE.pedals.length) {
     const p = PIECE.pedals[demo.pedalIdx];
