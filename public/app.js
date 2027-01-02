@@ -4,14 +4,14 @@
 import { sound } from './sound.js';
 import { createBoard, ludoPlaneXY } from './boards.js';
 import { initAiChat } from './ai-chat.js';
-import { initMusic } from './music.js?v=20270102g';
+import { initMusic } from './music.js?v=20270102h';
 import { initDailyQuote } from './quotes.js';
 import { showGameOverSplash, preloadGameOverImg } from './gameover-splash.js';
-import { startHomeFx, stopHomeFx, getAiStone, clearAiStone } from './home-fx.js?v=20270102g';
-import { coverThen, startFlash, revealOnly, whenRevealed, isCurtainCovered } from './transition.js?v=20270102g';
-import { initRobot, robotEvent } from './robot.js?v=20270102g';
-import { initWorld, openWorld } from './world.js?v=20270102g';
-import { t, getLang, setLang, applyI18n, onLangChange, gameName, randomNameForLang } from './i18n.js?v=20270102g';
+import { startHomeFx, stopHomeFx, getAiStone, clearAiStone } from './home-fx.js?v=20270102h';
+import { coverThen, startFlash, revealOnly, whenRevealed, isCurtainCovered } from './transition.js?v=20270102h';
+import { initRobot, robotEvent } from './robot.js?v=20270102h';
+import { initWorld, openWorld } from './world.js?v=20270102h';
+import { t, getLang, setLang, applyI18n, onLangChange, gameName, randomNameForLang } from './i18n.js?v=20270102h';
 import { RoomChannel, MQTT_BROKER_CN } from './mqtt-room.js';
 import { createHostEngine } from './room-host.js';
 import {

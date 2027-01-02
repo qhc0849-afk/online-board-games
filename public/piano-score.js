@@ -2838,6 +2838,29 @@ const SECTIONS = [
  *     加深停连谷值；65–81/105–112/121–128 rubato ×1.5。
  *     回滚项：桥还原音高、82–88 旋律升八度、尾声抬顶、整体
  *     rubato 增减、tempo 改动均实测变差未保留。
+ * 2027-01-02 项目 2 演奏层修正（声部层审计：soundMidi 全曲
+ * =midi 无错发声，错在 vel 层叠加反转——89–104 内 75/77
+ * vel0.89 盖顶 78/82 的 0.43–0.46、105–111 顶 87 的 0.45
+ * vs 内 82 的 0.84、112 顶 0.95 断崖、80–81 顶钳 0.351 内
+ * 0.54 低 0.70、63–64 顶 70/69 的 0.28–0.33 掉洞、65–72
+ * 顶 0.50 内 0.54 反转 28/29 组、71 补内 77/80 最响、
+ * ostinato 中位 0.71 过响）：
+ *  14. buildScore 末尾后处理护栏+定点，只动 59–112 小节
+ *     vel/timing（编码音/跟弹/gate/damp/踏板/瀑布流显示与
+ *     项目 1/3 逐音不变）：定点按段把顶声部抬回/压回目标带
+ *     （63–64 顶 0.48、65–72 顶 0.58–0.61 内封顶 0.54、
+ *     76 顶 85→0.70、79 补 75→0.62、78 内 70→0.44、
+ *     80–81 顶 0.62/0.56 内封顶 0.50、89–104 顶 77–82→
+ *     0.65–0.68 内 75/77 封顶 0.70 且左手 ostinato 等比缩
+ *     至中位 0.62、105–111 顶 87→0.60 峰值 89–92→
+ *     0.68–0.71 内 82/77 封顶 0.70/0.66、107 内 80→0.62
+ *     顶 85→0.60、108 补 90→0.54、111 内 77→0.60 顶
+ *     82→0.64、112 顶→0.72 内 77→0.62 消断崖；定点值经
+ *     离线渲染对照原录音在目标带内选优，见 CONTRACT）；全局护栏
+ *     65–81 顶≥内+0.03、82–104 顶≥内+0.02 且内≤0.72、
+ *     105–111 顶≥内−0.10 且内≤0.70、82–112 低音≤0.68
+ *     （护栏靠压内声部实现，不顶破定点顶音带）；timing 钳
+ *     ±0.06 且顶音不晚于同组内声部。
  * 全部由音符数据确定性生成，无随机数。 */
 
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
@@ -3494,6 +3517,107 @@ function buildScore() {
         count: rep && start - rep.lastStart <= 1.01 ? rep.count + 1 : 0,
         lastStart: start,
       });
+    }
+  }
+
+  /* ---- 项目 2 演奏层修正（见演奏层注释 14；后处理护栏+定点，
+     只动 59–112 小节 vel/timing，编码音/跟弹/gate/damp/踏板
+     与项目 1/3 不变。顺序：定点 → 全局护栏（压内声部保顶音
+     目标带）→ timing 钳制） ---- */
+  {
+    const capV = (n, hi) => { n.vel = roundTo(Math.min(n.vel, hi), 3); };
+    const setV = (n, v) => { n.vel = roundTo(v, 3); };
+    // 89–104 左手 ostinato 等比缩放至中位 0.62（旧中位 0.71 过响）
+    const ostVels = notes.filter((n) => n.bar >= 89 && n.bar <= 104 && n.hand === 'L')
+      .map((n) => n.vel).sort((a, b) => a - b);
+    const ostFactor = 0.62 / ostVels[Math.floor(ostVels.length / 2)];
+    for (const group of groups.values()) {
+      const bar = group[0].bar;
+      if (bar < 59 || bar > 112) continue;
+      const rh = group.filter((n) => n.hand === 'R').sort((a, b) => b.midi - a.midi);
+      const lh = group.filter((n) => n.hand === 'L').sort((a, b) => a.midi - b.midi);
+      const melody = rh[0], innerR = rh.slice(1), bass = lh[0], innerL = lh.slice(1);
+
+      /* 定点 */
+      if (bar >= 63 && bar <= 64) { // 桥顶掉洞抬回、内 60 退后
+        if (melody && (melody.midi === 70 || melody.midi === 69)) setV(melody, 0.48);
+        innerR.filter((n) => n.midi === 60).forEach((n) => capV(n, 0.44));
+      }
+      if (bar >= 65 && bar <= 72) { // 高八度顶/内反转纠正
+        if (melody) setV(melody, clamp(0.59 + (melody.vel - 0.52) * 0.25, 0.58, 0.62));
+        innerR.forEach((n) => capV(n, 0.54));
+        if (bar === 71) { // 补音不再是同柱最响
+          innerR.filter((n) => n.midi === 77 || n.midi === 80)
+            .forEach((n) => setV(n, 0.50));
+        }
+      }
+      if (bar === 76 && melody && melody.midi === 85) setV(melody, 0.70);
+      if (bar === 79) { // 79@3.5 补音 75 随顶声部层但不尖出
+        group.filter((n) => n.start === 379.5 && n.midi === 75)
+          .forEach((n) => setV(n, 0.62));
+      }
+      if (bar === 78) {
+        innerR.filter((n) => n.midi === 70).forEach((n) => setV(n, 0.44));
+        lh.filter((n) => n.midi === 54).forEach((n) => capV(n, 0.50));
+      }
+      if (bar >= 80 && bar <= 81) { // 顶钳 0.351 抬回、内/低退后
+        if (melody) setV(melody, melody.midi >= 72 ? 0.62 : 0.56);
+        [...innerR, ...innerL].forEach((n) => capV(n, 0.50));
+        if (bass) capV(bass, 0.58);
+      }
+      if (bar >= 89 && bar <= 104) { // 内 75/77 盖顶纠正 + ostinato 瘦身
+        innerR.filter((n) => n.midi === 75 || n.midi === 77)
+          .forEach((n) => capV(n, 0.70));
+        if (melody && melody.midi >= 77 && melody.midi <= 82) {
+          setV(melody, clamp(0.65 + (melody.midi - 77) * 0.01, 0.62, 0.68));
+        }
+        lh.forEach((n) => setV(n, Math.min(0.68, n.vel * ostFactor)));
+      }
+      if (bar >= 105 && bar <= 111) { // 骨架顶/内层差收窄（双层保留）
+        if (melody && melody.midi === 87) setV(melody, 0.60);
+        else if (melody && melody.midi >= 89 && melody.midi <= 92) {
+          setV(melody, 0.68 + (melody.midi - 89) * 0.01);
+        }
+        innerR.filter((n) => n.midi === 82).forEach((n) => capV(n, 0.70));
+        innerR.filter((n) => n.midi === 77).forEach((n) => capV(n, 0.66));
+        if (bar === 107) {
+          innerR.filter((n) => n.midi === 80).forEach((n) => setV(n, 0.62));
+          if (melody && melody.midi === 85) setV(melody, 0.60);
+        }
+        if (bar === 108) { // 108@2.5 补音 90 轻带过（音高置信低）
+          group.filter((n) => n.start === 494.5 && n.midi === 90)
+            .forEach((n) => setV(n, 0.54));
+        }
+        if (bar === 111) {
+          innerR.filter((n) => n.midi === 77).forEach((n) => setV(n, 0.60));
+          if (melody && melody.midi === 82) setV(melody, 0.64);
+        }
+      }
+      if (bar === 112) { // 消 0.95 断崖，与 111 尾/113 入口衔接
+        if (melody) setV(melody, 0.72);
+        innerR.filter((n) => n.midi === 77).forEach((n) => setV(n, 0.62));
+        innerR.filter((n) => n.midi !== 77).forEach((n) => capV(n, 0.68));
+        if (bass) capV(bass, 0.68);
+      }
+
+      /* 全局护栏：内声部上限 + 顶/内层差（压内保顶）+ 低音上限 */
+      if (bar >= 82 && bar <= 111) {
+        innerR.forEach((n) => capV(n, bar <= 104 ? 0.72 : 0.70));
+      }
+      if (bar >= 82 && bar <= 112 && bass) capV(bass, 0.68);
+      if (melody && innerR.length) {
+        const margin = bar >= 65 && bar <= 81 ? 0.03
+          : bar >= 82 && bar <= 104 ? 0.02
+            : bar >= 105 && bar <= 111 ? -0.10 : null;
+        if (margin !== null) innerR.forEach((n) => capV(n, melody.vel - margin));
+      }
+
+      /* timing：钳 ±0.06（rubato ×1.5 段回收），顶音不晚于内声部 */
+      for (const n of group) n.timing = roundTo(clamp(n.timing, -0.06, 0.06), 4);
+      if (melody && innerR.length) {
+        melody.timing = roundTo(
+          Math.min(melody.timing, ...innerR.map((n) => n.timing)), 4);
+      }
     }
   }
 
