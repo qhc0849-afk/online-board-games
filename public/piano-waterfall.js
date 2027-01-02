@@ -1,0 +1,618 @@
+// piano-waterfall.js —— 网页钢琴「瀑布流」视图（2027-01-02 新增）。
+// 纵向音符块从上落下到键盘判定线：右手蓝、左手绿，块长=时值，
+// 块上指法数字（按手位推算，非原谱指法）、左侧和弦标记随播放滚动、
+// 背景小节/拍网格、底部键盘同步亮键（C4 标记）。布局与配色参照
+// 用户提供的参考截图，原创实现，不复制任何第三方代码/素材/商标。
+//
+// 播放不自建调度器：复用 piano.js 示范演奏的音频时钟 lookahead
+// 调度（host.getBeat 与发声同一时间轴），音块底边到达判定线的
+// 拍位 = start+timing，与 noteOn 排入音频时钟的时刻严格一致；
+// 暂停/拖动/跳转/变速/换手都走 host 的既有路径取消已调度音符。
+//
+// 本文件前半是纯逻辑（指法推算/可视窗二分/和弦与小节定位/键盘
+// 几何），供 test/piano.test.js 单测；后半是 Canvas 视图控制器。
+// 性能：只绘可视窗音符（二分查找窗口）、扁平填充零 shadowBlur
+// 零逐帧渐变、几何/字体缓存、DPR 封顶 1.5、布局只在 resize 时读。
+
+/* ================= 纯逻辑 ================= */
+
+const BLACK_PC = new Set([1, 3, 6, 8, 10]);
+export const isBlackKey = (midi) => BLACK_PC.has(((midi % 12) + 12) % 12);
+
+// 瀑布流键盘音域：覆盖全曲 29–101 并留边距，48 个白键整幅排布
+// （桌面白键约 30px，窄屏自动变窄、指法数字按块宽隐藏）。
+export const WF_RANGE = { lo: 24, hi: 105 };
+
+// 白键序（diatonic index）：黑键归到下方白键，指法手位按白键步进算。
+const PC_STEP = [0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6];
+export function diaIndex(midi) {
+  return Math.floor(midi / 12) * 7 + PC_STEP[((midi % 12) + 12) % 12];
+}
+
+const handOf = (n) => (n.hand === 'L' || n.hand === 'left' ? 'L' : 'R');
+
+/* 指法推算（1=拇指 … 5=小指）：按手维护手位锚点 anchorU（拇指所在
+ * 的白键序坐标 u，右手 u=dia、左手 u=-dia 使两手同构）。同起音组
+ * 视为一次落手：跨度 ≤4 个白键步时锚点取离上一手位最近的可行值
+ * （手尽量不动，重复音同指）；跨度更大（宽和弦）按音高次序把
+ * 1–5 摊开。单音越出手位范围才移手，落在 1/5 指；乐句间隙
+ * >1.5 拍的单音重新居中（3 指）。结果只是合理推算，UI 已标注。 */
+export function computeFingerings(notes) {
+  const out = new Map();
+  for (const hand of ['L', 'R']) {
+    const mine = (notes || [])
+      .filter((n) => handOf(n) === hand)
+      .sort((a, b) => a.start - b.start || a.midi - b.midi);
+    const u = (n) => (hand === 'R' ? diaIndex(n.midi) : -diaIndex(n.midi));
+    let anchor = null;
+    let lastStart = null;
+    let lastSingleU = null; // 上一单音的 u（穿指/跨指判定）
+    let i = 0;
+    while (i < mine.length) {
+      let j = i + 1;
+      while (j < mine.length && Math.abs(mine[j].start - mine[i].start) < 1e-3) j++;
+      const group = mine.slice(i, j).sort((a, b) => u(a) - u(b) || a.midi - b.midi);
+      const us = group.map(u);
+      const span = us[us.length - 1] - us[0];
+      let fingers;
+      if (span > 4 && group.length > 1) {
+        // 宽和弦：1 与 5 撑两端，中间按次序摊开
+        fingers = group.map((_, k) => 1 + Math.round((4 * k) / (group.length - 1)));
+        anchor = us[0];
+      } else {
+        const lo = us[us.length - 1] - 4; // 锚点可行区间 [lo, hi]
+        const hi = us[0];
+        if (anchor === null) {
+          anchor = Math.min(hi, Math.max(lo, us[0] - 2)); // 首音居中 3 指
+        } else if (group.length === 1 && lastStart !== null
+          && group[0].start - lastStart > 1.5
+          && (us[0] < anchor || us[0] > anchor + 4)) {
+          anchor = us[0] - 2; // 乐句间隙后重新居中
+        } else if (anchor < lo) {
+          // 被迫向高音移手：级进单音穿指（拇指钻过，3-4-5-1-2），
+          // 跳进落 4 指而非小指，给后续上行留余量
+          const stepIn = group.length === 1 && lastSingleU !== null
+            && us[0] - lastSingleU >= 1 && us[0] - lastSingleU <= 2;
+          anchor = stepIn ? hi : Math.min(hi, lo + 1);
+        } else if (anchor > hi) {
+          // 被迫向低音移手：级进单音跨指（5 指越过拇指），跳进落 2 指
+          const stepIn = group.length === 1 && lastSingleU !== null
+            && lastSingleU - us[0] >= 1 && lastSingleU - us[0] <= 2;
+          anchor = stepIn ? lo : Math.max(lo, hi - 1);
+        }
+        // 否则手位不动（重复音同指）
+        fingers = us.map((x) => x - anchor + 1);
+      }
+      // 同组不同音指法严格递增（半音相邻 dia 相同也要分指），封顶 5；
+      // 同音重复（双声部同音）共用同一指。
+      for (let k = 1; k < fingers.length; k++) {
+        if (group[k].midi !== group[k - 1].midi) {
+          fingers[k] = Math.max(fingers[k], fingers[k - 1] + 1);
+        } else {
+          fingers[k] = fingers[k - 1];
+        }
+      }
+      const over = fingers[fingers.length - 1] - 5;
+      if (over > 0) fingers = fingers.map((f) => Math.max(1, f - over));
+      group.forEach((n, k) => out.set(n, Math.min(5, Math.max(1, fingers[k]))));
+      lastStart = group[0].start;
+      lastSingleU = group.length === 1 ? us[0] : null;
+      i = j;
+    }
+  }
+  return out;
+}
+
+/* 可视窗二分：notes 按 start 升序。返回 [lo, hi) 下标区间，覆盖
+ * 所有可能与 [nowBeat, nowBeat+horizonBeats] 相交的音（长音靠
+ * maxDur 回溯，调用方再按 end 过滤）。逐帧只扫这一小段。 */
+export function visibleRange(notes, nowBeat, horizonBeats, maxDur) {
+  const from = nowBeat - maxDur;
+  const to = nowBeat + horizonBeats;
+  let lo = 0, hi = notes.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (notes[mid].start < from) lo = mid + 1; else hi = mid;
+  }
+  const start = lo;
+  hi = notes.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (notes[mid].start <= to) lo = mid + 1; else hi = mid;
+  }
+  return [start, lo];
+}
+
+// 和弦段定位：beat 处生效的段下标（-1 = 首段之前）。
+export function chordIndexAtBeat(segs, beat) {
+  let lo = 0, hi = segs.length - 1, ans = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (segs[mid].beat <= beat + 1e-6) { ans = mid; lo = mid + 1; } else hi = mid - 1;
+  }
+  return ans;
+}
+export function chordAtBeat(segs, beat) {
+  const i = chordIndexAtBeat(segs, beat);
+  return i >= 0 ? segs[i] : null;
+}
+
+// 拍位 → 小节/小节内拍（barStartBeat 含末尾总拍，长度 bars+1）。
+export function barBeatAt(barStartBeat, beat) {
+  const bars = barStartBeat.length - 1;
+  const b = Math.max(0, Math.min(beat, barStartBeat[bars]));
+  let lo = 0, hi = bars - 1, bar = bars;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (barStartBeat[mid] <= b + 1e-9) { bar = mid + 1; lo = mid + 1; } else hi = mid - 1;
+  }
+  const start = barStartBeat[bar - 1];
+  const beatsInBar = barStartBeat[bar] - start;
+  return { bar, beatInBar: b - start, beatsInBar };
+}
+
+// 项目 1/2/3 定位（beat 落在哪个拼接项目）。
+export function projectAtBeat(projects, beat) {
+  for (const p of projects) if (beat >= p.startBeat && beat < p.endBeat) return p;
+  return beat < projects[0].startBeat ? projects[0] : projects[projects.length - 1];
+}
+
+// 和弦标记美化：Gb → G♭、F# → F♯（只动音名后的升降号）。
+export function prettyChord(name) {
+  return String(name || '').replace(/([A-G])b/g, '$1♭').replace(/([A-G])#/g, '$1♯');
+}
+
+/* 键盘几何：[lo, hi] 音域整幅排布。白键等宽，黑键居中于相邻白键
+ * 分界、宽 0.62 白键。返回 Map midi -> {x, w, black, cx}。 */
+export function buildKeyGeometry(lo, hi, width) {
+  let whiteCount = 0;
+  for (let m = lo; m <= hi; m++) if (!isBlackKey(m)) whiteCount++;
+  const whiteW = width / Math.max(1, whiteCount);
+  const geom = new Map();
+  let wi = 0;
+  for (let m = lo; m <= hi; m++) {
+    if (isBlackKey(m)) {
+      const cx = wi * whiteW;
+      const w = whiteW * 0.62;
+      geom.set(m, { x: cx - w / 2, w, cx, black: true });
+    } else {
+      geom.set(m, { x: wi * whiteW, w: whiteW, cx: (wi + 0.5) * whiteW, black: false });
+      wi++;
+    }
+  }
+  return { whiteCount, whiteW, geom };
+}
+
+/* ================= 视图控制器 =================
+ * host 由 piano.js 提供（播放/调度/文案/用户弹奏的唯一通道）：
+ *   notes/chordSegs/barStartBeat/projects/totalBeats 数据
+ *   getBeat()/isPlaying()/togglePlay()/seekBeat(b)/setHand(v)/getHand()
+ *   userPress(midi,src)/userRelease(midi,src)/userActiveMidis()
+ *   t(key,vars) 文案；onOpen()/onClose() 生命周期（范围/暂停归 host）
+ * root 为 piano.html 里的 #wf 覆盖层，内部控件按 data-wf-* 查询；
+ * 速度按钮带 data-speed，由 piano.js 既有接线统一处理（含与教学区
+ * 同步 active），本控制器不重复绑定。 */
+export function createWaterfall(host, root) {
+  const $ = (sel) => root.querySelector(sel);
+  const $$ = (sel) => [...root.querySelectorAll(sel)];
+  const canvas = $('#wf-canvas');
+  const ctx = canvas.getContext('2d');
+  const pill = $('#wf-pill');
+  const progress = $('#wf-progress');
+  const posLabel = $('#wf-pos');
+  const playBtn = $('#wf-play');
+  const performBtn = $('#wf-perform');
+
+  const fingers = computeFingerings(host.notes);
+  const wfNotes = host.notes.map((n) => ({
+    midi: n.soundMidi ?? n.midi, // 音块/亮键与发声一致（演奏层音高）
+    hand: n.hand,
+    onset: n.start + (n.timing || 0), // 到达判定线 = 发声时刻
+    end: n.start + (n.timing || 0) + n.dur,
+    gateEnd: n.start + (n.timing || 0) + n.dur * (n.gate ?? 1),
+    finger: fingers.get(n) || 0,
+    x: 0, w: 0, black: isBlackKey(n.soundMidi ?? n.midi),
+  }));
+  const maxDur = Math.max(1, ...host.notes.map((n) => n.dur)) + 1;
+  // 二分窗按 onset 排序（与 start 同序，timing 微偏移不跨组）
+  const byOnset = [...wfNotes].sort((a, b) => a.onset - b.onset);
+  const onsetProxy = byOnset.map((n) => ({ start: n.onset }));
+
+  const COL = {
+    bg: '#050505',
+    gridBeat: 'rgba(255,255,255,0.10)',
+    gridBar: 'rgba(255,255,255,0.28)',
+    gridOct: 'rgba(255,255,255,0.07)',
+    judge: 'rgba(255,255,255,0.55)',
+    beatNum: 'rgba(255,255,255,0.38)',
+    chord: 'rgba(255,255,255,0.92)',
+    chordFuture: 'rgba(255,255,255,0.55)',
+    project: 'rgba(232,189,106,0.85)',
+    right: '#35a7f5', rightBlack: '#2b93dd', rightActive: '#7cc9ff',
+    left: '#0eb57f', leftBlack: '#0a9c6e', leftActive: '#2ee6a8',
+    whiteKey: '#e8e8e8', whiteKeyEdge: '#9a9a9a',
+    blackKey: '#111111', blackKeyEdge: '#000000',
+    userKey: '#e8bd6a',
+  };
+
+  let open = false;
+  let rafId = 0;
+  let cssW = 0, cssH = 0, dpr = 1;
+  let keyGeom = null;
+  let kbH = 110; // 键盘高（resize 时按高度定）
+  let dragging = false;
+  let lastUiAt = 0;
+  let lastPosText = '';
+  let lastPlayState = null;
+  let frameTimes = []; // 近帧时间戳，debug fps
+  let drawnNotes = 0;
+  let lastBeat = 0;
+
+  function resize() {
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    if (!w || !h) return;
+    dpr = Math.min(1.5, window.devicePixelRatio || 1);
+    if (w === cssW && h === cssH && canvas.width === Math.round(w * dpr)) return;
+    cssW = w; cssH = h;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    kbH = Math.max(64, Math.min(118, Math.round(h * 0.17)));
+    keyGeom = buildKeyGeometry(WF_RANGE.lo, WF_RANGE.hi, w);
+    for (const n of wfNotes) {
+      const g = keyGeom.geom.get(n.midi);
+      if (g) {
+        // 音块宽：白键音占键宽 82%，黑键音占黑键宽 92%（照截图块宽）
+        n.w = g.black ? g.w * 0.92 : g.w * 0.82;
+        n.x = g.cx - n.w / 2;
+      } else { n.w = 0; n.x = -100; }
+    }
+  }
+
+  function draw(now) {
+    if (!cssW) resize();
+    if (!cssW) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const beat = host.getBeat();
+    lastBeat = beat;
+    const fallH = cssH - kbH;
+    const judgeY = fallH;
+    // 每拍像素：桌面约 8 拍一屏（照截图块高比例），窄屏保底 52
+    const ppb = Math.max(52, Math.min(112, fallH / 8));
+    const horizon = fallH / ppb + 0.5;
+    const yOf = (b) => judgeY - (b - beat) * ppb;
+
+    ctx.fillStyle = COL.bg;
+    ctx.fillRect(0, 0, cssW, cssH);
+
+    // 纵向八度线（每个 C）
+    ctx.strokeStyle = COL.gridOct;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let m = 24; m <= WF_RANGE.hi; m += 12) {
+      const g = keyGeom.geom.get(m);
+      if (!g) continue;
+      const x = Math.round(g.x) + 0.5;
+      ctx.moveTo(x, 0); ctx.lineTo(x, judgeY);
+    }
+    ctx.stroke();
+
+    // 横向拍/小节网格 + 右侧拍号（照截图右侧 1/2/3）
+    const firstBeatLine = Math.ceil(beat - 0.001);
+    ctx.font = '11px system-ui, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'bottom';
+    for (let b = firstBeatLine; b <= beat + horizon; b++) {
+      const y = yOf(b);
+      if (y < -2 || y > judgeY + 2) continue;
+      const pos = barBeatAt(host.barStartBeat, Math.min(b, host.totalBeats));
+      const isBar = Math.abs(pos.beatInBar) < 1e-6 && b < host.totalBeats;
+      ctx.strokeStyle = isBar ? COL.gridBar : COL.gridBeat;
+      ctx.beginPath();
+      ctx.moveTo(0, Math.round(y) + 0.5);
+      ctx.lineTo(cssW, Math.round(y) + 0.5);
+      ctx.stroke();
+      if (b < host.totalBeats) {
+        ctx.fillStyle = COL.beatNum;
+        ctx.fillText(String(Math.floor(pos.beatInBar) + 1), cssW - 6, y - 3);
+      }
+    }
+
+    // 项目 1→2→3 边界线（金色，带标记）
+    ctx.font = 'bold 12px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    for (const p of host.projects) {
+      if (p.id === 1) continue;
+      const y = yOf(p.startBeat);
+      if (y < 0 || y > judgeY) continue;
+      ctx.strokeStyle = COL.project;
+      ctx.beginPath();
+      ctx.moveTo(0, Math.round(y) + 0.5);
+      ctx.lineTo(cssW, Math.round(y) + 0.5);
+      ctx.stroke();
+      ctx.fillStyle = COL.project;
+      ctx.fillText(host.t('wfProject', { n: p.id }), 10, y - 5);
+    }
+
+    // 左侧和弦标记：未来段随滚动上行（照截图 Ab7/Gb 在上），
+    // 当前段钉在判定线左上，保证随时可读。
+    const ci = chordIndexAtBeat(host.chordSegs, beat);
+    ctx.font = 'bold 15px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'bottom';
+    for (let i = Math.max(0, ci + 1); i < host.chordSegs.length; i++) {
+      const seg = host.chordSegs[i];
+      if (seg.beat > beat + horizon) break;
+      // 相邻同名段只标一次（照截图每个和弦变化标一处）
+      if (host.chordSegs[i - 1] && host.chordSegs[i - 1].name === seg.name) continue;
+      const y = yOf(seg.beat);
+      if (y < 14 || y > judgeY) continue;
+      ctx.fillStyle = COL.chordFuture;
+      ctx.fillText(prettyChord(seg.name), 10, y - 4);
+    }
+    if (ci >= 0) {
+      ctx.fillStyle = COL.chord;
+      ctx.fillText(prettyChord(host.chordSegs[ci].name), 10, judgeY - 6);
+    }
+
+    // 音符块（只扫可视窗；左手先画，右手在上）
+    const hand = host.getHand();
+    const [lo, hi] = visibleRange(onsetProxy, beat, horizon, maxDur);
+    const active = new Map(); // midi -> hand（判定线处正在按住的键）
+    drawnNotes = 0;
+    for (const passHand of ['left', 'right']) {
+      if (hand !== 'both' && hand !== passHand) continue;
+      for (let i = lo; i < hi; i++) {
+        const n = byOnset[i];
+        if (n.hand !== passHand || n.end <= beat || n.w <= 0) continue;
+        const yBottom = Math.min(judgeY, yOf(n.onset));
+        const yTop = yOf(n.end);
+        if (yTop >= judgeY) continue;
+        const isActive = beat >= n.onset && beat < n.gateEnd;
+        if (isActive) active.set(n.midi, n.hand);
+        const hgt = Math.max(3, yBottom - Math.max(0, yTop));
+        const y = yBottom - hgt;
+        ctx.fillStyle = n.hand === 'right'
+          ? (isActive ? COL.rightActive : n.black ? COL.rightBlack : COL.right)
+          : (isActive ? COL.leftActive : n.black ? COL.leftBlack : COL.left);
+        const r = Math.min(4, n.w / 2, hgt / 2);
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(n.x, y, n.w, hgt, r);
+        else ctx.rect(n.x, y, n.w, hgt);
+        ctx.fill();
+        drawnNotes++;
+        // 指法数字（块底内侧，照截图；块太窄/太矮时隐藏）
+        if (n.finger && n.w >= 11 && hgt >= 13) {
+          ctx.fillStyle = '#ffffff';
+          ctx.font = `bold ${Math.min(14, Math.round(n.w * 0.72))}px system-ui, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'bottom';
+          ctx.fillText(String(n.finger), n.x + n.w / 2, yBottom - 1.5);
+        }
+      }
+    }
+
+    // 判定线
+    ctx.fillStyle = COL.judge;
+    ctx.fillRect(0, judgeY - 1, cssW, 1.5);
+
+    drawKeyboard(judgeY, active);
+    frameTimes.push(now);
+    if (frameTimes.length > 240) frameTimes.splice(0, 120);
+  }
+
+  function drawKeyboard(top, active) {
+    const userActive = new Set(host.userActiveMidis());
+    // 白键
+    for (let m = WF_RANGE.lo; m <= WF_RANGE.hi; m++) {
+      const g = keyGeom.geom.get(m);
+      if (g.black) continue;
+      const hand = active.get(m);
+      // 谱面亮键优先于用户按压色（示范音也进 activeNotes，不能盖掉手色）
+      ctx.fillStyle = hand === 'right' ? COL.right
+        : hand === 'left' ? COL.left
+        : userActive.has(m) ? COL.userKey
+        : COL.whiteKey;
+      ctx.fillRect(g.x, top, g.w, kbH);
+      ctx.strokeStyle = COL.whiteKeyEdge;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(g.x + 0.5, top + 0.5, g.w - 1, kbH - 1);
+    }
+    // 黑键（高 62%）
+    const bh = Math.round(kbH * 0.62);
+    for (let m = WF_RANGE.lo; m <= WF_RANGE.hi; m++) {
+      const g = keyGeom.geom.get(m);
+      if (!g.black) continue;
+      const hand = active.get(m);
+      ctx.fillStyle = hand === 'right' ? COL.rightActive
+        : hand === 'left' ? COL.leftActive
+        : userActive.has(m) ? COL.userKey
+        : COL.blackKey;
+      ctx.fillRect(g.x, top, g.w, bh);
+    }
+    // C4 标记（照截图键盘下方）
+    const c4 = keyGeom.geom.get(60);
+    if (c4) {
+      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      ctx.font = '11px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText('C4', c4.cx, top + kbH - 4);
+    }
+  }
+
+  function syncUi() {
+    const playing = host.isPlaying();
+    if (playing !== lastPlayState) {
+      lastPlayState = playing;
+      playBtn.textContent = playing ? host.t('wfPause') : host.t('wfPlay');
+      performBtn.textContent = (playing ? '⏸ ' : '▶ ') + host.t('wfPerform');
+      pill.hidden = playing;
+      pill.textContent = host.t('wfClickPlay');
+    }
+    const beat = lastBeat;
+    if (!dragging) {
+      progress.value = String(Math.round((beat / host.totalBeats) * 1000));
+    }
+    const pos = barBeatAt(host.barStartBeat, beat);
+    const proj = projectAtBeat(host.projects, beat);
+    const text = host.t('wfPos', {
+      p: proj.id, bar: pos.bar, beat: Math.floor(pos.beatInBar) + 1,
+      cur: Math.floor(beat), total: host.totalBeats,
+    });
+    if (text !== lastPosText) {
+      lastPosText = text;
+      posLabel.textContent = text;
+    }
+    $$('[data-wf-project]').forEach((b) => {
+      b.classList.toggle('active', Number(b.dataset.wfProject) === proj.id);
+    });
+  }
+
+  function loop(now) {
+    if (!open) return;
+    draw(now);
+    if (now - lastUiAt >= 100) { lastUiAt = now; syncUi(); }
+    rafId = requestAnimationFrame(loop);
+  }
+
+  /* ---------- 控件接线 ---------- */
+  playBtn.addEventListener('click', () => host.togglePlay());
+  performBtn.addEventListener('click', () => host.togglePlay());
+  $('#wf-close').addEventListener('click', () => close());
+  $('#wf-full').addEventListener('click', () => {
+    try {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else if (root.requestFullscreen) root.requestFullscreen();
+    } catch (e) { /* 全屏不可用时静默 */ }
+  });
+  $$('[data-wf-hand]').forEach((b) => {
+    b.addEventListener('click', () => host.setHand(b.dataset.wfHand));
+  });
+  $$('[data-wf-project]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const p = host.projects.find((x) => x.id === Number(b.dataset.wfProject));
+      if (p) host.seekBeat(p.startBeat);
+    });
+  });
+  progress.addEventListener('pointerdown', () => { dragging = true; });
+  window.addEventListener('pointerup', () => { dragging = false; });
+  progress.addEventListener('input', () => {
+    host.seekBeat((Number(progress.value) / 1000) * host.totalBeats);
+  });
+
+  // 画布点按：落下区 = 播放/暂停（照截图「点击播放」），
+  // 键盘区 = 直接弹奏（多指、刮奏），与下方 88 键同一发声路径。
+  const pointerNotes = new Map();
+  function midiAt(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    if (y < cssH - kbH) return null;
+    const bh = kbH * 0.62;
+    if (y < cssH - kbH + bh) {
+      for (let m = WF_RANGE.lo; m <= WF_RANGE.hi; m++) {
+        const g = keyGeom.geom.get(m);
+        if (g.black && x >= g.x && x <= g.x + g.w) return m;
+      }
+    }
+    for (let m = WF_RANGE.lo; m <= WF_RANGE.hi; m++) {
+      const g = keyGeom.geom.get(m);
+      if (!g.black && x >= g.x && x < g.x + g.w) return m;
+    }
+    return null;
+  }
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
+    const midi = midiAt(e.clientX, e.clientY);
+    if (midi == null) { host.togglePlay(); return; }
+    pointerNotes.set(e.pointerId, midi);
+    host.userPress(midi, 'wf:' + e.pointerId);
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!pointerNotes.has(e.pointerId)) return;
+    const midi = midiAt(e.clientX, e.clientY);
+    const prev = pointerNotes.get(e.pointerId);
+    if (midi != null && midi !== prev) {
+      host.userRelease(prev, 'wf:' + e.pointerId);
+      pointerNotes.set(e.pointerId, midi);
+      host.userPress(midi, 'wf:' + e.pointerId);
+    }
+  });
+  const endPointer = (e) => {
+    const midi = pointerNotes.get(e.pointerId);
+    if (midi != null) {
+      host.userRelease(midi, 'wf:' + e.pointerId);
+      pointerNotes.delete(e.pointerId);
+    }
+  };
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+
+  function onKeydown(e) {
+    if (!open) return;
+    if (e.code === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation(); // 别让 Esc 映射音在关视图时响一声
+      close();
+    }
+  }
+  function onResize() { if (open) resize(); }
+
+  function openView() {
+    if (open) return;
+    open = true;
+    root.hidden = false;
+    document.body.classList.add('wf-open');
+    host.onOpen();
+    lastPlayState = null;
+    lastPosText = '';
+    resize();
+    syncUi();
+    cancelAnimationFrame(rafId);
+    rafId = requestAnimationFrame(loop);
+  }
+  function close() {
+    if (!open) return;
+    open = false;
+    cancelAnimationFrame(rafId);
+    for (const [pid, midi] of [...pointerNotes]) {
+      host.userRelease(midi, 'wf:' + pid);
+      pointerNotes.delete(pid);
+    }
+    if (document.fullscreenElement) {
+      try { document.exitFullscreen(); } catch (e) { /* 忽略 */ }
+    }
+    root.hidden = true;
+    document.body.classList.remove('wf-open');
+    host.onClose();
+  }
+  document.addEventListener('keydown', onKeydown, true);
+  window.addEventListener('resize', onResize);
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(() => { if (open) resize(); }).observe(canvas);
+  }
+
+  return {
+    open: openView,
+    close,
+    isOpen: () => open,
+    refreshLang() { lastPlayState = null; lastPosText = ''; if (open) syncUi(); },
+    debugState() {
+      const now = performance.now();
+      const recent = frameTimes.filter((t) => now - t <= 1000);
+      const pos = barBeatAt(host.barStartBeat, lastBeat);
+      const ci = chordIndexAtBeat(host.chordSegs, lastBeat);
+      return {
+        open, beat: lastBeat, playing: host.isPlaying(),
+        hand: host.getHand(), drawnNotes,
+        fps: recent.length,
+        bar: pos.bar, beatInBar: Math.floor(pos.beatInBar) + 1,
+        project: projectAtBeat(host.projects, lastBeat).id,
+        chord: ci >= 0 ? host.chordSegs[ci].name : null,
+        canvas: { w: cssW, h: cssH, dpr },
+      };
+    },
+  };
+}

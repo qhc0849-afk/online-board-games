@@ -23,7 +23,7 @@
   setTimeout(function () { document.documentElement.classList.add('piano-ready'); }, 1500);
 })();
 </script>
-<link rel="stylesheet" href="piano.css?v=20270102b">
+<link rel="stylesheet" href="piano.css?v=20270102c">
 </head>
 <body>
 <header class="p-topbar">
@@ -142,11 +142,13 @@
 
       <div class="p-row wrap">
         <button id="btn-demo" class="p-btn primary big" type="button" data-t="playDemo">▶ 示范播放</button>
+        <button id="btn-waterfall" class="p-btn primary big wf-entry" type="button" data-t="wfOpen">瀑布流 ▶</button>
         <button id="btn-demo-stop" class="p-btn" type="button" data-t="stop">停止</button>
         <span class="p-seg" role="group" aria-label="speed">
           <button type="button" class="p-seg-btn" data-speed="0.5">0.5×</button>
           <button type="button" class="p-seg-btn" data-speed="0.75">0.75×</button>
           <button type="button" class="p-seg-btn active" data-speed="1">1×</button>
+          <button type="button" class="p-seg-btn" data-speed="1.25">1.25×</button>
         </span>
       </div>
 
@@ -204,8 +206,56 @@
   </div>
 </section>
 
+<!-- 瀑布流视图（全屏覆盖层）：纵向音块落向键盘，项目 1→2→3 完整拼接 -->
+<section id="wf" class="wf" hidden aria-label="waterfall">
+  <div class="wf-topbar">
+    <div class="wf-title">
+      <span class="wf-title-name">♪ Merry Christmas, Mr. Lawrence</span>
+      <span class="wf-title-sub" data-t="wfSubtitle">瀑布流 · 项目 1 → 2 → 3</span>
+    </div>
+    <div class="wf-top-controls">
+      <span class="wf-seg" role="group" aria-label="hand">
+        <button type="button" class="wf-seg-btn active" data-wf-hand="both">
+          <span class="wf-dot dot-left"></span><span class="wf-dot dot-right"></span><span data-t="bothHands">双手</span>
+        </button>
+        <button type="button" class="wf-seg-btn" data-wf-hand="left">
+          <span class="wf-dot dot-left"></span><span data-t="leftHand">左手</span>
+        </button>
+        <button type="button" class="wf-seg-btn" data-wf-hand="right">
+          <span class="wf-dot dot-right"></span><span data-t="rightHand">右手</span>
+        </button>
+      </span>
+      <span class="wf-pill-label" data-t="wfVertical" title="纵向">纵向</span>
+      <button id="wf-perform" class="wf-pill-btn" type="button">▶ 演奏</button>
+      <button id="wf-full" class="wf-icon-btn" type="button" title="全屏" aria-label="fullscreen">⛶</button>
+      <button id="wf-close" class="wf-icon-btn" type="button" title="关闭 (Esc)" aria-label="close">✕</button>
+    </div>
+  </div>
+  <div class="wf-stage">
+    <canvas id="wf-canvas" class="wf-canvas"></canvas>
+    <div id="wf-pill" class="wf-click-pill">点击播放</div>
+  </div>
+  <div class="wf-bottombar">
+    <button id="wf-play" class="wf-play-btn" type="button">▶ 播放</button>
+    <span class="wf-seg" role="group" aria-label="project">
+      <button type="button" class="wf-seg-btn active" data-wf-project="1" data-t="wfProject1">项目 1</button>
+      <button type="button" class="wf-seg-btn" data-wf-project="2" data-t="wfProject2">项目 2</button>
+      <button type="button" class="wf-seg-btn" data-wf-project="3" data-t="wfProject3">项目 3</button>
+    </span>
+    <input id="wf-progress" class="wf-progress" type="range" min="0" max="1000" value="0" aria-label="progress">
+    <span id="wf-pos" class="wf-pos"></span>
+    <span class="wf-seg" role="group" aria-label="speed">
+      <button type="button" class="wf-seg-btn" data-speed="0.5">0.5×</button>
+      <button type="button" class="wf-seg-btn" data-speed="0.75">0.75×</button>
+      <button type="button" class="wf-seg-btn active" data-speed="1">1×</button>
+      <button type="button" class="wf-seg-btn" data-speed="1.25">1.25×</button>
+    </span>
+    <span class="wf-finger-note" data-t="wfFingerNote">块上数字为推算指法</span>
+  </div>
+</section>
+
 <div id="toast" class="p-toast" aria-live="polite" hidden></div>
 
-<script type="module" src="piano.js?v=20270102b"></script>
+<script type="module" src="piano.js?v=20270102c"></script>
 </body>
 </html>

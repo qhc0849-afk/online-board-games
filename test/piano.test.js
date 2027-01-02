@@ -10,6 +10,11 @@ import {
   noteParams, createPianoAudio, SAMPLE_LAYOUT,
   SAMPLE_CENTS, SAMPLE_TUNE_TARGET_CENTS, samplePlaybackRate,
 } from '../public/piano-audio.js';
+import {
+  WF_RANGE, diaIndex, computeFingerings, visibleRange,
+  chordIndexAtBeat, chordAtBeat, barBeatAt, projectAtBeat,
+  prettyChord, buildKeyGeometry, isBlackKey,
+} from '../public/piano-waterfall.js';
 
 test('midiToName / nameToMidi 往返（含升降号拼写）', () => {
   assert.equal(NOTE_NAMES.length, 12);
@@ -764,4 +769,142 @@ test('音频调度：示范真实顺序踏板预排，noteOff 查时间轴排释
   // 最早的音（beat200）不应拖到 +5s 后才释放
   assert.ok(Math.min(...stops2) < t0 + 3 * spb,
     `首批音释放 min stop=${Math.min(...stops2).toFixed(2)} 应在换踏板附近`);
+});
+
+/* ---------------- 瀑布流视图（2027-01-02） ---------------- */
+
+test('瀑布流数据：chordSegs/barStartBeat/projects 导出完整', () => {
+  assert.equal(SCORE.barStartBeat.length, 130);
+  assert.equal(SCORE.barStartBeat[0], 0);
+  assert.equal(SCORE.barStartBeat[32], 192, '引子 32 小节 × 6 拍');
+  assert.equal(SCORE.barStartBeat[129], 580);
+  for (let i = 1; i < 130; i++) {
+    const d = SCORE.barStartBeat[i] - SCORE.barStartBeat[i - 1];
+    assert.equal(d, i <= 32 ? 6 : 4, `第 ${i} 小节拍数`);
+  }
+  assert.ok(SCORE.chordSegs.length >= 140, `和弦段 ${SCORE.chordSegs.length}`);
+  assert.deepEqual(SCORE.chordSegs[0], { bar: 1, beatInBar: 0, name: 'Gbmaj7', beat: 0 });
+  assert.equal(SCORE.chordSegs[2].name, 'Ab7/Gb');
+  assert.equal(SCORE.chordSegs[2].beat, 12);
+  for (let i = 0; i < SCORE.chordSegs.length; i++) {
+    const s = SCORE.chordSegs[i];
+    assert.equal(s.beat, SCORE.barStartBeat[s.bar - 1] + s.beatInBar);
+    if (i > 0) assert.ok(s.beat >= SCORE.chordSegs[i - 1].beat, '和弦段按拍升序');
+  }
+  // 项目 1→2→3：A58 / B54 / C17 小节，拍位 0/296/512/580 无缝拼接
+  assert.deepEqual(SCORE.projects.map((p) => [p.id, p.startBar, p.endBar, p.startBeat, p.endBeat]), [
+    [1, 1, 58, 0, 296],
+    [2, 59, 112, 296, 512],
+    [3, 113, 129, 512, 580],
+  ]);
+});
+
+test('瀑布流定位：barBeatAt/chordAtBeat/projectAtBeat 边界', () => {
+  const bb = SCORE.barStartBeat;
+  assert.deepEqual(barBeatAt(bb, 0), { bar: 1, beatInBar: 0, beatsInBar: 6 });
+  assert.deepEqual(barBeatAt(bb, 11.5), { bar: 2, beatInBar: 5.5, beatsInBar: 6 });
+  assert.deepEqual(barBeatAt(bb, 192), { bar: 33, beatInBar: 0, beatsInBar: 4 });
+  assert.deepEqual(barBeatAt(bb, 296), { bar: 59, beatInBar: 0, beatsInBar: 4 });
+  assert.deepEqual(barBeatAt(bb, 512), { bar: 113, beatInBar: 0, beatsInBar: 4 });
+  assert.equal(barBeatAt(bb, 580).bar, 129);
+  assert.equal(barBeatAt(bb, -5).bar, 1, '负拍钳到首小节');
+  assert.equal(chordAtBeat(SCORE.chordSegs, 0).name, 'Gbmaj7');
+  assert.equal(chordAtBeat(SCORE.chordSegs, 11.99).name, 'Gbmaj7');
+  assert.equal(chordAtBeat(SCORE.chordSegs, 12).name, 'Ab7/Gb');
+  assert.equal(chordAtBeat(SCORE.chordSegs, 579).name, 'Gbmaj7');
+  assert.equal(chordIndexAtBeat(SCORE.chordSegs, -1), -1);
+  assert.equal(projectAtBeat(SCORE.projects, 0).id, 1);
+  assert.equal(projectAtBeat(SCORE.projects, 295.99).id, 1);
+  assert.equal(projectAtBeat(SCORE.projects, 296).id, 2, '项目 2 跳转拍位');
+  assert.equal(projectAtBeat(SCORE.projects, 511.99).id, 2);
+  assert.equal(projectAtBeat(SCORE.projects, 512).id, 3, '项目 3 跳转拍位');
+  assert.equal(projectAtBeat(SCORE.projects, 580).id, 3);
+  assert.equal(prettyChord('Ab7/Gb'), 'A♭7/G♭');
+  assert.equal(prettyChord('Gbmaj7'), 'G♭maj7');
+  assert.equal(prettyChord('Db/E#'), 'D♭/E♯');
+});
+
+test('瀑布流可视窗：二分窗口与暴力过滤一致（含高潮密集段）', () => {
+  const notes = [...SCORE.notes].sort((a, b) => a.start - b.start);
+  const maxDur = Math.max(...notes.map((n) => n.dur)) + 1;
+  for (const beat of [0, 50, 192, 296, 388, 420.5, 512, 560, 579]) {
+    const horizon = 8.5;
+    const [lo, hi] = visibleRange(notes, beat, horizon, maxDur);
+    const windowed = notes.slice(lo, hi)
+      .filter((n) => n.start + n.dur > beat && n.start <= beat + horizon);
+    const brute = notes
+      .filter((n) => n.start + n.dur > beat && n.start <= beat + horizon);
+    assert.equal(windowed.length, brute.length, `beat ${beat} 可见音数`);
+    assert.ok(hi - lo < 260, `beat ${beat} 窗口扫描量 ${hi - lo} 应远小于全曲`);
+  }
+  // 空窗与越界
+  assert.deepEqual(visibleRange([], 0, 8, 13), [0, 0]);
+  const [lo, hi] = visibleRange(notes, 10000, 8, maxDur);
+  assert.equal(lo, hi);
+});
+
+test('瀑布流指法推算：全曲 1–5、同组单调、重复音同指、分布不退化', () => {
+  const notes = SCORE.notes.map((n) => ({ ...n, hand: n.hand === 'L' ? 'left' : 'right' }));
+  const fingers = computeFingerings(notes);
+  assert.equal(fingers.size, notes.length);
+  const dist = [0, 0, 0, 0, 0, 0];
+  for (const f of fingers.values()) {
+    assert.ok(Number.isInteger(f) && f >= 1 && f <= 5, `指法 ${f}`);
+    dist[f]++;
+  }
+  for (let f = 1; f <= 5; f++) {
+    assert.ok(dist[f] > notes.length * 0.05, `${f} 指占比过低 ${dist[f]}`);
+    assert.ok(dist[f] < notes.length * 0.45, `${f} 指占比过高 ${dist[f]}`);
+  }
+  // 同起音同手：右手音越高指越大，左手音越高指越小
+  const groups = new Map();
+  for (const n of notes) {
+    const k = n.hand + '@' + n.start;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(n);
+  }
+  for (const g of groups.values()) {
+    const s = [...g].sort((a, b) => a.midi - b.midi);
+    for (let i = 1; i < s.length; i++) {
+      if (s[i].midi === s[i - 1].midi) continue;
+      if (s[0].hand === 'right') assert.ok(fingers.get(s[i]) >= fingers.get(s[i - 1]));
+      else assert.ok(fingers.get(s[i]) <= fingers.get(s[i - 1]));
+    }
+  }
+  // 合成例：右手五指音阶 1-2-3-4-5 走向、重复音同指、左手镜像
+  const scale = [60, 62, 64, 65, 67].map((midi, i) => ({ midi, start: i, dur: 1, hand: 'right' }));
+  const sf = computeFingerings(scale);
+  const seq = scale.map((n) => sf.get(n));
+  assert.deepEqual(seq, [3, 4, 5, 1, 2], '上行音阶 3-4-5 穿指 1-2');
+  const repeat = [72, 72, 72, 72].map((midi, i) => ({ midi, start: i, dur: 1, hand: 'right' }));
+  const rf = computeFingerings(repeat);
+  assert.equal(new Set(repeat.map((n) => rf.get(n))).size, 1, '重复音同指');
+  const lhChord = [48, 52, 55].map((midi) => ({ midi, start: 0, dur: 4, hand: 'left' }));
+  const lf = computeFingerings(lhChord);
+  assert.ok(lf.get(lhChord[0]) > lf.get(lhChord[2]), '左手低音指大、高音指小');
+  assert.equal(diaIndex(60), diaIndex(61), '黑键归下方白键步');
+  assert.ok(diaIndex(62) > diaIndex(60));
+});
+
+test('瀑布流键盘几何：音域覆盖全曲、C4 定位、黑白键排布', () => {
+  const midis = SCORE.notes.map((n) => n.soundMidi ?? n.midi);
+  assert.ok(Math.min(...midis) >= WF_RANGE.lo && Math.max(...midis) <= WF_RANGE.hi,
+    '全曲音高须落在瀑布流键盘音域内');
+  const { whiteCount, whiteW, geom } = buildKeyGeometry(WF_RANGE.lo, WF_RANGE.hi, 1440);
+  assert.equal(whiteCount, 48);
+  assert.equal(whiteW, 30);
+  assert.equal(geom.size, WF_RANGE.hi - WF_RANGE.lo + 1);
+  const c4 = geom.get(60);
+  assert.equal(c4.black, false);
+  assert.ok(c4.cx > 1440 * 0.4 && c4.cx < 1440 * 0.5, 'C4 在键盘中左');
+  for (let m = WF_RANGE.lo; m <= WF_RANGE.hi; m++) {
+    const g = geom.get(m);
+    assert.equal(g.black, isBlackKey(m));
+    assert.ok(g.x >= -whiteW * 0.4 && g.x + g.w <= 1440 + whiteW * 0.4, `midi ${m} 几何越界`);
+    if (!g.black) assert.equal(g.w, whiteW);
+    else assert.ok(g.w < whiteW);
+  }
+  // 窄屏几何等比缩小
+  const small = buildKeyGeometry(WF_RANGE.lo, WF_RANGE.hi, 390);
+  assert.ok(Math.abs(small.whiteW - 390 / 48) < 1e-9);
 });

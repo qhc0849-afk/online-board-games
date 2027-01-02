@@ -9,8 +9,9 @@
 import {
   KEY_LAYOUT, PRESETS, SCORE, midiToName, nameToMidi,
   createFollowState, followAdvance,
-} from './piano-score.js?v=20270102b';
-import { createPianoAudio } from './piano-audio.js?v=20270102b';
+} from './piano-score.js?v=20270102c';
+import { createPianoAudio } from './piano-audio.js?v=20270102c';
+import { createWaterfall } from './piano-waterfall.js?v=20270102c';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -85,6 +86,19 @@ const DICT = {
   centerC: { zh: '定位中央 C', en: 'Go to Middle C' },
   middleC: { zh: '中央C', en: 'Middle C' },
   demoPiece: { zh: '示范曲', en: 'Demo piece' },
+  wfOpen: { zh: '瀑布流 ▶', en: 'Waterfall ▶' },
+  wfSubtitle: { zh: '瀑布流 · 项目 1 → 2 → 3', en: 'Waterfall · Projects 1 → 2 → 3' },
+  wfVertical: { zh: '纵向', en: 'Vertical' },
+  wfPerform: { zh: '演奏', en: 'Perform' },
+  wfPlay: { zh: '▶ 播放', en: '▶ Play' },
+  wfPause: { zh: '⏸ 暂停', en: '⏸ Pause' },
+  wfClickPlay: { zh: '点击播放', en: 'Click to play' },
+  wfProject: { zh: '项目 {n}', en: 'Project {n}' },
+  wfProject1: { zh: '项目 1', en: 'Project 1' },
+  wfProject2: { zh: '项目 2', en: 'Project 2' },
+  wfProject3: { zh: '项目 3', en: 'Project 3' },
+  wfPos: { zh: '项目 {p} · 第 {bar} 小节 · 第 {beat} 拍 · {cur} / {total} ♩', en: 'Project {p} · Bar {bar} · Beat {beat} · {cur} / {total} ♩' },
+  wfFingerNote: { zh: '块上数字为推算指法', en: 'Numbers are estimated fingering' },
   // 动态提示
   editModeOn: { zh: '编辑模式：点一个电脑键选中，再点钢琴键完成映射。', en: 'Edit mode: click a computer key, then a piano key to map it.' },
   editModeOff: { zh: '已退出编辑模式，映射已保存到本机。', en: 'Edit mode off. Mapping saved on this device.' },
@@ -147,6 +161,10 @@ const FAQ = [
   {
     q: { zh: '钢琴音色是哪来的？', en: 'Where does the piano sound come from?' },
     a: { zh: '采样音色为 Splendid Grand Piano（Steinway 三角钢琴，AKAI 采样，公有领域），与 VirtualPiano.io 所用音源相同，取自 github.com/sfzinstruments/SplendidGrandPiano。本站改动：选取 26 个根音与 PP/FF 两个力度层，截尾淡出并转码为 AAC 后分片内嵌加载；混响为本站生成式大厅混响。加载完成前先用合成音色兜底，也可在「音色」处切回合成对比。', en: 'The sampled piano is Splendid Grand Piano (Steinway grand, sampled by AKAI, public domain) — the same sample set used by VirtualPiano.io — via github.com/sfzinstruments/SplendidGrandPiano. Changes made here: 26 root notes × PP/FF velocity layers selected, tails trimmed with fade-out, transcoded to AAC and embedded for lazy loading; reverb is this site’s generated hall impulse. A synth voice covers you until loading finishes, and you can switch back to it under Timbre.' },
+  },
+  {
+    q: { zh: '瀑布流是什么？', en: 'What is the waterfall view?' },
+    a: { zh: '点「瀑布流」进入纵向音符块视图：右手蓝块、左手绿块从上落下，块长就是时值，落到键盘判定线时正好发声；块上数字是按手位推算的指法（1 拇指到 5 小指），左侧是滚动的和弦标记。整首曲子按项目 1→2→3 完整拼接播放，可拖进度、跳项目、切速度（0.5–1.25×）和单手/双手；点画面播放/暂停，点底部键盘也能直接弹。', en: 'Tap “Waterfall” for the falling-note view: blue right-hand and green left-hand blocks fall toward the keyboard, block length is note length, and a block sounds exactly when it reaches the line. Numbers on blocks are estimated fingering (1 thumb to 5 pinky); chord symbols scroll on the left. The piece plays as Projects 1→2→3 joined together, with seeking, project jumps, 0.5–1.25× speed and one/both hands. Click the stage to play or pause; the keyboard at the bottom is playable too.' },
   },
   {
     q: { zh: '手机上能弹吗？', en: 'Can I play on a phone?' },
@@ -489,7 +507,10 @@ const state = {
   speed: 1, sectionIdx: -1, // -1 = 全曲
   hand: 'both', follow: false, metronome: false, countIn: false,
 };
-const sectionRange = () => state.sectionIdx >= 0 && PIECE.sections[state.sectionIdx]
+// 瀑布流打开时播放范围恒为全曲（项目 1→2→3 完整拼接），与示范
+// 共用同一调度器；关闭后恢复教学区分段范围。
+let wfOpen = false;
+const sectionRange = () => (!wfOpen && state.sectionIdx >= 0 && PIECE.sections[state.sectionIdx])
   ? PIECE.sections[state.sectionIdx]
   : { start: 0, end: TOTAL_BEATS };
 
@@ -1843,6 +1864,44 @@ function demoStop(finished = false) {
 function updateDemoButton() {
   $('#btn-demo').textContent = demo.playing ? t('pauseDemo') : (demo.started ? t('resumeDemo') : t('playDemo'));
 }
+/* 示范与瀑布流共用的跳转/变速/换手：都经 demoSeek 的 silenceDemo
+ * 取消已排入音频时钟的音符再重新锚定，杜绝重复调度与串音。 */
+function seekBeat(beat) {
+  const wasPlaying = demo.playing;
+  demoSeek(beat);
+  demo.started = true;
+  if (wasPlaying) {
+    demo.playing = true;
+    anchorDemoAt(demo.beat);
+    demoScheduleTick();
+  }
+  updateDemoButton();
+}
+function setSpeed(v) {
+  const speed = Number(v) || 1;
+  // 教学区与瀑布流两组速度按钮按值同步 active
+  $$('[data-speed]').forEach((b) => b.classList.toggle('active', Number(b.dataset.speed) === speed));
+  const wasPlaying = demo.playing;
+  if (wasPlaying) demo.beat = demoBeatNow();
+  state.speed = speed;
+  if (wasPlaying) {
+    demoSeek(demo.beat); // 含 silenceDemo：取消旧速度已排音符
+    demo.playing = true;
+    anchorDemoAt(demo.beat);
+    demoScheduleTick();
+  }
+  if (state.follow && state.metronome) setFollow(true);
+}
+function setHand(v) {
+  state.hand = ['left', 'right'].includes(v) ? v : 'both';
+  const sel = $('#sel-hand');
+  if (sel) sel.value = state.hand;
+  $$('[data-wf-hand]').forEach((b) => b.classList.toggle('active', b.dataset.wfHand === state.hand));
+  if (state.follow) { resetFollow(); setStatus('#lesson-status', t('followStart')); }
+  // 播放中换手：已排入 lookahead 的另一只手音符必须取消，
+  // 保证发声与瀑布流显示的手过滤一致。
+  if (demo.playing) seekBeat(demoBeatNow());
+}
 let lastProgressText = '';
 let lastProgressSlider = -1;
 function updateProgressUI(beat) {
@@ -2065,6 +2124,7 @@ function applyLang() {
   $('#toast').hidden = true; $('#toast').textContent = '';
   updatePhrase(demo.playing ? demoBeatNow() : demo.beat);
   if (state.follow) highlightFollowTarget();
+  if (typeof waterfall !== 'undefined') waterfall.refreshLang();
 }
 function applyThemeButton() {
   const btn = $('#btn-theme');
@@ -2195,32 +2255,15 @@ function wireControls() {
   });
   $('#btn-demo-stop').addEventListener('click', () => demoStop(false));
   $$('[data-speed]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      $$('[data-speed]').forEach((b) => b.classList.toggle('active', b === btn));
-      const wasPlaying = demo.playing;
-      if (wasPlaying) demo.beat = demoBeatNow();
-      state.speed = Number(btn.dataset.speed) || 1;
-      if (wasPlaying) {
-        demoSeek(demo.beat); // 含 silenceDemo：取消旧速度已排音符
-        demo.playing = true;
-        anchorDemoAt(demo.beat);
-        demoScheduleTick();
-      }
-      if (state.follow && state.metronome) setFollow(true);
-    });
+    btn.addEventListener('click', () => setSpeed(btn.dataset.speed));
   });
   $('#rng-progress').addEventListener('input', (e) => {
     const range = sectionRange();
-    const beat = range.start + (Number(e.target.value) / 1000) * (range.end - range.start);
-    const wasPlaying = demo.playing;
-    demoSeek(beat);
-    demo.started = true;
-    if (wasPlaying) {
-      demo.playing = true;
-      anchorDemoAt(demo.beat);
-      demoScheduleTick();
-    }
-    updateDemoButton();
+    seekBeat(range.start + (Number(e.target.value) / 1000) * (range.end - range.start));
+  });
+  $('#btn-waterfall').addEventListener('click', () => {
+    ensureAudio();
+    waterfall.open();
   });
   $('#sel-section').addEventListener('change', (e) => {
     state.sectionIdx = Number(e.target.value);
@@ -2232,10 +2275,7 @@ function wireControls() {
     if (state.follow) { resetFollow(); setStatus('#lesson-status', t('followStart')); }
   });
   $('#chk-loop').addEventListener('change', (e) => { state.loop = e.target.checked; });
-  $('#sel-hand').addEventListener('change', (e) => {
-    state.hand = e.target.value;
-    if (state.follow) { resetFollow(); setStatus('#lesson-status', t('followStart')); }
-  });
+  $('#sel-hand').addEventListener('change', (e) => setHand(e.target.value));
   $('#btn-follow').addEventListener('click', () => setFollow(!state.follow));
   $('#btn-follow-restart').addEventListener('click', () => {
     if (!state.follow) setFollow(true);
@@ -2269,6 +2309,42 @@ function wireControls() {
   document.addEventListener('pointerdown', () => ensureAudio(), { once: true });
 }
 
+/* ================= 瀑布流视图 =================
+ * 与示范共用同一播放调度（demoBeatNow 即发声时间轴），打开时
+ * 范围切全曲（项目 1→2→3），关闭时暂停并恢复教学区分段。 */
+const waterfall = createWaterfall({
+  notes: PIECE.notes,
+  chordSegs: (SCORE && SCORE.chordSegs) || [],
+  barStartBeat: (SCORE && SCORE.barStartBeat)
+    || Array.from({ length: Math.ceil(TOTAL_BEATS / 4) + 1 }, (_, i) => i * 4),
+  projects: (SCORE && SCORE.projects)
+    || [{ id: 1, startBar: 1, endBar: 129, startBeat: 0, endBeat: TOTAL_BEATS }],
+  totalBeats: TOTAL_BEATS,
+  getBeat: () => (demo.playing ? demoBeatNow() : demo.beat),
+  isPlaying: () => demo.playing,
+  togglePlay: () => { if (demo.playing) demoPause(); else demoPlay(); },
+  seekBeat,
+  setHand,
+  getHand: () => state.hand,
+  userPress: (midi, src) => { ensureAudio(); userPress(midi, 0.88, src); },
+  userRelease: (midi, src) => userRelease(midi, src),
+  userActiveMidis: () => [...activeNotes.keys()],
+  t,
+  onOpen() {
+    wfOpen = true;
+    if (state.follow) setFollow(false);
+    updateProgressUI(demo.playing ? demoBeatNow() : demo.beat);
+    updatePhrase(demo.playing ? demoBeatNow() : demo.beat);
+  },
+  onClose() {
+    if (demo.playing) demoPause();
+    wfOpen = false;
+    updateProgressUI(demo.beat);
+    updatePhrase(demo.beat);
+    updateDemoButton();
+  },
+}, $('#wf'));
+
 /* ================= 调试接口（供实测） ================= */
 window.__pianoDebug = {
   state() {
@@ -2292,6 +2368,12 @@ window.__pianoDebug = {
   release(midi) { userRelease(clamp(midi, 21, 108), 'debug:' + midi); },
   playDemo() { return demoPlay(); },
   pauseDemo() { demoPause(); },
+  openWaterfall() { waterfall.open(); },
+  closeWaterfall() { waterfall.close(); },
+  waterfall() { return waterfall.debugState(); },
+  seekBeat(beat) { seekBeat(beat); },
+  setHand(v) { setHand(v); },
+  setSpeed(v) { setSpeed(v); },
   setFollow(on) { setFollow(!!on); },
   setTheme(theme) { setTheme(theme); },
   setEdit(on) { setEdit(!!on); },

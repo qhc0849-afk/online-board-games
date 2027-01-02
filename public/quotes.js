@@ -1,4 +1,4 @@
-import { getLang, onLangChange } from './i18n.js?v=20270102b';
+import { getLang, onLangChange } from './i18n.js?v=20270102c';
 
 // quotes.js —— 每日一言（棋类）：右上角按日期轮换。英文模式用英文棋谚轮换。
 // 出处均为流传有据的棋论/诗文/棋手名言，宁缺毋滥。

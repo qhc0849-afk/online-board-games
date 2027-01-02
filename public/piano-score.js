@@ -3501,6 +3501,19 @@ export const SCORE = {
   notes: built.notes,
   totalBeats: built.totalBeats,
   bars: built.bars,
+  // 瀑布流视图数据（2027-01-02）：小节起始拍表（129 小节 + 末尾总拍）、
+  // 和弦段（拍位 + 标记名，左侧滚动标记用）、项目 1→2→3 拼接边界
+  // （A 58 小节 / B 54 小节 / C 17 小节，与用户 songscription 三个
+  // 项目一一对应，段落跳转按钮用）。均为既有数据的导出，不改音符。
+  barStartBeat: built.barStartBeat.slice(),
+  chordSegs: CHORD_SEGS.map(([bar, beatInBar, name]) => ({
+    bar, beatInBar, name, beat: barBeat(bar) + beatInBar,
+  })),
+  projects: [
+    { id: 1, startBar: 1, endBar: 58, startBeat: barBeat(1), endBeat: barBeat(59) },
+    { id: 2, startBar: 59, endBar: 112, startBeat: barBeat(59), endBeat: barBeat(113) },
+    { id: 3, startBar: 113, endBar: 129, startBeat: barBeat(113), endBeat: built.totalBeats },
+  ],
 };
 
 /* ---------------- 跟弹判定（纯逻辑） ----------------

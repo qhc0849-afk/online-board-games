@@ -355,3 +355,92 @@ html[data-theme="light"] .p-toast { background: rgba(58, 49, 34, .94); }
   .p-key.target-left, .p-key.target-right { animation: none; }
   body { transition: none; }
 }
+
+/* ---------- 瀑布流视图（全屏覆盖层，黑底固定，明暗主题一致） ----------
+ * 布局/配色参照用户参考截图：黑底网格、左和弦标记、右手蓝块
+ * 左手绿块带指法数字、底部键盘 C4 标记、顶部双手/纵向/演奏
+ * 控件。原创实现。 */
+body.wf-open { overflow: hidden; }
+.wf-entry { background: linear-gradient(180deg, #2ee6a8, #0eb57f) !important; }
+.wf {
+  position: fixed; inset: 0; z-index: 80;
+  display: flex; flex-direction: column;
+  background: #050505; color: #f2f2f2;
+}
+.wf[hidden] { display: none; }
+.wf-topbar {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 8px 14px; background: #0a0a0a;
+  border-bottom: 1px solid rgba(255,255,255,.12);
+}
+.wf-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.wf-title-name { font-weight: 700; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wf-title-sub { color: rgba(255,255,255,.55); font-size: 12.5px; white-space: nowrap; }
+.wf-top-controls { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wf-seg {
+  display: inline-flex; border: 1px solid rgba(255,255,255,.22);
+  border-radius: 9px; overflow: hidden; background: #161616;
+}
+.wf-seg-btn {
+  border: 0; background: transparent; color: rgba(255,255,255,.82);
+  padding: 7px 12px; min-height: 36px;
+  display: inline-flex; align-items: center; gap: 5px;
+  touch-action: manipulation;
+}
+.wf-seg-btn.active { background: #2b93dd; color: #fff; font-weight: 700; }
+.wf-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.wf-dot.dot-left { background: #0eb57f; }
+.wf-dot.dot-right { background: #35a7f5; }
+.wf-pill-label {
+  border: 1px solid rgba(255,255,255,.22); background: #161616;
+  color: rgba(255,255,255,.82); border-radius: 9px;
+  padding: 7px 12px; min-height: 36px;
+  display: inline-flex; align-items: center;
+}
+.wf-pill-btn, .wf-icon-btn, .wf-play-btn {
+  border: 1px solid rgba(255,255,255,.22); background: #161616;
+  color: #fff; border-radius: 9px; padding: 7px 14px; min-height: 36px;
+  touch-action: manipulation;
+}
+.wf-pill-btn:hover, .wf-icon-btn:hover, .wf-play-btn:hover { background: #222; }
+.wf-icon-btn { padding: 7px 11px; }
+.wf-stage { position: relative; flex: 1; min-height: 0; }
+.wf-canvas {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  display: block; touch-action: none; cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.wf-click-pill {
+  position: absolute; left: 50%; bottom: 18%;
+  transform: translateX(-50%);
+  background: rgba(20,20,20,.88); color: #fff;
+  border: 1px solid rgba(255,255,255,.25); border-radius: 999px;
+  padding: 9px 22px; font-size: 15px; font-weight: 700;
+  pointer-events: none; white-space: nowrap;
+}
+.wf-click-pill[hidden] { display: none; }
+.wf-bottombar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 9px 14px calc(9px + env(safe-area-inset-bottom));
+  background: #0a0a0a; border-top: 1px solid rgba(255,255,255,.12);
+}
+.wf-play-btn { background: #2b93dd; border-color: transparent; font-weight: 700; min-width: 92px; }
+.wf-progress { flex: 1 1 140px; accent-color: #35a7f5; height: 30px; min-width: 70px; }
+.wf-pos {
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+  color: rgba(255,255,255,.85); font-size: 13.5px;
+}
+.wf-finger-note { color: rgba(255,255,255,.45); font-size: 12px; white-space: nowrap; }
+@media (max-width: 1150px) {
+  .wf-finger-note { display: none; }
+}
+@media (max-width: 640px) {
+  .wf-title-sub { display: none; }
+  .wf-title-name { font-size: 13.5px; max-width: 42vw; }
+  .wf-topbar { padding: 6px 8px; gap: 6px; }
+  .wf-bottombar { padding: 7px 8px calc(7px + env(safe-area-inset-bottom)); gap: 7px; }
+  .wf-seg-btn { padding: 6px 9px; }
+  .wf-progress { flex-basis: 100%; order: 5; }
+  .wf-finger-note { display: none; }
+  .wf-pos { font-size: 12.5px; }
+}
