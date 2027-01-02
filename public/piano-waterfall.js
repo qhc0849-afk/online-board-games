@@ -155,7 +155,9 @@ export function classifyDisplayNotes(notes) {
   // thin / repeat-short 分流：右手 run 整组、左手逐音（见上注）
   const thinSet = new Set();
   const repeatShortSet = new Set();
-  const thinQual = (n) => (n.damp ?? 0) >= 0.2 || n.dur <= 0.25
+  // 尾声（bar>=113）稀疏重复和弦是分段柱块非细线（项目3卷帘形态），
+  // damp 条款只在尾声前生效；十六/三十二分（dur<=0.25）仍细线。
+  const thinQual = (n) => ((n.damp ?? 0) >= 0.2 && (n.bar ?? 0) < 113) || n.dur <= 0.25
     || ((groupOf.get(hand(n) + '@' + n.start) || []).length >= 2 && (n.bar ?? 0) < 113);
   for (const run of repeatRuns) {
     if (hand(run[0]) === 'right' && run.some(thinQual)) {

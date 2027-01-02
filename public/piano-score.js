@@ -2715,184 +2715,10 @@ const SECTIONS = [
 ];
 
 /* ---------------- 演奏层（示范表现，不改谱面音符） ----------------
- * 2027-01-01 晚：严格版音符（midi/start/dur/hand/bar）一音不改、
- * 跟弹目标不变，只在其上加三层演奏处理，解决删掉踏板/力度分层/
- * rubato 后机械死板的问题：
- *  1. 踏板 pedalEvents：按和声换踏板（抬起再踩下），见 buildPedalEvents。
- *  2. 力度 vel：在谱面 mp/mf/f 三档基准上按角色分层（右手最高音
- *     旋律突出、内声部退后、左手低音稳但不轰）+ 段落弧线
- *     （引子清亮不吵、主题柔、高潮强、尾声渐收）+ 乐句/节拍重音
- *     + 重复伴奏音型渐弱呼吸，钳制 0.18–0.95。
- *  3. rubato timing：平滑微偏移（乐句尾拖、乐句中段微推、强拍
- *     微前、旋律略领先伴奏），幅度 ≤0.06 拍。查 piano.js 调度：
- *     onBeat = start + timing 实际生效、pedalEvents 完整排入音频
- *     时钟，故 rubato 走 timing；tempoMap 保持谱面 6 个标记不加
- *     渐变档（其分段恒速积分下渐变档本也可生效，但与 timing 叠加
- *     会双重拖拍，二选一取 timing，总时长仍约 282.6s）。
- * 2027-01-01 深夜 B/C 演奏层加强（对齐录音分析 ALIGN.md）：
- *  4. B/C 段 ≥94 的音（66/70 跑句上声部、128/129 的 94/101、
- *     108 的 Bb6）录音中不存在或低 20dB 以上，示范压到近乎不出声
- *     （vel 0.07），谱面/跟弹保留；66/70 的 90、74/76/78 的 85/87、
- *     92/100 的 87、113/115/117 的 84/85 同理分级压低。A 段不回归。
- *  5. 高潮/尾声 ostinato 与内声部进一步退后（pad 层转录的逐音
- *     敲击感降密度）、旋律顶音相对突出；尾声 122–128 踏板整小节
- *     融合、高潮 rubato 收小保 111 推进、尾声句尾渐慢。
- *  6. B→C 拼接空洞：B54 尾休止与 C1 首休止叠加成 2.82s 空洞
- *     （录音无此间隙），tempoMap 在纯休止拍 509–513.5 压缩时间
- *     （见 buildTempoMap），拍域/跟弹/seek/进度不变。
- * 2027-01-01 深夜停连层（用户结合 songscription 在线钢琴卷帘：
- * Played 模式亮色主体+深色踏板延长段、和弦快速琶音错开、左手
- * 八分脉动连奏、呼吸只在攻击密度骤降处；录音量化见
- * proactivity/20270101-piano-articulation/）：
- *  7. gate（键保持比例，offBeat=start+timing+dur*gate）+ damp
- *     （松键时半制音深度，踏板下也生效——审计实算满踏板下只缩
- *     gate 仅 7/2187 音判定改变、等于听不见，必须 damp 分角色
- *     阻尼）：旋律 gate≈1/damp 0 连奏跨小节，内声部/ostinato
- *     gate 0.62–0.88 + damp 0.3–0.6 出脉冲凹口（录音高潮谷值
- *     −8.7dB、低音带 −11.4dB、从不静默），低音高潮最短促、
- *     高八度段踩住（录音低音带衰减比旋律慢 3 倍），尾声最连。
- *     A 段与末小节 gate=1/damp=0 不回归；谱面音符/跟弹不变。
- *  8. 和弦展开：同起音组按音高低→高微错开（每音 +0.005 拍、
- *     封顶 0.02 拍，约 3–11ms 快速琶音，非绝对齐奏），叠加在
- *     rubato timing 上且不破同手单调（组间距 ≥0.125 拍）。
- * 2027-01-01 深夜音调修正（用户「示范音调对不上」；两路分析见
- * proactivity/20270101-piano-pitch/{REPORT,SCORE-VS-REC}.md）：
- * 编码音高无误（六段 chroma 最佳移调全 0、录音调音 +3.9 音分），
- * 听感主因是 66 小节起编码顶声部在录音中缺失/极弱（高八度段顶音
- * 中位 -23.4dB、主导音在其下方四度；C 段顶音 -23dB、差值峰 -12；
- * 顶音 ≥90 在 66–129 小节 97% 弱于 -20dB），示范全力度弹顶声部
- * 必然比录音高、亮、尖。采样拉伸调律另在 piano-audio.js 校正。
- *  9. 声部再平衡（只改演奏层 vel，谱面/跟弹/A 段 1–58 与桥段
- *     59–65 不动，踏板/停连不回归）：66 小节起顶声部（每组最高音
- *     且 ≥84，以及 ≥90 全部）按段压低到录音量级（采样增益
- *     ∝vel^1.45，vel×0.15–0.18≈-20dB 上下）——高八度 66–81
- *     顶音 ×0.18、≥90 ×0.15，C 113–127 顶音 ×0.15、≥90 ×0.12
- *     最狠；高潮 82–112 顶音 87–89 是旋律保留不压，≥90 只
- *     ×0.30（82–104）/×0.40（105–112，录音有 89 加倍层勿压
- *     过头）；128–129 的 89 是录音主导层（顶音 101 已压 0.07）
- *     不再压。内声部旋律区 72–80 适度提升（+0.08；高潮 75–78
- *     +0.12 前置、其余 72–80 +0.06），高八度段内声部 81–86
- *     +0.05（顶音压下后下方四度的主导层）。已压至 0.07 的
- *     ≥94 音不重复处理，压低地板 0.07。
- * 2027-01-01 深夜第 200 拍后修正（用户「200 拍前很好、之后
- * 停连不恰当/音符错误」；三路审计 ALIGN200/REREAD200/PERF200）：
- *  10. 音符层按重读修正 30 组（见文件头）；演奏层：主题 35–58
- *     新增停连 gate/damp + 41–58 顶声部再平衡 + 力度档平滑 +
- *     rubato 收幅/句中拖拍半幅；速度按录音实测校准（见
- *     buildTempoMap）；和弦延伸音补 11/♭7、CHORD_SEGS 修
- *     57/81/112、踏板干洞修 40/48/56 与 86/121；B/C damp 下调
- *     （踏板释放 P0 bug 在 piano-audio.js 修复后糊底消失）。
- *     200 拍前（1–34 小节）音符/力度/停连不动。
- * 2027-01-01 深夜第 313–507 拍声部层修正（用户定位 63–111
- * 小节；两路审计 ALIGN313/REREAD313 一致：谱面音高/时位无大
- * 面积错，错在 vel 层，且逐段方向相反。改音高 0 个）：
- *  11. 63–64 桥段顶上行琶音（>68）录音存在度 −15.6dB、主导
- *     线停在下方四度，顶音 vel×0.55；66–81 高八度顶音 ≥84
- *     经 h 版改音后是真旋律（存在度 −3.5dB、录音主导率
- *     37.5%），f 版压制（vel 0.07–0.15）前提已失效，恢复到
- *     0.66–0.72（65 入口 0.75、73–79 同型 0.74 为锚，不形
- *     成新断崖），同组非顶音封顶至顶音下 0.07；80–104 高潮
- *     反向层错（顶 vel 0.92 却存在度 −18.5dB、录音主导是
- *     pad/低音层中位 52），顶音降至 0.40–0.50（77–83 组存
- *     在度 −33.7dB 更低、×0.30）、内声部 ×0.84/0.92、低音
- *     保持原 vel 相对前置，旋律线仍可辨；105–111 骨架顶
- *     87 降至约 0.60、峰值 90/92/94 恢复封顶 0.78–0.80
- *     （108 的 Bb6 不再压 0.07）、82 层升至 0.78–0.82 形成
- *     双层（峰值组非顶封顶 0.74 让峰值站出、余组非旋律
- *     封顶 0.76）。范围外 59–62、112+ 不动（114–116 同型层错
- *     本轮不动）；踏板/gate/damp/跟弹目标不回归。
- * 2027-01-02 第 313–507 拍感知音调偏高修正（用户「还是错位、
- * 音调比原曲高」；离线采样等价渲染 vs 录音逐句比感知主导/
- * 音区重心，底稿 proactivity/20270102-piano-beat313-high/）：
- * 现版主导/重心逐段偏高——63–64 主导差中位 +7 半音、66–81
- * 重心 +4.05、105–111 频谱亮度 1.38×；80–104 重心已低
- * −4.04 不再降。变体选优（顶降八度/再压制/降四五度/分段
- * 混合）取分段混合 E7：exact 0.200→0.215、chroma
- * 0.987→0.990、主导中位 桥 74→70 / 66–72 87→84 /
- * 105–111 87→82。
- *  12. 新增演奏层 soundMidi（发声音高，缺省=谱面 midi；谱面
- *     midi/跟弹目标不变，示范音块/键盘亮键跟随 soundMidi 与
- *     发声一致）。只动 start∈[313,508)：63–64 右手 >68 发声
- *     降四度（−5）；65–72 顶声部 vel×0.45、右手内声部
- *     +0.12 前置（主导线落到下方内层、采样滤波随 vel 变暗）；
- *     73–79 顶声部 vel×0.85 轻压（该段本已接近录音），其中
- *     ≥84 的内声部音 +0.12；80–104 不动；105–111 顶声部
- *     vel×0.45、内声部 +0.12（82 层成主导）。范围外逐音
- *     不变；踏板/gate/damp/timing 不回归。
- * 2027-01-02 全曲认真迭代（用户「照网站乐谱/演奏认真改、
- * 自己听几遍毫无违和感」；离线采样等价渲染全曲 vs 原曲逐段
- * 量化 5 轮变体选优，底稿 proactivity/20270102-piano-full-iter/；
- * 谱面音符/跟弹/200 拍前逐音冻结、踏板事件不变）：
- *  13. 基线违和排序高潮<桥<高八度<尾声<骨架<主题<引子，主因
- *     力度弧太扁（安静段 RMS 高出录音 +2~+4dB、高潮/尾声偏
- *     低）+ 声部层逐段错位。修正（演奏层 vel/gate/damp/
- *     timing）：主题旋律 ×1.18、其余 ×0.88 立主导线；桥 63–64
- *     顶再 ×0.6（还原谱面音高实测更差、保留降四度发声）、
- *     59–64 更延音（damp×0.4/gate+0.08）；高八度 65–72 顶恢
- *     复至 E7 前 80%、73–79 顶还原、非旋律 ×0.82 瘦身；
- *     高潮旋律 ×1.55 封顶 0.80、内右 ×1.18、低音 ×0.88（旧
- *     顶 0.40–0.50 主导差 −3 半音、重心 −4.2，抬回录音层）；
- *     骨架顶恢复 E7 前 75%、内右 −0.06；尾声整体 ×1.15 更
- *     连（damp 减半）、121–128 再 ×1.3 且 damp=0 融合 pad
- *     层、113–120 旋律 ×0.85（旧 vel 0.85–0.95 主导高于录
- *     音）；段落力度弧再拉开（桥 ×0.88/高八度 ×0.9/高潮
- *     ×1.05/尾声 ×1.05）；35–112 非旋律 damp+0.15/gate−0.05
- *     加深停连谷值；65–81/105–112/121–128 rubato ×1.5。
- *     回滚项：桥还原音高、82–88 旋律升八度、尾声抬顶、整体
- *     rubato 增减、tempo 改动均实测变差未保留。
- * 2027-01-02 项目 2 演奏层修正（声部层审计：soundMidi 全曲
- * =midi 无错发声，错在 vel 层叠加反转——89–104 内 75/77
- * vel0.89 盖顶 78/82 的 0.43–0.46、105–111 顶 87 的 0.45
- * vs 内 82 的 0.84、112 顶 0.95 断崖、80–81 顶钳 0.351 内
- * 0.54 低 0.70、63–64 顶 70/69 的 0.28–0.33 掉洞、65–72
- * 顶 0.50 内 0.54 反转 28/29 组、71 补内 77/80 最响、
- * ostinato 中位 0.71 过响）：
- *  14. buildScore 末尾后处理护栏+定点，只动 59–112 小节
- *     vel/timing（编码音/跟弹/gate/damp/踏板/瀑布流显示与
- *     项目 1/3 逐音不变）：定点按段把顶声部抬回/压回目标带
- *     （63–64 顶 0.48、65–72 顶 0.58–0.61 内封顶 0.54、
- *     76 顶 85→0.70、79 补 75→0.62、78 内 70→0.44、
- *     80–81 顶 0.62/0.56 内封顶 0.50、89–104 顶 77–82→
- *     0.65–0.68 内 75/77 封顶 0.70 且左手 ostinato 等比缩
- *     至中位 0.62、105–111 顶 87→0.60 峰值 89–92→
- *     0.68–0.71 内 82/77 封顶 0.70/0.66、107 内 80→0.62
- *     顶 85→0.60、108 补 90→0.54、111 内 77→0.60 顶
- *     82→0.64、112 顶→0.72 内 77→0.62 消断崖；定点值经
- *     离线渲染对照原录音在目标带内选优，见 CONTRACT）；全局护栏
- *     65–81 顶≥内+0.03、82–104 顶≥内+0.02 且内≤0.72、
- *     105–111 顶≥内−0.10 且内≤0.70、82–112 低音≤0.68
- *     （护栏靠压内声部实现，不顶破定点顶音带）；timing 钳
- *     ±0.06 且顶音不晚于同组内声部。
- * 2027-01-02 第 378–510 拍（79@2–112@2）演奏听感修正
- * （三路审计：编码确证改见 STRICT_NOTES 头注，其余低置信
- * 不盲改；听感根因是低顶音同音重复砸与三层倒置，录音
- * 82–88 主导 72–84 为 pad 层不可补、不抬顶不加音）：
- *  15. buildScore 末尾后处理，只动 start∈[378,510) 的
- *     vel/gate/damp/timing（段外逐音不变、踏板事件不变、
- *     跟弹随编码确证改同步净 −1 音）：79@2 尖峰 0.764→0.68；
- *     80 长音加延音（gate 抬/damp 降）；81 timing 钳 ≤+0.02、
- *     vel 呼吸轮廓、左手 −0.05、顶 63/65→0.60、bass→0.54。
- *     82–88 低顶音（≤68，RH 全 61–65 同音重复、旧 vel 中位
- *     0.736/gate1/damp0）去砸：vel −0.10、gate≈0.70、
- *     damp≈0.44、重复逐次衰减（0.44 保瀑布流旋律/装饰块长不被 damp≥0.45 显示阈值误分类），内声部微抬但封顶顶音下
- *     0.03 不反转；89–104 低顶音组（≤68）同样压，内声部
- *     70–75 微抬 +0.03、真顶 77/78 不抬。105–112 三层倒置
- *     （顶 87 的 0.60/内 82 的 0.70/LH 0.68）收窄：左手
- *     ×0.92、innerL 封顶 0.64、bass 封顶 0.63，顶 87→0.64、
- *     内 82→0.68、峰值 90→0.72/92→0.74，顶 gate 0.75–0.85/
- *     damp 0.25–0.35、vel ±0.03 轮廓、timing 钳 ±0.03。
- *     全局 82–112 顶音 gate1/damp0 改 gate 0.90/
- *     damp 0.25（低顶音与 105–112 按上段值），短音
- *     offBeat 不落踏板边界之后；非顶音 gate=顶音×0.8、
- *     damp=顶音+0.2 温和半踏板（相对顶音，变体选优：
- *     按现值×0.8/+0.2 谷值过深、重心上漂，实测变差弃用）。护栏 innerL≤0.64（82–112）、
- *     bass≤顶音−0.03、82–104 内声部≤0.72 且顶≥内+0.02。
- *     89–112 内声部/左手 vel 微抬（+0.04，封顶护栏内）
- *     作 RMS 弧约 +0.5dB 等效补偿，避免去砸后整段变静
- *     （实测 89–104 段 RMS 仅 −0.11dB、105–112 −0.33dB）。定点值经离线渲染对照原
- *     录音变体选优（chroma/重心/谷深/RMS，不追 pad 主导
- *     mae），见 CONTRACT 与 proactivity 报告。
- * 全部由音符数据确定性生成，无随机数。 */
+ * 2027-01-02 根本性重修：删除此前 15 层后处理（压制/还原/护栏/
+ * 定点互相乘除），改为单一干净演奏层，详见 buildScore 内注释。
+ * 谱面音符 midi/start/dur/hand/bar 一音不改、跟弹目标不变；
+ * vel/gate/damp/timing/pedalEvents 由演奏层确定性生成。 */
 
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
 const roundTo = (x, d) => Math.round(x * 10 ** d) / 10 ** d;
@@ -2909,24 +2735,6 @@ function smoothAnchors(anchors, bar) {
   }
   return anchors[anchors.length - 1][1];
 }
-
-// 段落力度弧线（加到谱面三档基准上）：引子压低保清亮、主题柔、
-// 高八度渐起、高潮 +0.23~0.25 强奏、尾声一路收至 -0.10（末小节
-// 略回 -0.07 让收束和弦站得住）。锚点间平滑，段界无台阶。
-const VEL_ARC = [
-  [1, -0.34], [8, -0.32], [16, -0.33], [24, -0.30], [32, -0.32],
-  [33, -0.10], [40, -0.08], [48, -0.06], [58, -0.03], [62, 0.0],
-  [66, 0.06], [74, 0.09], [78, 0.14], [81, 0.18], [84, 0.23],
-  [92, 0.28], [100, 0.30], [108, 0.28], [112, 0.24], [120, 0.20],
-  [122, 0.12], [126, 0.02], [128, -0.06], [129, -0.04],
-];
-// rubato 幅度（拍）：主题/尾声呼吸大，高潮密集段收小保推进感，
-// 引子速度快（206）拍值小但毫秒量级与主题相近。
-const RUBATO_AMP = [
-  [1, 0.03], [32, 0.036], [33, 0.044], [58, 0.042], [66, 0.037],
-  [81, 0.032], [82, 0.018], [112, 0.018], [113, 0.036], [122, 0.044],
-  [129, 0.044],
-];
 
 const sectionOf = (bar) => SECTIONS.find((s) => bar >= s.startBar && bar <= s.endBar);
 const barBeatsOf = (bar) => (bar <= 32 ? 6 : 4);
@@ -3188,358 +2996,91 @@ function buildScore() {
     timing: 0, pedal: false, gate: 1, damp: 0,
   }));
 
-  // 力度档平滑（2027-01-01 第 200 拍后修正）：主题段单小节力度档
-  // 跳变（35 mf 孤岛、39 f 孤岛）使 vel 中位小节间跳 3.7–10dB，
-  // 35–58 小节基准档按 [0.175,0.65,0.175] 核与相邻小节混合，
-  // 单小节孤岛档（35 mf、39 f）再加强到与邻档 50/50
-  // （35 中位 0.548→约 0.49、39 的 0.709→约 0.58）；33–34 与
-  // 59 起不平滑（200 拍前不动、B/C 不回归）。
-  const tierOfBar = new Map();
-  for (const n of notes) if (!tierOfBar.has(n.bar)) tierOfBar.set(n.bar, n.vel);
-  const baseVelOf = (n) => {
-    if (n.bar < 35 || n.bar > 58) return n.vel;
-    const prev = tierOfBar.get(n.bar - 1) ?? n.vel;
-    const next = tierOfBar.get(n.bar + 1) ?? n.vel;
-    if (n.vel !== prev && n.vel !== next) return 0.5 * n.vel + 0.25 * prev + 0.25 * next;
-    return 0.65 * n.vel + 0.175 * prev + 0.175 * next;
-  };
-
-  // 同 start 分组判角色：右手最高音=旋律、其余右手=内声部、
-  // 左手最低音=低音锚点、其余左手=伴奏内声部。
+  /* ===== 演奏层重建（2027-01-02 根本性重修）=====
+   * 此前 15 层后处理（压制/还原/护栏/定点）互相乘除，vel 有
+   * 565 个取值、声部层反复倒置，用户听感「修了个寂寞」。现全部
+   * 删除，改为单一干净演奏层，原则照 songscription 乐谱+卷帘：
+   * ①谱面音一音不改、全部实发（soundMidi=midi，无压制到 0.07
+   *   的「幽灵音」，卷帘上有的块就听得见）；
+   * ②vel = 谱面 mp/mf/f 三档 + 段落弧（小幅）+ 声部自然分层
+   *   （右手最高=旋律立、内声部退、低音稳），无逐段定点；
+   * ③gate/damp 按卷帘 played 形态分角色：旋律连、内声部/重复
+   *   伴奏半制音出脉冲、低音分段；长音站住、装饰音轻带；
+   * ④timing 小幅平滑 rubato + 和弦低→高微展开，无锯齿；
+   * ⑤踏板按和弦变化点换（buildPedalEvents，保留）。
+   * 全部确定性生成，无随机数。 */
+  const ARC = [ // 段落弧：引子清亮、主题柔、高潮强、尾声收
+    [1, -0.34], [32, -0.32], [33, -0.14], [58, -0.08], [59, -0.06],
+    [65, -0.04], [81, 0.0], [84, 0.08], [104, 0.10], [112, 0.10],
+    [113, 0.12], [121, 0.10], [128, 0.02], [129, 0.04],
+  ];
+  const RUB = [ // rubato 幅度（拍）：密集段小、抒情段大
+    [1, 0.012], [32, 0.014], [33, 0.034], [58, 0.032], [65, 0.02],
+    [81, 0.016], [82, 0.007], [112, 0.009], [113, 0.034], [129, 0.038],
+  ];
   const groups = new Map();
   for (const n of notes) {
     if (!groups.has(n.start)) groups.set(n.start, []);
     groups.get(n.start).push(n);
   }
-  const repeat = new Map(); // hand+midi -> {count, lastStart} 连续重复计数
+  const repeat = new Map();
   for (const [start, group] of [...groups.entries()].sort((a, b) => a[0] - b[0])) {
     const rh = group.filter((n) => n.hand === 'R').sort((a, b) => b.midi - a.midi);
     const lh = group.filter((n) => n.hand === 'L').sort((a, b) => a.midi - b.midi);
     const roleOf = new Map();
-    rh.forEach((n, i) => roleOf.set(n, i === 0 ? 'melody' : 'innerR'));
-    lh.forEach((n, i) => roleOf.set(n, i === 0 ? 'bass' : 'innerL'));
-    const groupTopMidi = Math.max(...group.map((n) => n.midi)); // 声部再平衡判顶声部
-    // 和弦展开次序：同组低→高依次落键（快速琶音，见停连层注释 8）
+    rh.forEach((n, k) => roleOf.set(n, k === 0 ? 'melody' : 'innerR'));
+    lh.forEach((n, k) => roleOf.set(n, k === 0 ? 'bass' : 'innerL'));
     const staggerOf = new Map();
     [...group].sort((a, b) => a.midi - b.midi)
-      .forEach((n, i) => staggerOf.set(n, Math.min(i * 0.005, 0.02)));
-
+      .forEach((n, k) => staggerOf.set(n, Math.min(k * 0.004, 0.012)));
     for (const n of group) {
       const role = roleOf.get(n);
       const beatInBar = start - barStartBeat[n.bar - 1];
       const barFloat = n.bar + beatInBar / barBeatsOf(n.bar);
       const p = phraseProgress(n.bar, beatInBar);
-
-      /* ---- 力度分层 ---- */
-      let vel = baseVelOf(n) + smoothAnchors(VEL_ARC, barFloat);
-      vel += (Math.sin(Math.PI * p) - 0.5) * 0.05; // 乐句弧：句中渐强、句尾收
-      // 节拍重音：强拍/次强拍立、弱拍与反拍退（ostinato 出律动）
-      vel += 0.014 * Math.cos(2 * Math.PI * beatInBar)
-        + 0.008 * Math.cos(4 * Math.PI * beatInBar / barBeatsOf(n.bar))
-        + (beatInBar === 0 ? 0.008 : 0);
-      let roleVel;
-      if (role === 'melody') {
-        roleVel = 0.07 + clamp((n.midi - 74) * 0.0012, -0.015, 0.03); // 旋律突出，高音略亮
-        if (n.bar >= 82) roleVel += 0.03; // 高潮/尾声旋律再立一层
-        if (n.bar >= 105 && n.bar <= 112 && n.midi >= 82) roleVel += 0.02; // 修正后 Eb6 顶音突出
-      } else if (role === 'innerR') {
-        roleVel = -Math.min(0.10, 0.04 + 0.015 * rh.indexOf(n)); // 内声部退后
-        if (n.bar >= 82) roleVel -= 0.08; // 高潮/尾声 pad 内声部再退
-        if (n.bar >= 121) roleVel -= 0.03;
-      } else if (role === 'bass') {
-        roleVel = -0.035 - (n.midi < 36 ? 0.045 : n.midi < 42 ? 0.02 : 0); // 低音稳但不轰
-        if (n.bar >= 82 && n.bar <= 112) roleVel -= 0.03; // 高潮 ostinato 退后
-        if (n.bar >= 122 && n.bar <= 128 && n.dur <= 0.25) roleVel -= 0.10; // 尾声十六分低音降密度感
-      } else {
-        roleVel = -Math.min(0.11, 0.07 + 0.01 * lh.indexOf(n));
-        if (n.bar >= 82) roleVel -= 0.09;
-      }
-      vel += roleVel;
-      // 录音中不存在/极弱的高音上声部（ALIGN.md）：B/C ≥94 近乎
-      // 不出声（谱面/跟弹保留），次高层分级压低；A 段保持原压尖。
-      let suppressHi = false;
-      if (n.bar >= 59 && n.midi >= 94) suppressHi = true;
-      else if ((n.bar === 66 || n.bar === 70) && n.midi === 90) vel -= 0.30;
-      else if ((n.bar === 66 || n.bar === 70) && n.midi === 92) vel -= 0.10;
-      else if ((n.bar === 74 || n.bar === 76 || n.bar === 78) && n.midi >= 85) vel -= 0.18;
-      else if ((n.bar === 92 || n.bar === 100) && n.midi >= 87) vel -= 0.15;
-      else if ((n.bar === 113 || n.bar === 115 || n.bar === 117) && n.midi >= 84) vel -= 0.08;
-      else if (n.midi > 92) vel -= 0.15; // A 段极高音压尖（不回归）
-      if (n.dur >= 3) vel += 0.02; // 长音/到达音站得住
-      else if (n.dur >= 1.5) vel += 0.01;
-      else if (n.dur <= 0.0625) vel -= 0.18; // 倚音轻带过
-      else if (n.dur <= 0.125) vel -= 0.035; // 装饰/极短音轻
-      else if (n.dur <= 0.25) vel -= 0.025;
+      // vel：谱面三档 + 段落弧 + 声部层 + 时值/重复微调
+      let vel = n.vel + smoothAnchors(ARC, barFloat);
+      vel += { melody: 0.06, innerR: -0.07, bass: -0.02, innerL: -0.09 }[role];
+      vel += (Math.sin(Math.PI * p) - 0.5) * 0.03; // 乐句弧
+      if (beatInBar === 0) vel += 0.01; // 小节首立住
+      if (n.dur >= 2) vel += 0.015;
+      else if (n.dur <= 0.0625) vel -= 0.14; // 倚音轻带
+      else if (n.dur <= 0.125) vel -= 0.05;
+      else if (n.dur <= 0.25) vel -= 0.02;
       const repKey = n.hand + n.midi;
       const rep = repeat.get(repKey);
       const repCount = rep && start - rep.lastStart <= 1.01 ? rep.count + 1 : 0;
-      // 重复伴奏音型逐次微弱（呼吸感），旋律重复只轻微收
-      vel -= (role === 'melody' ? 0.004 : n.bar >= 82 ? 0.016 : 0.008)
-        * Math.min(repCount, 4); // 高潮/尾声重复 ostinato 逐次退得更明显
-      if (n.bar === 129) {
-        // 末和弦：不吃乐句/重复惩罚，角色差收窄，均衡收束站得住
-        vel = n.vel + smoothAnchors(VEL_ARC, barFloat) + roleVel * 0.6 + 0.02;
-      }
-      n.vel = suppressHi ? 0.07 : roundTo(clamp(vel, 0.18, 0.95), 3);
-
-      /* ---- 声部再平衡（见演奏层注释 9）：顶声部压到录音量级、
-         内声部旋律区前置。只动 66–127 小节 vel，A/桥段/128–129
-         与已压 0.07 的音不动；谱面音高/跟弹/踏板/停连不变。 ---- */
-      if (n.bar >= 66 && n.bar <= 127 && n.vel > 0.07) {
-        const isTopVoice = n.midi === groupTopMidi;
-        let topFactor = null;
-        if (n.bar <= 81) { // 高八度：顶音录音中位 -23.4dB
-          if (n.midi >= 90) topFactor = 0.15;
-          else if (isTopVoice && n.midi >= 84) topFactor = 0.18;
-        } else if (n.bar <= 104) { // 高潮前段：顶音 87–89 是旋律保留
-          if (n.midi >= 90) topFactor = 0.30;
-        } else if (n.bar <= 112) { // 高潮后段：录音有 89 加倍，勿压过头
-          if (n.midi >= 90) topFactor = 0.40;
-        } else { // C 113–127：顶音录音 -23dB、主导低八度，最狠
-          if (n.midi >= 90) topFactor = 0.12;
-          else if (isTopVoice && n.midi >= 84) topFactor = 0.15;
-        }
-        if (topFactor !== null) {
-          n.vel = roundTo(Math.min(n.vel, Math.max(0.07, n.vel * topFactor)), 3);
-        } else if (role === 'innerR' && n.midi >= 72 && n.midi <= 80) {
-          const add = n.bar >= 82 && n.bar <= 112
-            ? (n.midi >= 75 && n.midi <= 78 ? 0.12 : 0.06) // 高潮内声部旋律层前置
-            : 0.08;
-          n.vel = roundTo(Math.min(0.92, n.vel + add), 3);
-        } else if (n.bar <= 81 && role === 'innerR' && n.midi >= 81 && n.midi <= 86) {
-          n.vel = roundTo(Math.min(0.92, n.vel + 0.05), 3); // 顶音下方四度主导层
-        }
-      }
-
-      /* ---- 和弦进行平衡（见 CHORD_SEGS 注释）：定义音立、
-         强外音退；旋律外音多为经过/延伸，只轻退不掐；
-         已压 0.07 的音与末小节不动。 ---- */
-      if (n.bar < 129 && n.vel > 0.07) {
-        const seg = chordSegAt(n.bar, beatInBar, barStartBeat);
-        if (seg) {
-          const [, , , pcs, root, bass] = seg;
-          const pc = n.midi % 12;
-          const isChord = pcs.includes(pc);
-          const isExt = pc === (root + 2) % 12 || pc === (root + 9) % 12
-            || pc === (root + 5) % 12 || pc === (root + 10) % 12; // 9/13/11/♭7 延伸音不切（旧版主题 28 音误切）
-          const defining = pc === root || pc === (root + 3) % 12
-            || pc === (root + 4) % 12 || pc === (root + 10) % 12
-            || pc === (root + 11) % 12 || (bass >= 0 && pc === bass);
-          if (isChord && defining && role !== 'melody' && role !== 'bass') {
-            n.vel = roundTo(Math.min(0.95, n.vel + 0.025), 3);
-          } else if (!isChord && !isExt) {
-            const cut = role === 'melody' ? 0.92 : 0.78;
-            n.vel = roundTo(Math.max(n.bar <= 58 ? 0.18 : 0.07, n.vel * cut), 3);
-          }
-          // 斜杠低音/根音低音锚点在和弦变化拍立住（如 Fm/Ab 的 Ab）
-          if (role === 'bass' && (pc === root || (bass >= 0 && pc === bass))
-            && Math.abs(beatInBar - seg[1]) < 0.01) {
-            n.vel = roundTo(Math.min(0.95, n.vel + 0.03), 3);
-          }
-        }
-        // 尾声半音装饰（122-127 的 B/D 还原音，谱面确有还原号）：
-        // 倚音量级带过，不与和弦音同力度尖出。
-        if (n.bar >= 122 && n.bar <= 127 && [2, 11].includes(n.midi % 12)) {
-          n.vel = roundTo(Math.max(0.07, n.vel * 0.55), 3);
-        }
-      }
-
-      /* ---- 主题顶声部再平衡（41–58 小节，2027-01-01 第 200 拍后
-         修正）：41 小节起右手顶音跳升至 80/84/85 且全力度，录音
-         主导线在其下方（旋律精确率 35–38 的 50% 跌至 47–50 的
-         11%），与 B/C 顶声部缺失同型。≥80 顶音 ×0.40、组顶 ≥75
-         ×0.65、内声部 68–73 +0.05 前置；35–40 顶音 ≤73 不动。 ---- */
-      if (n.bar >= 41 && n.bar <= 58 && n.vel > 0.07) {
-        if (n.midi === groupTopMidi && n.midi >= 80) {
-          n.vel = roundTo(Math.max(0.18, n.vel * 0.4), 3);
-        } else if (n.midi === groupTopMidi && n.midi >= 75) {
-          n.vel = roundTo(Math.max(0.18, n.vel * 0.65), 3);
-        } else if (role === 'innerR' && n.midi >= 68 && n.midi <= 73) {
-          n.vel = roundTo(Math.min(0.92, n.vel + 0.05), 3);
-        }
-      }
-
-      /* ---- 第 313–507 拍声部层修正（见演奏层注释 11；只改
-         63–111 小节 vel，音高/时位/踏板/停连/跟弹不变） ---- */
-      if (n.bar >= 63 && n.bar <= 111) {
-        const rhTopMidi = rh.length ? rh[0].midi : -1;
-        if (n.bar <= 64) {
-          // 桥段顶上行琶音退后，让下方主导线浮出（60–62 不动）
-          if (role === 'melody' && n.midi > 68) {
-            n.vel = roundTo(n.vel * 0.55, 3);
-          }
-        } else if (n.bar >= 66 && n.bar <= 81 && rhTopMidi >= 84) {
-          // 高八度真旋律顶音恢复；72/76 向 73–79 的 0.74 锚靠拢
-          const topTarget = clamp(0.68 + (rhTopMidi - 87) * 0.008
-            + (n.bar === 72 ? 0.02 : n.bar >= 76 ? 0.04 : 0), 0.62, 0.72);
-          if (role === 'melody') n.vel = roundTo(topTarget, 3);
-          else n.vel = roundTo(Math.min(n.vel, topTarget - 0.07), 3);
-        } else if (n.bar >= 80 && n.bar <= 104) {
-          // 高潮反向层错：顶音降、内声部退、低音保持相对前置
-          if (role === 'melody') {
-            n.vel = roundTo(n.midi >= 77 && n.midi <= 83
-              ? Math.max(0.24, n.vel * 0.30)
-              : clamp(n.vel * 0.50, 0.40, 0.50), 3);
-          } else if (role === 'innerR') {
-            n.vel = roundTo(Math.min(0.82, n.vel * 0.84), 3);
-          } else if (role === 'innerL') {
-            n.vel = roundTo(Math.min(0.82, n.vel * 0.92), 3);
-          } // bass 保持原 vel，靠顶/内下降相对前置到录音 pad/低音层
-        } else if (n.bar >= 105) {
-          // 骨架双层：顶 87 降、82 层升、峰值恢复封顶
-          if (role === 'melody' && n.midi >= 89) {
-            n.vel = roundTo(clamp(0.78 + (n.midi - 90) * 0.01, 0.78, 0.80), 3);
-          } else if (role === 'melody' && n.midi === 87) {
-            n.vel = roundTo(0.60 + (beatInBar === 0 ? 0.01 : 0), 3);
-          } else if (role === 'melody' && n.midi >= 84) {
-            n.vel = 0.62;
-          } else if (n.hand === 'R' && n.midi === 82) {
-            // 普通组 82 层 0.78–0.82；峰值组托到 0.74 不抢峰值
-            n.vel = rhTopMidi >= 89 ? 0.74
-              : roundTo(clamp(Math.max(n.vel, 0.78), 0.78, 0.82), 3);
-          } else {
-            // 峰值组非顶封顶 0.74 让峰值站出；余组非旋律封顶
-            // 0.76（77 内音/低音锚点不再盖过 82 层）、111 尾
-            // 旋律下行封顶 0.82
-            n.vel = roundTo(Math.min(n.vel,
-              rhTopMidi >= 89 ? 0.74 : role === 'melody' ? 0.82 : 0.76), 3);
-          }
-        }
-        // 65 入口与 66–81 顶音 <84 的组（73–75/77–81）不动，
-        // 作为恢复段两侧的力度锚。
-      }
-
-      /* ---- 第 313–507 拍感知偏高修正 E7（见演奏层注释 12；
-         只动 start∈[313,508) 的 soundMidi/vel，谱面 midi 与
-         跟弹目标不变，踏板/gate/damp/timing 不回归） ---- */
-      if (start >= 313 && start < 508) {
-        if (n.bar <= 64) {
-          // 63–64 谱面已按卷帘对照重读（最高 Bb4），旧降五度发声撤销
-        } else if (n.bar <= 81) {
-          if (n.bar >= 73 && n.bar <= 79 && role === 'melody') {
-            n.vel = roundTo(n.vel * 0.85, 3);
-          } else if (n.bar <= 72 || n.midi >= 84) {
-            if (role === 'melody') n.vel = roundTo(n.vel * 0.45, 3);
-            else if (role === 'innerR') {
-              n.vel = roundTo(Math.min(0.92, n.vel + 0.12), 3);
-            }
-          }
-        } else if (n.bar >= 105) {
-          if (role === 'melody') n.vel = roundTo(n.vel * 0.45, 3);
-          else if (role === 'innerR') {
-            n.vel = roundTo(Math.min(0.92, n.vel + 0.12), 3);
-          }
-        } // 80–104 高潮重心已低于录音，不动
-      }
-
-      /* ---- rubato timing（平滑函数，无锯齿） ---- */
-      // 主题 rubato 幅度 0.044→0.030（35 小节起，33–34 不动）；
-      // 8 小节句中 4 小节尾（36/44/52）拖拍半幅，句尾（40/48/56）全幅。
-      const amp = n.bar >= 35 && n.bar <= 58
-        ? smoothAnchors([[35, 0.03], [58, 0.028]], barFloat)
-        : smoothAnchors(RUBATO_AMP, barFloat);
-      const dragScale = [36, 44, 52].includes(n.bar) ? 0.5 : 1;
+      if (role !== 'melody') vel -= 0.006 * Math.min(repCount, 3);
+      // 密度补偿：同起音组越密，伴奏单音越退，避免堆叠糊响
+      if (role !== 'melody' && group.length >= 4) vel -= 0.012 * (group.length - 3);
+      n.vel = roundTo(clamp(vel, 0.18, 0.92), 3);
+      // timing：平滑 rubato（句尾拖、句中推）+ 和弦展开
+      const amp = smoothAnchors(RUB, barFloat);
       const wrapDist = (a, b) => Math.min(Math.abs(a - b), 1 - Math.abs(a - b));
-      let timing = dragScale * amp * Math.exp(-((wrapDist(p, 0.88) / 0.17) ** 2)) // 乐句尾拖
-        - 0.45 * amp * Math.exp(-((wrapDist(p, 0.32) / 0.22) ** 2)) // 句中微推
-        - 0.005 * Math.cos(2 * Math.PI * beatInBar / barBeatsOf(n.bar)); // 强拍微前
-      if (n.dur >= 2.5) timing += 0.008; // 长音到达略拖
-      // 右手略领先左手（同手和弦内保持齐整，不破坏同手单调）
-      timing += n.hand === 'R' ? -0.003 : 0.003;
-      if (n.bar >= 122 && n.bar < 129) {
-        timing += 0.018 * ((n.bar - 122) / 6) ** 2; // 尾声渐慢收束（录音约 93–95 含渐慢）
+      let timing = amp * Math.exp(-((wrapDist(p, 0.88) / 0.17) ** 2))
+        - 0.45 * amp * Math.exp(-((wrapDist(p, 0.32) / 0.22) ** 2))
+        + staggerOf.get(n) + (n.hand === 'R' ? -0.002 : 0.002);
+      if (n.bar === 129) timing = 0.02 + staggerOf.get(n);
+      n.timing = roundTo(clamp(timing, -0.045, 0.045), 4);
+      // gate/damp：分角色；高潮伴奏更短促出脉冲，尾声更连
+      const dense = n.bar >= 82 && n.bar <= 112;
+      const coda = n.bar >= 113;
+      let [gate, damp] = {
+        melody: [0.96, 0.05],
+        innerR: dense ? [0.7, 0.45] : [0.82, 0.32],
+        bass: dense ? [0.68, 0.45] : [0.88, 0.18],
+        innerL: dense ? [0.66, 0.48] : [0.8, 0.35],
+      }[role];
+      if (coda && role !== 'melody') { gate += 0.08; damp *= 0.6; }
+      if (n.dur >= 2) { gate = Math.max(gate, 0.94); damp *= 0.5; }
+      else if (n.dur >= 1) { gate = Math.max(gate, 0.88); damp *= 0.7; }
+      else if (n.dur <= 0.125) { gate = Math.max(gate, 0.92); damp = Math.min(damp, 0.15); }
+      if ([40, 48, 56, 65, 81, 112, 120, 127].includes(n.bar)
+        && start + n.dur >= barStartBeat[n.bar] - 1e-6) {
+        gate *= 0.85; damp = Math.min(0.7, damp + 0.2); // 乐句尾呼吸
       }
-      if (n.bar === 129) timing = 0.03 + (n.hand === 'R' ? -0.003 : 0.003); // 末和弦收束
-      if (n.bar >= 59 && n.bar < 129) timing += staggerOf.get(n); // B/C 和弦展开
-      n.timing = roundTo(clamp(timing, -0.06, 0.06), 4);
-
-      /* ---- 停连 gate/damp（主题 35–58 新增 + B/C 分段分角色；
-         33–34 与末小节 gate=1/damp=0 不动） ----
-         主题段旧版全 gate=1/damp=0，录音谷值 39–58 已加深到
-         −3.5~−4.7dB 而示范全连奏糊成一片（ALIGN200 §4）；新增
-         温和停连（旋律近连、内声部/低音半制音凹口，不做到高
-         八度段的 −6dB）。B/C damp 在踏板释放 bug 修复（糊底
-         消失）后按 PERF200 候选下调，避免凹口过狠。 */
-      if (n.bar >= 35 && n.bar < 129) {
-        // [gate, damp]：旋律连奏、内声部/ostinato 脉冲、低音分段
-        const ART = n.bar <= 58 ? { melody: [0.95, 0.05], innerR: [0.85, 0.3], bass: [0.9, 0.18], innerL: [0.85, 0.3] }
-          : n.bar <= 65 ? { melody: [0.98, 0], innerR: [0.88, 0.25], bass: [0.95, 0.15], innerL: [0.85, 0.3] }
-          : n.bar <= 81 ? { melody: [0.82, 0.2], innerR: [0.74, 0.45], bass: [0.97, 0.1], innerL: [0.72, 0.45] }
-            : n.bar <= 112 ? { melody: [1.0, 0], innerR: [0.72, 0.45], bass: [0.62, 0.5], innerL: [0.66, 0.5] }
-              : n.bar <= 120 ? { melody: [1.02, 0], innerR: [0.92, 0.18], bass: [0.85, 0.22], innerL: [0.88, 0.25] }
-                : { melody: [0.98, 0], innerR: [0.82, 0.35], bass: [0.72, 0.45], innerL: [0.74, 0.45] };
-        let [gate, damp] = ART[role];
-        if (n.dur >= 2) { gate = Math.max(gate, 0.92); damp *= 0.5; } // 长音站得住
-        else if (n.dur >= 1) { gate = Math.max(gate, 0.85); damp *= 0.7; }
-        else if (n.dur <= 0.125) { gate = Math.max(gate, 0.9); damp = Math.min(damp, 0.2); } // 装饰音轻带过不掐
-        // 呼吸点（攻击密度骤降/乐句尾：桥末、高八度尾、高潮尾、
-        // 尾声 120/127 后）：句尾音收一收，余响桥接不静默
-        if ([40, 48, 56, 65, 81, 112, 120, 127].includes(n.bar)
-          && start + n.dur >= barStartBeat[n.bar] - 1e-6) {
-          gate *= 0.8;
-          damp = Math.min(0.75, damp + ([40, 48, 56].includes(n.bar) ? 0.25 : 0.3));
-        }
-        n.gate = roundTo(clamp(gate, 0.4, 1.05), 3);
-        n.damp = roundTo(clamp(damp, 0, 0.75), 3);
-      }
-
-      /* ---- 全曲迭代层（见演奏层注释 13；只动 35 小节起
-         vel/gate/damp/timing，谱面音符/跟弹/踏板/200 拍前
-         逐音不变；顺序与离线变体选优一致） ---- */
-      if (n.bar >= 35 && n.bar <= 128) {
-        const capV = (x, hi = 0.95) => clamp(x, 0.05, hi);
-        if (n.bar <= 58) { // 主题：旋律立、伴奏退
-          n.vel = capV(n.vel * (role === 'melody' ? 1.18 : 0.88));
-        }
-        if (n.bar >= 65 && n.bar <= 81) { // 高八度：顶恢复、织体瘦身
-          if (role === 'melody' && n.bar <= 72) n.vel = capV(n.vel / 0.45 * 0.8);
-          else if (role === 'melody' && n.bar <= 79) n.vel = capV(n.vel / 0.85);
-          else n.vel = capV(n.vel * 0.82);
-        }
-        if (n.bar >= 82 && n.bar <= 104) { // 高潮：旋律抬回录音层
-          if (role === 'melody') n.vel = capV(n.vel * 1.55, 0.80);
-          else if (role === 'innerR') n.vel = capV(n.vel * 1.18, 0.85);
-          else if (role === 'innerL') n.vel = capV(n.vel * 1.05);
-          else n.vel = capV(n.vel * 0.88);
-        }
-        if (n.bar >= 105 && n.bar <= 111) { // 骨架：顶恢复 75%
-          if (role === 'melody') n.vel = capV(n.vel / 0.45 * 0.75);
-          else if (role === 'innerR') n.vel = capV(n.vel - 0.06);
-        }
-        if (n.bar >= 113) { // 尾声：更响更连
-          n.vel = capV(n.vel * 1.15);
-          n.damp = roundTo(n.damp * 0.5, 3);
-          n.gate = roundTo(Math.min(1.05, n.gate + 0.06), 3);
-        }
-        // 段落力度弧拉开（安静段退、高潮/尾声进）
-        const dyn = n.bar >= 59 && n.bar <= 64 ? 0.88
-          : n.bar >= 65 && n.bar <= 81 ? 0.9
-            : n.bar >= 82 && n.bar <= 104 ? 1.05
-              : n.bar >= 113 ? 1.05 : 1;
-        if (dyn !== 1) n.vel = capV(n.vel * dyn);
-        if (n.bar <= 112 && role !== 'melody') { // 停连谷值加深
-          n.damp = roundTo(Math.min(0.75, n.damp + 0.15), 3);
-          n.gate = roundTo(Math.max(0.4, n.gate - 0.05), 3);
-        }
-        if (n.bar >= 59 && n.bar <= 64) { // 桥段延音融合
-          n.damp = roundTo(n.damp * 0.4, 3);
-          n.gate = roundTo(Math.min(1.05, n.gate + 0.08), 3);
-          n.vel = capV(n.vel * 0.92);
-        }
-        if (n.bar >= 121) { // 尾声后段 pad 融合：响且不断
-          n.vel = capV(n.vel * 1.3);
-          n.damp = 0;
-          n.gate = roundTo(Math.min(1.05, n.gate + 0.05), 3);
-        }
-        if (n.bar >= 113 && n.bar <= 120 && role === 'melody' && n.midi < 84) {
-          n.vel = capV(n.vel * 0.85); // 尾声前段旋律旧过响
-        }
-        n.vel = roundTo(n.vel, 3);
-        if ((n.bar >= 65 && n.bar <= 81) || (n.bar >= 105 && n.bar <= 112)
-          || (n.bar >= 121 && n.bar <= 128)) {
-          n.timing = roundTo(n.timing * 1.5, 4); // 选择性 rubato 加深
-        }
-      }
+      n.gate = roundTo(clamp(gate, 0.45, 1.02), 3);
+      n.damp = roundTo(clamp(damp, 0, 0.7), 3);
     }
     for (const n of group) {
       const repKey = n.hand + n.midi;
@@ -3548,239 +3089,6 @@ function buildScore() {
         count: rep && start - rep.lastStart <= 1.01 ? rep.count + 1 : 0,
         lastStart: start,
       });
-    }
-  }
-
-  /* ---- 项目 2 演奏层修正（见演奏层注释 14；后处理护栏+定点，
-     只动 59–112 小节 vel/timing，编码音/跟弹/gate/damp/踏板
-     与项目 1/3 不变。顺序：定点 → 全局护栏（压内声部保顶音
-     目标带）→ timing 钳制） ---- */
-  {
-    const capV = (n, hi) => { n.vel = roundTo(Math.min(n.vel, hi), 3); };
-    const setV = (n, v) => { n.vel = roundTo(v, 3); };
-    // 89–104 左手 ostinato 等比缩放至中位 0.62（旧中位 0.71 过响）
-    const ostVels = notes.filter((n) => n.bar >= 89 && n.bar <= 104 && n.hand === 'L')
-      .map((n) => n.vel).sort((a, b) => a - b);
-    const ostFactor = 0.62 / ostVels[Math.floor(ostVels.length / 2)];
-    for (const group of groups.values()) {
-      const bar = group[0].bar;
-      if (bar < 59 || bar > 112) continue;
-      const rh = group.filter((n) => n.hand === 'R').sort((a, b) => b.midi - a.midi);
-      const lh = group.filter((n) => n.hand === 'L').sort((a, b) => a.midi - b.midi);
-      const melody = rh[0], innerR = rh.slice(1), bass = lh[0], innerL = lh.slice(1);
-
-      /* 定点 */
-      if (bar >= 63 && bar <= 64) { // 桥顶掉洞抬回、内 60 退后
-        if (melody && (melody.midi === 70 || melody.midi === 69)) setV(melody, 0.48);
-        innerR.filter((n) => n.midi === 60).forEach((n) => capV(n, 0.44));
-      }
-      if (bar >= 65 && bar <= 72) { // 高八度顶/内反转纠正
-        if (melody) setV(melody, clamp(0.59 + (melody.vel - 0.52) * 0.25, 0.58, 0.62));
-        innerR.forEach((n) => capV(n, 0.54));
-        if (bar === 71) { // 补音不再是同柱最响
-          innerR.filter((n) => n.midi === 77 || n.midi === 80)
-            .forEach((n) => setV(n, 0.50));
-        }
-      }
-      if (bar === 76 && melody && melody.midi === 85) setV(melody, 0.70);
-      if (bar === 79) { // 79@3.5 补音 75 随顶声部层但不尖出
-        group.filter((n) => n.start === 379.5 && n.midi === 75)
-          .forEach((n) => setV(n, 0.62));
-      }
-      if (bar === 78) {
-        innerR.filter((n) => n.midi === 70).forEach((n) => setV(n, 0.44));
-        lh.filter((n) => n.midi === 54).forEach((n) => capV(n, 0.50));
-      }
-      if (bar >= 80 && bar <= 81) { // 顶钳 0.351 抬回、内/低退后
-        if (melody) setV(melody, melody.midi >= 72 ? 0.62 : 0.56);
-        [...innerR, ...innerL].forEach((n) => capV(n, 0.50));
-        if (bass) capV(bass, 0.58);
-      }
-      if (bar >= 89 && bar <= 104) { // 内 75/77 盖顶纠正 + ostinato 瘦身
-        innerR.filter((n) => n.midi === 75 || n.midi === 77)
-          .forEach((n) => capV(n, 0.70));
-        if (melody && melody.midi >= 77 && melody.midi <= 82) {
-          setV(melody, clamp(0.65 + (melody.midi - 77) * 0.01, 0.62, 0.68));
-        }
-        lh.forEach((n) => setV(n, Math.min(0.68, n.vel * ostFactor)));
-      }
-      if (bar >= 105 && bar <= 111) { // 骨架顶/内层差收窄（双层保留）
-        if (melody && melody.midi === 87) setV(melody, 0.60);
-        else if (melody && melody.midi >= 89 && melody.midi <= 92) {
-          setV(melody, 0.68 + (melody.midi - 89) * 0.01);
-        }
-        innerR.filter((n) => n.midi === 82).forEach((n) => capV(n, 0.70));
-        innerR.filter((n) => n.midi === 77).forEach((n) => capV(n, 0.66));
-        if (bar === 107) {
-          innerR.filter((n) => n.midi === 80).forEach((n) => setV(n, 0.62));
-          if (melody && melody.midi === 85) setV(melody, 0.60);
-        }
-        if (bar === 108) { // 108@2.5 补音 90 轻带过（音高置信低）
-          group.filter((n) => n.start === 494.5 && n.midi === 90)
-            .forEach((n) => setV(n, 0.54));
-        }
-        if (bar === 111) {
-          innerR.filter((n) => n.midi === 77).forEach((n) => setV(n, 0.60));
-          if (melody && melody.midi === 82) setV(melody, 0.64);
-        }
-      }
-      if (bar === 112) { // 消 0.95 断崖，与 111 尾/113 入口衔接
-        if (melody) setV(melody, 0.72);
-        innerR.filter((n) => n.midi === 77).forEach((n) => setV(n, 0.62));
-        innerR.filter((n) => n.midi !== 77).forEach((n) => capV(n, 0.68));
-        if (bass) capV(bass, 0.68);
-      }
-
-      /* 全局护栏：内声部上限 + 顶/内层差（压内保顶）+ 低音上限 */
-      if (bar >= 82 && bar <= 111) {
-        innerR.forEach((n) => capV(n, bar <= 104 ? 0.72 : 0.70));
-      }
-      if (bar >= 82 && bar <= 112 && bass) capV(bass, 0.68);
-      if (melody && innerR.length) {
-        const margin = bar >= 65 && bar <= 81 ? 0.03
-          : bar >= 82 && bar <= 104 ? 0.02
-            : bar >= 105 && bar <= 111 ? -0.10 : null;
-        if (margin !== null) innerR.forEach((n) => capV(n, melody.vel - margin));
-      }
-
-      /* timing：钳 ±0.06（rubato ×1.5 段回收），顶音不晚于内声部 */
-      for (const n of group) n.timing = roundTo(clamp(n.timing, -0.06, 0.06), 4);
-      if (melody && innerR.length) {
-        melody.timing = roundTo(
-          Math.min(melody.timing, ...innerR.map((n) => n.timing)), 4);
-      }
-    }
-  }
-
-  /* ---- 378–510 拍演奏听感修正（见演奏层注释 15；后处理，
-     只动 start∈[378,510) 的 vel/gate/damp/timing，段外逐音
-     不变、踏板事件不变。顺序：分段定点 → RMS 补偿 → 护栏
-     封顶 → gate/damp 与 offBeat 踏板边界 → timing 钳制） ---- */
-  {
-    // 变体选优参数（离线渲染对照录音后定版，见报告）
-    const L15 = { lowCut: 0.1, lowGate: 0.70, lowDamp: 0.44, innerUp: 0.02, inner7075Up: 0.03, mel7275Cut: 0, topGate: 0.9, topDamp: 0.25, nonTopGateF: 0.8, nonTopDampAdd: 0.2, lh105F: 0.92, rmsComp: 0.04, sustain80: 1, breath81: 0.02, top105Gate: 0.80, top105Damp: 0.30, contour105: 0.03, bar112Top: 0.70, innerCap82: 0.03, innerCap89: 0.02 };
-    const setV = (n, v) => { n.vel = roundTo(clamp(v, 0.05, 0.95), 3); };
-    const capV = (n, hi) => { if (n.vel > hi) setV(n, hi); };
-    // 顶音同音重复计数（去砸重复衰减用，跨组连续同 midi）
-    const melRep = new Map();
-    let lastMel = null, lastMelStart = -9, melCount = 0;
-    for (const [start, group] of [...groups.entries()].sort((a, b) => a[0] - b[0])) {
-      const rh = group.filter((n) => n.hand === 'R').sort((a, b) => b.midi - a.midi);
-      if (!rh.length) continue;
-      melCount = rh[0].midi === lastMel && start - lastMelStart <= 1.01 ? melCount + 1 : 0;
-      melRep.set(rh[0], melCount);
-      lastMel = rh[0].midi; lastMelStart = start;
-    }
-    const breath81 = [-0.015, -0.005, 0.01, 0.02, 0.015, 0, -0.01, -0.02];
-    const contour105 = { 0: 0.02, 0.5: -0.015, 1: 0, 1.5: -0.02, 2: 0.025, 2.5: -0.01, 3: 0.03, 3.5: -0.015 };
-    for (const [start, group] of groups) {
-      if (start < 378 || start >= 510) continue;
-      const bar = group[0].bar;
-      const beatInBar = start - barStartBeat[bar - 1];
-      const rh = group.filter((n) => n.hand === 'R').sort((a, b) => b.midi - a.midi);
-      const lh = group.filter((n) => n.hand === 'L').sort((a, b) => a.midi - b.midi);
-      const melody = rh[0], innerR = rh.slice(1), bass = lh[0], innerL = lh.slice(1);
-      const lowTop = melody && melody.midi <= 68 && bar >= 82 && bar <= 104;
-      const repDecay = melody ? Math.min(melRep.get(melody) || 0, 4) * 0.008 : 0;
-
-      /* 分段 vel 定点 */
-      if (start === 378 && melody) setV(melody, 0.68); // 79@2 尖峰 0.764→0.68
-      if (bar === 81) { // timing 钳与 vel 呼吸在下；左手 −0.05、顶→0.60、bass→0.54
-        const br = (breath81[Math.round(beatInBar * 2)] || 0) * (L15.breath81 / 0.02);
-        if (melody) setV(melody, 0.60 + br);
-        innerR.forEach((n) => setV(n, n.vel + br));
-        if (bass) setV(bass, 0.54 + br * 0.5);
-        innerL.forEach((n) => setV(n, n.vel - 0.05 + br * 0.5));
-      }
-      if (bar >= 82 && bar <= 88) { // 低顶音同音重复去砸、内声部微抬
-        if (melody) setV(melody, melody.vel - L15.lowCut - repDecay);
-        innerR.forEach((n) => setV(n, n.vel + L15.innerUp));
-        innerL.forEach((n) => setV(n, n.vel + L15.innerUp * 0.5));
-      }
-      if (bar >= 89 && bar <= 104) {
-        if (lowTop) setV(melody, melody.vel - L15.lowCut - repDecay);
-        else if (melody && melody.midi >= 69 && melody.midi <= 76) {
-          setV(melody, melody.vel - L15.mel7275Cut); // 72–75 顶层（变体项，真顶 77/78 不抬不动）
-        }
-        // 内 70–75 微抬 + RMS 补偿；其余内/左手只吃 RMS 补偿
-        innerR.forEach((n) => setV(n, n.vel + L15.rmsComp
-          + (n.midi >= 70 && n.midi <= 75 ? L15.inner7075Up : 0)));
-        lh.forEach((n) => setV(n, n.vel + L15.rmsComp));
-      }
-      if (bar >= 105 && bar <= 112) { // 三层倒置收窄 + 轮廓
-        const ct = (contour105[beatInBar] || 0) * (L15.contour105 / 0.03);
-        lh.forEach((n) => setV(n, n.vel * L15.lh105F)); // 左手瘦身
-        if (melody) {
-          if (bar === 112) setV(melody, melody.midi >= 87 ? L15.bar112Top : L15.bar112Top - 0.02);
-          else if (melody.midi >= 92) setV(melody, 0.74);
-          else if (melody.midi === 90) setV(melody, 0.72);
-          else if (melody.midi === 89) setV(melody, 0.70);
-          else if (melody.midi === 87) setV(melody, 0.64 + ct);
-          else if (melody.midi >= 84) setV(melody, 0.62 + ct * 0.5);
-          else if (melody.midi === 82) setV(melody, 0.66 + ct * 0.5);
-          else setV(melody, 0.62 + (melody.midi - 73) * 0.01 + ct * 0.5); // 111 尾 73/75/77
-        }
-        innerR.forEach((n) => {
-          if (n.midi === 82 || n.midi === 87) setV(n, 0.68 + ct * 0.5);
-          else if (n.midi >= 83) setV(n, 0.66);
-          else if (n.midi >= 79) setV(n, 0.64);
-          else setV(n, Math.min(n.vel, 0.62) + L15.rmsComp * 0.5); // 内 77 退后、微补偿
-        });
-      }
-
-      /* 护栏：innerL 封顶、bass≤顶−0.03、内声部不反转顶音 */
-      if (bar >= 82) {
-        innerL.forEach((n) => capV(n, 0.64));
-        if (bass) capV(bass, bar >= 105 ? 0.63 : 0.68);
-        if (bass && melody) capV(bass, melody.vel - 0.03);
-        if (melody && bar <= 88) innerR.forEach((n) => capV(n, melody.vel - L15.innerCap82));
-        if (melody && bar >= 89 && bar <= 104) {
-          innerR.forEach((n) => capV(n, Math.min(0.72, melody.vel - L15.innerCap89)));
-        }
-        if (melody && bar >= 105) innerR.forEach((n) => capV(n, melody.vel + 0.04));
-      }
-
-      /* gate/damp：顶音分段值、非顶半踏板、80 长音延音 */
-      if (bar === 80) {
-        group.filter((n) => n.dur >= 1.5).forEach((n) => {
-          n.gate = roundTo(Math.min(1.02, n.gate + 0.08 * L15.sustain80), 3);
-          n.damp = roundTo(n.damp * (1 - 0.5 * L15.sustain80), 3);
-        });
-      }
-      if (bar >= 82) {
-        if (melody) {
-          if (lowTop) { // 去砸：短 gate + 半制音，重复音不再连砸
-            melody.gate = roundTo(melody.dur >= 1 ? L15.lowGate + 0.08 : L15.lowGate, 3);
-            melody.damp = roundTo(melody.dur >= 1 ? L15.lowDamp - 0.10 : L15.lowDamp, 3);
-          } else if (bar >= 105) {
-            melody.gate = roundTo(melody.dur >= 2 ? L15.top105Gate + 0.05
-              : melody.midi >= 89 ? L15.top105Gate + 0.02 : L15.top105Gate, 3);
-            melody.damp = roundTo(melody.dur >= 2 ? L15.top105Damp - 0.05
-              : melody.midi >= 89 ? L15.top105Damp - 0.02 : L15.top105Damp, 3);
-          } else { // 全局顶音 gate 0.90–0.94 / damp 0.18–0.25
-            melody.gate = roundTo(melody.dur >= 2 ? L15.topGate + 0.02 : L15.topGate, 3);
-            melody.damp = roundTo(melody.dur >= 2 ? L15.topDamp - 0.03 : L15.topDamp, 3);
-          }
-        }
-        [...innerR, ...lh].forEach((n) => { // 非顶半踏板(相对顶音)
-          n.gate = roundTo(Math.max(0.4, (melody ? melody.gate : L15.topGate) * L15.nonTopGateF), 3);
-          n.damp = roundTo(Math.min(0.75, (melody ? melody.damp : L15.topDamp) + L15.nonTopDampAdd), 3);
-        });
-        // 短音 offBeat 不落踏板边界之后（踏板每 2 拍换，偶数拍）
-        group.filter((n) => n.dur <= 1).forEach((n) => {
-          const boundary = Math.ceil((start + 0.01) / 2) * 2;
-          if (boundary - start <= n.dur
-            && start + n.timing + n.dur * n.gate > boundary - 0.01) {
-            n.gate = roundTo(Math.max(0.4,
-              (boundary - 0.01 - start - n.timing) / n.dur), 3);
-          }
-        });
-      }
-
-      /* timing 钳制（81 ≤+0.02、105–112 ±0.03；钳制为单调
-         函数，顶音不晚于内声部的层 14 护栏不破） */
-      if (bar === 81) group.forEach((n) => { n.timing = roundTo(Math.min(n.timing, 0.02), 4); });
-      if (bar >= 105) group.forEach((n) => { n.timing = roundTo(clamp(n.timing, -0.03, 0.03), 4); });
     }
   }
 
@@ -3811,23 +3119,20 @@ const barBeat = (bar1) => built.barStartBeat[bar1 - 1];
 // onset 间隙 2.82s→约 0.67s，C 段相位与录音 lag 一致。拍域不变：
 // 跟弹目标、seek、section 跳转、进度显示、踏板拍位全部不回归。
 function buildTempoMap() {
-  // 2027-01-01 第 200 拍后速度校准（ALIGN200 录音实测推定：
-  // 主题 ≈99.2/高八度 ≈100.1/高潮 ≈112/尾声 ≈93.6，旧谱面标记
-  // 100/102/111/97 使 lag 累积漂移尾声 +2.4s）：主题 100→99
-  // （35 小节 beat200 起生效，33–34 听感不动）、55–58 句尾渐慢
-  // （284 拍 97.5→292 拍 96，59 小节桥段 96 接回）、高八度
-  // 102→100、高潮 111→112、尾声 97→94。拼接压缩段语义保留。
+  // 谱面速度标记原样（2027-01-02 重建：撤录音实测校准的
+  // 99/97.5/100/112/94，照 songscription 乐谱标记演奏）：
+  // 引子 206（6/4）、主题 100、桥段 96、高八度 102（谱面标
+  // B8=65 小节）、高潮 111（82 小节）、尾声 97。唯一例外
+  // B→C 拼接纯休止压缩（509–513.5 拍，680 为压缩率非演奏
+  // 速度），避免两项目边界休止叠成空洞；拍域不变。
   return [
     { beat: 0, bpm: 206 },
     { beat: 192, bpm: 100 },
-    { beat: 200, bpm: 99 }, // 主题（35 小节起，录音 ≈99.2）
-    { beat: 284, bpm: 97.5 }, // 56 小节起句尾渐慢
-    { beat: 292, bpm: 96 }, // 58 小节
-    { beat: 296, bpm: 96 }, // 桥段（谱面标记，速度本对）
-    { beat: 324, bpm: 100 }, // 高八度（录音 ≈100.1）
-    { beat: 388, bpm: 112 }, // 高潮（录音 ≈112）
-    { beat: 509, bpm: 680 }, // B→C 拼接休止压缩（演奏层，非谱面标记）
-    { beat: 513.5, bpm: 94 }, // 尾声（录音 ≈93.6）
+    { beat: 296, bpm: 96 },
+    { beat: 324, bpm: 102 },
+    { beat: 388, bpm: 111 },
+    { beat: 509, bpm: 680 },
+    { beat: 513.5, bpm: 97 },
   ];
 }
 
