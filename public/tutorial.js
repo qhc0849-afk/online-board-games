@@ -9,7 +9,7 @@
 
 import { createBoard, normalizeBoard, ludoPlaneXY } from './boards.js';
 import { sound } from './sound.js';
-import { getLang } from './i18n.js?v=20270102n';
+import { getLang } from './i18n.js?v=20270102o';
 
 export const GAME_NAMES = {
   gomoku: '五子棋', xiangqi: '象棋', go: '围棋',

@@ -7,11 +7,11 @@
 // 本文件对契约数据的具体形状做防御式归一化（字段别名/容器形态都兼容），
 // 归一化失败时用内置兜底布局/预设/小曲，保证页面永远可弹。
 import {
-  KEY_LAYOUT, PRESETS, SCORE, midiToName, nameToMidi,
+  KEY_LAYOUT, PRESETS, SCORE, SCORES, midiToName, nameToMidi,
   createFollowState, followAdvance,
-} from './piano-score.js?v=20270102n';
-import { createPianoAudio } from './piano-audio.js?v=20270102n';
-import { createWaterfall } from './piano-waterfall.js?v=20270102n';
+} from './piano-score.js?v=20270102o';
+import { createPianoAudio } from './piano-audio.js?v=20270102o';
+import { createWaterfall } from './piano-waterfall.js?v=20270102o';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -67,6 +67,7 @@ const DICT = {
   pedal: { zh: '延音踏板', en: 'Sustain pedal' },
   spacePedal: { zh: '空格作踏板（开启时空格不弹音）', en: 'Space bar as pedal (Space will not play a note)' },
   lessonTitle: { zh: '示范与跟弹', en: 'Demo & Follow-Along' },
+  piece: { zh: '曲目', en: 'Piece' },
   playDemo: { zh: '▶ 示范播放', en: '▶ Play demo' },
   pauseDemo: { zh: '⏸ 暂停', en: '⏸ Pause' },
   resumeDemo: { zh: '▶ 继续', en: '▶ Resume' },
@@ -87,7 +88,7 @@ const DICT = {
   middleC: { zh: '中央C', en: 'Middle C' },
   demoPiece: { zh: '示范曲', en: 'Demo piece' },
   wfOpen: { zh: '瀑布流 ▶', en: 'Waterfall ▶' },
-  wfSubtitle: { zh: '瀑布流 · 113 小节原谱', en: 'Waterfall · 113-bar score' },
+  wfSubtitle: { zh: '瀑布流', en: 'Waterfall' },
   wfVertical: { zh: '纵向', en: 'Vertical' },
   wfPerform: { zh: '演奏', en: 'Perform' },
   wfPlay: { zh: '▶ 播放', en: '▶ Play' },
@@ -459,14 +460,24 @@ function normScore(raw) {
 
 const LAYOUT = normLayout(KEY_LAYOUT) || normLayout(fallbackLayout());
 const PRESET_LIST = normPresets(PRESETS);
-const PIECE = normScore(SCORE);
-const TOTAL_BEATS = Math.max(1, Number(SCORE && SCORE.totalBeats) || 0, ...PIECE.notes.map((n) => n.start + n.dur));
-if (!PIECE.sections.length) {
-  const chunk = PIECE.beatsPerBar * 4;
-  for (let s = 0, i = 0; s < TOTAL_BEATS; s += chunk, i++) {
-    PIECE.sections.push({ name: '', nameEn: '', start: s, end: Math.min(TOTAL_BEATS, s + chunk), auto: i });
+// 曲目列表：SCORES[0] 为 Merry Christmas, Mr. Lawrence（113 小节），
+// SCORES[1] 为《東南苦行山》；教学区曲目选择切换 PIECE/TOTAL_BEATS/
+// tempoSegs 与瀑布流数据，示范/跟弹/瀑布流共用同一调度器。
+const SCORE_LIST = (Array.isArray(SCORES) && SCORES.length ? SCORES : [SCORE]);
+let scoreIdx = 0;
+let CUR_SCORE = SCORE_LIST[0];
+let PIECE = normScore(CUR_SCORE);
+let TOTAL_BEATS = Math.max(1, Number(CUR_SCORE && CUR_SCORE.totalBeats) || 0,
+  ...PIECE.notes.map((n) => n.start + n.dur));
+function ensureSections() {
+  if (!PIECE.sections.length) {
+    const chunk = PIECE.beatsPerBar * 4;
+    for (let s = 0, i = 0; s < TOTAL_BEATS; s += chunk, i++) {
+      PIECE.sections.push({ name: '', nameEn: '', start: s, end: Math.min(TOTAL_BEATS, s + chunk), auto: i });
+    }
   }
 }
+ensureSections();
 function sectionName(sec, idx) {
   if (lang === 'en') {
     if (sec.nameEn) return sec.nameEn;
@@ -1599,7 +1610,7 @@ function wirePhysicalKeyboard() {
 }
 
 /* ================= 速度图（rubato）积分 ================= */
-const tempoSegs = (() => {
+function buildTempoSegs() {
   const segs = [];
   let sec = 0;
   for (let i = 0; i < PIECE.tempoMap.length; i++) {
@@ -1609,7 +1620,8 @@ const tempoSegs = (() => {
     if (nextBeat !== Infinity) sec += (nextBeat - cur.beat) * 60 / cur.bpm;
   }
   return segs;
-})();
+}
+let tempoSegs = buildTempoSegs();
 function beatToSec(beat) {
   let seg = tempoSegs[0];
   for (const s of tempoSegs) { if (beat >= s.beat) seg = s; else break; }
@@ -1924,14 +1936,20 @@ let lastPhraseText = '';
 function updatePhrase(beat) {
   const idx = PIECE.sections.findIndex((s) => beat >= s.start && beat < s.end);
   const sec = idx >= 0 ? PIECE.sections[idx] : PIECE.sections[PIECE.sections.length - 1];
-  // 引子 12/8（前 16 小节共 96 四分拍），其余 4/4：小节号按真实谱面算
-  const INTRO_BEATS = 96, INTRO_BARS = 16;
-  const bar = beat < INTRO_BEATS
-    ? Math.floor(beat / 6) + 1
-    : INTRO_BARS + Math.floor((beat - INTRO_BEATS) / PIECE.beatsPerBar) + 1;
-  const beatInBar = beat < INTRO_BEATS
-    ? Math.floor(beat % 6) + 1
-    : Math.floor((beat - INTRO_BEATS) % PIECE.beatsPerBar) + 1;
+  // 小节号按当前曲 barStartBeat 算（首曲引子 12/8 每小节 6 拍，
+  // 第二首全程 4/4），无表时退回 beatsPerBar 均分。
+  const bsb = CUR_SCORE && CUR_SCORE.barStartBeat;
+  let bar = Math.floor(beat / PIECE.beatsPerBar) + 1;
+  let beatInBar = Math.floor(beat % PIECE.beatsPerBar) + 1;
+  if (Array.isArray(bsb) && bsb.length > 1) {
+    let lo = 0, hi = bsb.length - 2;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (bsb[mid] <= beat + 1e-9) lo = mid; else hi = mid - 1;
+    }
+    bar = lo + 1;
+    beatInBar = Math.floor(beat - bsb[lo]) + 1;
+  }
   const text = t('phraseLabel', {
     section: sec ? sectionName(sec, Math.max(0, idx)) : t('wholePiece'),
     bar, beat: beatInBar,
@@ -2099,6 +2117,10 @@ function followJudge(midi) {
 
 /* ================= 语言 / 主题 ================= */
 function applyLang() {
+  $$('[data-wf-project]').forEach((b, i2) => {
+    let proj = null; try { proj = wfHost.projects[i2]; } catch { proj = null; }
+    if (proj && proj.name) b.textContent = lang === 'en' && proj.nameEn ? proj.nameEn : proj.name;
+  });
   document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
   document.documentElement.dataset.lang = lang;
   document.title = lang === 'en' ? 'Web Piano · Qiyouhui' : '网页钢琴 · 棋友汇';
@@ -2112,6 +2134,7 @@ function applyLang() {
   $('#score-title').textContent = '♪ ' + title;
   renderPresets();
   renderSaves();
+  renderPieceOptions();
   renderSections();
   renderFaq();
   refreshMappingLabels();
@@ -2265,6 +2288,8 @@ function wireControls() {
     ensureAudio();
     waterfall.open();
   });
+  const selPiece = $('#sel-piece');
+  if (selPiece) selPiece.addEventListener('change', (e) => setPiece(Number(e.target.value)));
   $('#sel-section').addEventListener('change', (e) => {
     state.sectionIdx = Number(e.target.value);
     const wasPlaying = demo.playing;
@@ -2312,13 +2337,13 @@ function wireControls() {
 /* ================= 瀑布流视图 =================
  * 与示范共用同一播放调度（demoBeatNow 即发声时间轴），打开时
  * 范围切全曲（113 小节原谱），关闭时暂停并恢复教学区分段。 */
-const waterfall = createWaterfall({
+const wfHost = {
   notes: PIECE.notes,
-  chordSegs: (SCORE && SCORE.chordSegs) || [],
-  barStartBeat: (SCORE && SCORE.barStartBeat)
+  chordSegs: (CUR_SCORE && CUR_SCORE.chordSegs) || [],
+  barStartBeat: (CUR_SCORE && CUR_SCORE.barStartBeat)
     || Array.from({ length: Math.ceil(TOTAL_BEATS / 4) + 1 }, (_, i) => i * 4),
-  projects: (SCORE && SCORE.projects)
-    || [{ id: 1, startBar: 1, endBar: 113, startBeat: 0, endBeat: TOTAL_BEATS }],
+  projects: (CUR_SCORE && CUR_SCORE.projects)
+    || [{ id: 1, startBar: 1, endBar: CUR_SCORE.bars || 1, startBeat: 0, endBeat: TOTAL_BEATS }],
   totalBeats: TOTAL_BEATS,
   getBeat: () => (demo.playing ? demoBeatNow() : demo.beat),
   isPlaying: () => demo.playing,
@@ -2343,7 +2368,58 @@ const waterfall = createWaterfall({
     updatePhrase(demo.beat);
     updateDemoButton();
   },
-}, $('#wf'));
+};
+const waterfall = createWaterfall(wfHost, $('#wf'));
+
+/* ================= 曲目切换 ================= */
+function renderPieceOptions() {
+  const sel = $('#sel-piece');
+  if (!sel) return;
+  sel.innerHTML = '';
+  SCORE_LIST.forEach((sc, i) => {
+    const opt = document.createElement('option');
+    opt.value = String(i);
+    opt.textContent = lang === 'en' && sc.titleEn ? sc.titleEn : sc.title;
+    sel.appendChild(opt);
+  });
+  sel.value = String(scoreIdx);
+}
+function setPiece(idx) {
+  const next = Math.max(0, Math.min(SCORE_LIST.length - 1, Number(idx) || 0));
+  if (next === scoreIdx && PIECE.notes.length) { renderPieceOptions(); return; }
+  if (demo.playing) demoPause();
+  if (state.follow) setFollow(false);
+  scoreIdx = next;
+  CUR_SCORE = SCORE_LIST[scoreIdx];
+  PIECE = normScore(CUR_SCORE);
+  TOTAL_BEATS = Math.max(1, Number(CUR_SCORE.totalBeats) || 0,
+    ...PIECE.notes.map((n) => n.start + n.dur));
+  ensureSections();
+  tempoSegs = buildTempoSegs();
+  state.sectionIdx = -1;
+  wfHost.notes = PIECE.notes;
+  wfHost.chordSegs = CUR_SCORE.chordSegs || [];
+  wfHost.barStartBeat = CUR_SCORE.barStartBeat
+    || Array.from({ length: Math.ceil(TOTAL_BEATS / 4) + 1 }, (_, i) => i * 4);
+  wfHost.projects = CUR_SCORE.projects
+    || [{ id: 1, startBar: 1, endBar: CUR_SCORE.bars || 1, startBeat: 0, endBeat: TOTAL_BEATS }];
+  wfHost.totalBeats = TOTAL_BEATS;
+  waterfall.setData();
+  // 瀑布流标题与段落按钮随曲目
+  const wfName = document.querySelector('.wf-title-name');
+  if (wfName) wfName.textContent = '♪ ' + (lang === 'en' && CUR_SCORE.titleEn ? CUR_SCORE.titleEn : CUR_SCORE.title);
+  const wfSub = document.querySelector('.wf-title-sub');
+  if (wfSub) wfSub.textContent = t('wfSubtitle') + ' · ' + CUR_SCORE.bars + (lang === 'en' ? ' bars' : ' 小节');
+  $$('[data-wf-project]').forEach((b, i) => {
+    const proj = wfHost.projects[i];
+    b.hidden = !proj;
+    if (proj && proj.name) b.textContent = lang === 'en' && proj.nameEn ? proj.nameEn : proj.name;
+  });
+  renderPieceOptions();
+  renderSections();
+  applyLang();
+  demoSeek(0);
+}
 
 /* ================= 调试接口（供实测） ================= */
 window.__pianoDebug = {
@@ -2375,6 +2451,8 @@ window.__pianoDebug = {
   setHand(v) { setHand(v); },
   setSpeed(v) { setSpeed(v); },
   setFollow(on) { setFollow(!!on); },
+  setPiece(i) { setPiece(i); },
+  pieceIdx() { return scoreIdx; },
   setTheme(theme) { setTheme(theme); },
   setEdit(on) { setEdit(!!on); },
   selectKey(code) { selectKey(code); },

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   NOTE_NAMES, midiToName, nameToMidi, midiToFreq,
-  KEY_LAYOUT, PRESETS, SCORE,
+  KEY_LAYOUT, PRESETS, SCORE, SCORE2, SCORES,
   createFollowState, followAdvance, validateMapping,
 } from '../public/piano-score.js';
 import {
@@ -882,4 +882,36 @@ test('瀑布流键盘几何：音域覆盖全曲、C4 定位、黑白键排布',
   assert.ok(wfNotes.filter((n) => n.bar >= 105 && n.dur <= 0.5
     && ['inner-short', 'accomp-short'].includes(disp.get(n).role))
     .every((n) => disp.get(n).dur === 0.26), '105+内声部/accomp0.26拍');
+});
+
+test('第二首《東南苦行山》：45 小节/180 拍/457 音、速度图、跟弹组', () => {
+  assert.equal(SCORES.length, 2);
+  assert.equal(SCORES[0], SCORE);
+  assert.equal(SCORE2.title, '東南苦行山');
+  assert.equal(SCORE2.bars, 45);
+  assert.equal(SCORE2.totalBeats, 180);
+  assert.equal(SCORE2.notes.length, 457);
+  assert.match(SCORE2.keySignature, /G major/);
+  assert.deepEqual(SCORE2.tempoMap.map((x) => x.bpm), [60, 100, 95, 100, 80, 90, 96, 80]);
+  assert.equal(SCORE2.barStartBeat.length, 46);
+  assert.equal(SCORE2.barStartBeat[45], 180);
+  assert.deepEqual(SCORE2.projects.map((x) => [x.startBeat, x.endBeat]),
+    [[0, 80], [80, 140], [140, 180]]);
+  for (let i = 1; i < SCORE2.notes.length; i++) {
+    assert.ok(SCORE2.notes[i].start >= SCORE2.notes[i - 1].start, 'notes 按 start 排序');
+  }
+  for (const n of SCORE2.notes) {
+    assert.ok(n.midi >= 21 && n.midi <= 108 && n.dur > 0);
+    assert.ok(n.start >= 0 && n.start < 180);
+    assert.equal(n.soundMidi, n.midi);
+    assert.ok(n.vel >= 0.18 && n.vel <= 0.92);
+  }
+  // 首小节琶音和弦与终小节长音（连音线合并）
+  assert.deepEqual(SCORE2.notes.filter((n) => n.bar === 1 && n.hand === 'R').map((n) => n.midi),
+    [59, 64, 67, 71]);
+  assert.ok(SCORE2.notes.some((n) => n.bar === 44 && n.midi === 76 && n.dur === 8));
+  assert.ok(createFollowState(SCORE2.notes, 'both').groups.length > 100);
+  assert.ok(createFollowState(SCORE2.notes, 'R').groups.length > 50);
+  assert.ok(SCORE2.pedalEvents.length > 40);
+  assert.ok(SCORE2.chordSegs.length >= 40);
 });

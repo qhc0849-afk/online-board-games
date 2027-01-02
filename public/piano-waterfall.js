@@ -458,29 +458,38 @@ export function createWaterfall(host, root) {
   const playBtn = $('#wf-play');
   const performBtn = $('#wf-perform');
 
-  const fingers = computeFingerings(host.notes);
-  const display = classifyDisplayNotes(host.notes);
-  const wfNotes = host.notes.map((n) => {
-    const d = display.get(n) || { dur: displayDur(n.dur), thin: false };
-    return {
-      midi: n.midi, // 音块按谱面音高（参考卷帘是谱面/转写音高，
-      // 演奏层 soundMidi 映射只影响发声，不挪块位）
-      hand: n.hand,
-      onset: n.start + (n.timing || 0), // 到达判定线 = 发声时刻
-      end: n.start + (n.timing || 0) + d.dur,
-      gateEnd: n.start + (n.timing || 0) + n.dur * (n.gate ?? 1),
-      thin: d.thin,
-      finger: fingers.get(n) || 0,
-      x: 0, w: 0, black: isBlackKey(n.midi),
-    };
-  });
-  // 不再同音裁剪：旋律重复音的长块与下一同音块叠置成带指法
-  // 分段的长柱（照参考卷帘），裁剪正是旧版 0.46 拍粗虚线柱
-  // 的成因；细线/内声部短块本身不叠置。
-  const maxDur = Math.max(1, ...wfNotes.map((n) => Math.max(n.end, n.gateEnd) - n.onset)) + 0.5;
-  // 二分窗按 onset 排序（与 start 同序，timing 微偏移不跨组）
-  const byOnset = [...wfNotes].sort((a, b) => a.onset - b.onset);
-  const onsetProxy = byOnset.map((n) => ({ start: n.onset }));
+  // 音块数据可随曲目切换重建（setData）：指法/显示分类/二分窗
+  // 都按当前 host.notes 重新算，几何在下一次 resize/draw 时对齐。
+  let wfNotes = [];
+  let maxDur = 1;
+  let byOnset = [];
+  let onsetProxy = [];
+  function buildNotes() {
+    const fingers = computeFingerings(host.notes);
+    const display = classifyDisplayNotes(host.notes);
+    wfNotes = host.notes.map((n) => {
+      const d = display.get(n) || { dur: displayDur(n.dur), thin: false };
+      return {
+        midi: n.midi, // 音块按谱面音高（参考卷帘是谱面/转写音高，
+        // 演奏层 soundMidi 映射只影响发声，不挪块位）
+        hand: n.hand,
+        onset: n.start + (n.timing || 0), // 到达判定线 = 发声时刻
+        end: n.start + (n.timing || 0) + d.dur,
+        gateEnd: n.start + (n.timing || 0) + n.dur * (n.gate ?? 1),
+        thin: d.thin,
+        finger: fingers.get(n) || 0,
+        x: 0, w: 0, black: isBlackKey(n.midi),
+      };
+    });
+    // 不再同音裁剪：旋律重复音的长块与下一同音块叠置成带指法
+    // 分段的长柱（照参考卷帘），裁剪正是旧版 0.46 拍粗虚线柱
+    // 的成因；细线/内声部短块本身不叠置。
+    maxDur = Math.max(1, ...wfNotes.map((n) => Math.max(n.end, n.gateEnd) - n.onset)) + 0.5;
+    // 二分窗按 onset 排序（与 start 同序，timing 微偏移不跨组）
+    byOnset = [...wfNotes].sort((a, b) => a.onset - b.onset);
+    onsetProxy = byOnset.map((n) => ({ start: n.onset }));
+  }
+  buildNotes();
 
   const COL = {
     bg: '#0a0a0a',
@@ -890,6 +899,13 @@ export function createWaterfall(host, root) {
     open: openView,
     close,
     isOpen: () => open,
+    // 曲目切换：host 数据已由 piano.js 更新，这里重建音块并强制重排几何
+    setData() {
+      buildNotes();
+      cssW = 0;
+      lastPosText = '';
+      if (open) { resize(); syncUi(); }
+    },
     refreshLang() { lastPlayState = null; lastPosText = ''; if (open) syncUi(); },
     debugState() {
       const now = performance.now();

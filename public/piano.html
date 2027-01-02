@@ -23,7 +23,7 @@
   setTimeout(function () { document.documentElement.classList.add('piano-ready'); }, 1500);
 })();
 </script>
-<link rel="stylesheet" href="piano.css?v=20270102n">
+<link rel="stylesheet" href="piano.css?v=20270102o">
 </head>
 <body>
 <header class="p-topbar">
@@ -141,6 +141,12 @@
       </div>
 
       <div class="p-row wrap">
+        <label class="p-field"><span data-t="piece">曲目</span>
+          <select id="sel-piece"></select>
+        </label>
+      </div>
+
+      <div class="p-row wrap">
         <button id="btn-demo" class="p-btn primary big" type="button" data-t="playDemo">▶ 示范播放</button>
         <button id="btn-waterfall" class="p-btn primary big wf-entry" type="button" data-t="wfOpen">瀑布流 ▶</button>
         <button id="btn-demo-stop" class="p-btn" type="button" data-t="stop">停止</button>
@@ -211,7 +217,7 @@
   <div class="wf-topbar">
     <div class="wf-title">
       <span class="wf-title-name">♪ Merry Christmas, Mr. Lawrence</span>
-      <span class="wf-title-sub" data-t="wfSubtitle">瀑布流 · 113 小节原谱</span>
+      <span class="wf-title-sub">瀑布流 · 113 小节</span>
     </div>
     <div class="wf-top-controls">
       <span class="wf-seg" role="group" aria-label="hand">
@@ -238,9 +244,9 @@
   <div class="wf-bottombar">
     <button id="wf-play" class="wf-play-btn" type="button">▶ 播放</button>
     <span class="wf-seg" role="group" aria-label="project">
-      <button type="button" class="wf-seg-btn active" data-wf-project="1" data-t="wfProject1">引子+主题</button>
-      <button type="button" class="wf-seg-btn" data-wf-project="2" data-t="wfProject2">桥+高潮</button>
-      <button type="button" class="wf-seg-btn" data-wf-project="3" data-t="wfProject3">再现+尾声</button>
+      <button type="button" class="wf-seg-btn active" data-wf-project="1">引子+主题</button>
+      <button type="button" class="wf-seg-btn" data-wf-project="2">桥+高潮</button>
+      <button type="button" class="wf-seg-btn" data-wf-project="3">再现+尾声</button>
     </span>
     <input id="wf-progress" class="wf-progress" type="range" min="0" max="1000" value="0" aria-label="progress">
     <span id="wf-pos" class="wf-pos"></span>
@@ -256,6 +262,6 @@
 
 <div id="toast" class="p-toast" aria-live="polite" hidden></div>
 
-<script type="module" src="piano.js?v=20270102n"></script>
+<script type="module" src="piano.js?v=20270102o"></script>
 </body>
 </html>
