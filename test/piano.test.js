@@ -115,24 +115,24 @@ test('validateMapping：越界/未知/冲突检出，合法映射为空', () => 
 test('SCORE 结构：113 小节原谱、双手、排序、动机', async () => {
   assert.equal(SCORE.bars, 113);
   assert.equal(SCORE.totalBeats, 484, '引子 16 小节×6 拍 + 其余 97 小节×4 拍');
-  assert.equal(SCORE.notes.length, 2504, '2144 转录条目，震音展开后 2504 音');
+  assert.equal(SCORE.notes.length, 2503, '震音展开 2504 音，听辨改正 34 小节删 1 音后 2503 音');
   assert.match(SCORE.keySignature, /Db major/);
   assert.equal(SCORE.tempo, 100, '主题基准速度照谱面二分=50（四分=100）');
   assert.ok(SCORE.pedalEvents.length > 300, '演奏层踏板事件非空');
   // 谱面音符（midi/start/dur/hand/bar）哈希锁定防误改一音
-  // （2027-01-02 用户新乐谱 113 小节三段转录 + 震音展开版）。
+  // （2027-01-02 113 小节转录 + 三段听辨审计 confirmed 改正 295 音次版）。
   const { createHash } = await import('node:crypto');
   const notesHash = createHash('sha256')
     .update(JSON.stringify(SCORE.notes.map((n) => [n.midi, n.start, n.dur, n.hand, n.bar])))
     .digest('hex');
-  assert.equal(notesHash, 'cef5dcc7fbaef9e6bafc42eaad5f780a210bec17ea1af6b3b4e20016d1837f8c',
-    '谱面音符与 113 小节转录逐音一致');
+  assert.equal(notesHash, '9dd0fa1d33365dbabcdbe952415958c7092dcb455cd9f5ac02a5f597ec6a090a',
+    '谱面音符与听辨改正后编码逐音一致');
   // 演奏层 vel/timing/gate/damp 全曲哈希锁定防层叠回归；
   // 无幽灵音（vel 下限 0.18、soundMidi=midi）。
   assert.equal(createHash('sha256')
     .update(JSON.stringify(SCORE.notes.map((n) => [n.vel, n.timing, n.gate, n.damp])))
     .digest('hex'),
-  '7fc0b23dc7e891783bf12f1681859234c6f4e48b0c56e2dcd1a30e9eff636513',
+  'f460f851b67d2b96dae9624f7f80456f60e29c4a70e38e3fada63a86487e079a',
   '干净演奏层全曲哈希锁定');
   assert.ok(SCORE.notes.every((n) => n.vel >= 0.18 && n.soundMidi === n.midi),
     '无压制幽灵音：vel>=0.18 且发声音高=谱面音高');
@@ -144,6 +144,25 @@ test('SCORE 结构：113 小节原谱、双手、排序、动机', async () => {
     [105, 113, 448, 484],
   ], '引子/主题/桥/高八度/高潮/再现/尾声');
 
+  // 听辨改正抽查（三段 confirmed）：引子左手 Gb5、20/34/38/47、
+  // 61/63 还原记号 G♮、尾声 F 修正与震音下音、52 极高音不降
+  const atBar = (bar, beat, hand) => SCORE.notes
+    .filter((n) => n.bar === bar && n.hand === hand
+      && Math.abs(n.start - (SCORE.barStartBeat[bar - 1] + beat)) < 1e-9)
+    .map((n) => n.midi).sort((a, b) => a - b);
+  assert.deepEqual(atBar(1, 0, 'L'), [78, 80, 85], '1 小节左手 G5→Gb5');
+  assert.deepEqual(atBar(20, 1, 'R'), [63, 66, 73], '20 小节 Ab4+Gb4→Gb4+Eb4');
+  assert.deepEqual(atBar(34, 1, 'R'), [65, 72, 75], '34 小节删 Ab4');
+  assert.ok(atBar(38, 1, 'R').includes(70) && !atBar(38, 1, 'R').includes(68), '38 小节 Ab4→Bb4');
+  assert.ok(atBar(47, 0, 'R').includes(62) && !atBar(47, 0, 'R').includes(61), '47 小节 Db4→D♮4');
+  assert.deepEqual(atBar(61, 0, 'L'), [51, 55, 58, 61], '61 左手 E3/Gb3→Eb3/G♮3');
+  assert.ok(atBar(76, 0.5, 'L').includes(46), '76 左手底音 Ab2→Bb2');
+  assert.ok(SCORE.notes.some((n) => n.bar === 52 && n.midi === 97)
+    && SCORE.notes.some((n) => n.bar === 52 && n.midi === 96), '52 小节 Db7/C7 确证不降');
+  assert.deepEqual(atBar(105, 0, 'R'), [53, 58, 65], '105 小节 Gb3→F3、Eb4→F4');
+  assert.equal(SCORE.notes.filter((n) => n.bar === 111 && n.midi === 89).length, 16, '111 震音 Gb6→F6×16');
+  assert.equal(SCORE.notes.filter((n) => n.bar === 112 && n.midi === 89).length, 16, '112 震音 Gb6→F6×16');
+  assert.deepEqual(atBar(113, 0, 'R'), [89, 94, 96, 101], '113 终和弦 Gb6→F6');
   const hands = new Set(SCORE.notes.map((n) => n.hand));
   assert.deepEqual([...hands].sort(), ['L', 'R']);
   for (let i = 1; i < SCORE.notes.length; i++) {
@@ -180,10 +199,10 @@ test('SCORE 结构：113 小节原谱、双手、排序、动机', async () => {
   assert.deepEqual(themeStart.map((n) => n.midi), [58, 63, 65, 63, 58, 63],
     '主题首小节谱面双音起句后动机');
   assert.deepEqual(rh.filter((n) => n.bar === 49).map((n) => n.midi),
-    [82, 87, 90, 87, 82, 75, 85], '高八度首小节 8va 谱面音');
-  // 末小节 ff 终和弦：左手 Gb1/Gb2 + 右手 15ma Gb6/Bb6/C7/F7
+    [82, 87, 89, 87, 82, 75, 87], '高八度首小节 8va 谱面音（听辨改正 F6/Eb6）');
+  // 末小节 ff 终和弦：左手 Gb1/Gb2 + 右手 15ma F6/Bb6/C7/F7（听辨改正）
   const last = SCORE.notes.filter((n) => n.bar === SCORE.bars).map((n) => n.midi).sort((a, b) => a - b);
-  assert.deepEqual(last, [30, 42, 90, 94, 96, 101]);
+  assert.deepEqual(last, [30, 42, 89, 94, 96, 101]);
   // 震音展开：105 左手三十二分交替 32 音、111 双手 96 音
   const trem105 = SCORE.notes.filter((n) => n.bar === 105 && n.hand === 'L');
   assert.equal(trem105.length, 32, '105 左手震音展开 32 音');
@@ -260,7 +279,7 @@ test('follow 跟弹：对/错/和弦部分/完成/手过滤', () => {
   const groupAt = (st) => real.groups.find((g) => g.start === st).midis;
   assert.deepEqual(groupAt(96), [58, 63], '跟弹主题首组 58/63');
   assert.deepEqual(groupAt(224), [82, 87], '跟弹高八度首组 82/87');
-  assert.deepEqual(groupAt(480), [90, 94, 96, 101], '跟弹终和弦右手');
+  assert.deepEqual(groupAt(480), [89, 94, 96, 101], '跟弹终和弦右手（听辨改正 Gb6→F6）');
 });
 
 test('noteParams 单调性与谐波结构', () => {
@@ -368,11 +387,11 @@ test('演奏层示范：总时长/谱面速度标记/timing rubato/力度分层/
     return x.sec + (beat - x.beat) * 60 / x.bpm;
   };
   const totalSec = beatToSec(SCORE.totalBeats);
-  assert.ok(totalSec > 252 && totalSec < 262, `示范总时长 ${totalSec}s 应约 257.2s`);
-  // 速度照原谱标记：引子附点四分66=四分198、17 二分50=四分100、
+  assert.ok(totalSec > 281 && totalSec < 292, `示范总时长 ${totalSec}s 应约 286.3s`);
+  // 速度照原谱标记：引子附点四分66=四分99（66×1.5，旧 198 两倍速误算已正）、17 二分50=四分100、
   // 65 Poco più mosso 二分57=四分114、104 后半 rit.、105 Meno mosso
   assert.deepEqual(SCORE.tempoMap, [
-    { beat: 0, bpm: 198 }, { beat: 96, bpm: 100 },
+    { beat: 0, bpm: 99 }, { beat: 96, bpm: 100 },
     { beat: 288, bpm: 114 }, { beat: 446, bpm: 88 },
     { beat: 448, bpm: 76 },
   ]);

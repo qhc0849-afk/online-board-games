@@ -50,7 +50,7 @@
 //   when 为 ctx.currentTime 时间轴上的绝对时间（秒），缺省为立即。
 // noteParams(midi, vel) 为纯函数，导出供测试断言参数单调性。
 
-import { midiToFreq } from './piano-score.js?v=20270102m';
+import { midiToFreq } from './piano-score.js?v=20270102n';
 
 const clamp01 = (v) => Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0));
 
@@ -62,9 +62,9 @@ export const SAMPLE_LAYOUT = {
   layers: ['pp', 'ff'],
   total: 52,
   chunks: [
-    { id: 'core-pp', file: './piano-samples-core-pp.js?v=20270102m', weight: 686596 },
-    { id: 'core-ff', file: './piano-samples-core-ff.js?v=20270102m', weight: 698036 },
-    { id: 'ext', file: './piano-samples-ext.js?v=20270102m', weight: 1262756 },
+    { id: 'core-pp', file: './piano-samples-core-pp.js?v=20270102n', weight: 686596 },
+    { id: 'core-ff', file: './piano-samples-core-ff.js?v=20270102n', weight: 698036 },
+    { id: 'ext', file: './piano-samples-ext.js?v=20270102n', weight: 1262756 },
   ],
 };
 const SAMPLE_TOTAL_WEIGHT = SAMPLE_LAYOUT.chunks.reduce((s, c) => s + c.weight, 0);
