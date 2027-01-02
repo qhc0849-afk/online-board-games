@@ -284,6 +284,15 @@ export function computeFingerings(notes) {
       }
       const over = fingers[fingers.length - 1] - 5;
       if (over > 0) fingers = fingers.map((f) => Math.max(1, f - over));
+      // 半音相邻和弦（如左手 Ab4/C5/Db5/F5）严格递增会溢出 5 指，
+      // 平移后仍可能交叉：整组按次序摊开 1–5 保单调。
+      let bad = false;
+      for (let k = 1; k < fingers.length; k++) {
+        if (group[k].midi !== group[k - 1].midi && fingers[k] <= fingers[k - 1]) bad = true;
+      }
+      if (bad && group.length > 1) {
+        fingers = group.map((_, k) => 1 + Math.round((4 * k) / (group.length - 1)));
+      }
       group.forEach((n, k) => {
         const ov = anchorOf(n, hand);
         out.set(n, ov || Math.min(5, Math.max(1, fingers[k])));
@@ -328,6 +337,29 @@ export function computeFingerings(notes) {
         out.set(n, finger);
         lastByMidi.set(n.midi, { start: n.start, finger });
       });
+      i = j;
+    }
+  }
+  // 终检：锁定后仍交叉的同起音组（半音相邻左手和弦）整组摊开。
+  for (const hand of ['L', 'R']) {
+    const mine = (notes || []).filter((n) => handOf(n) === hand)
+      .sort((a, b) => a.start - b.start || a.midi - b.midi);
+    let i = 0;
+    while (i < mine.length) {
+      let j = i + 1;
+      while (j < mine.length && Math.abs(mine[j].start - mine[i].start) < 1e-3) j++;
+      const group = mine.slice(i, j);
+      let bad = false;
+      for (let k = 1; k < group.length; k++) {
+        if (group[k].midi === group[k - 1].midi) continue;
+        if (hand === 'R' ? out.get(group[k]) < out.get(group[k - 1])
+          : out.get(group[k]) > out.get(group[k - 1])) bad = true;
+      }
+      if (bad && group.length > 1 && !group.some((n) => anchorOf(n, hand))) {
+        const ordered = hand === 'R' ? group : [...group].reverse();
+        ordered.forEach((n, k) => out.set(n,
+          1 + Math.round((4 * k) / (ordered.length - 1))));
+      }
       i = j;
     }
   }
