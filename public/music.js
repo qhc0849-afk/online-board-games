@@ -8,7 +8,7 @@
 // 界面文案走 i18n.js 的 t(key)，语言切换时重渲染（字典由主代理维护）。
 
 import { registerDockPanel, toggleDockPanel, openDockPanel } from './dock.js?v=20261219c';
-import { t, onLangChange, getLang } from './i18n.js?v=20270102d';
+import { t, onLangChange, getLang } from './i18n.js?v=20270102e';
 
 // 音源 value 固定，显示名走 i18n：music.sourceAll / sourceNetease / sourceKuwo
 const SOURCES = [['all', 'music.sourceAll'], ['netease', 'music.sourceNetease'], ['kuwo', 'music.sourceKuwo']];

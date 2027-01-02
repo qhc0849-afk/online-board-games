@@ -28,7 +28,7 @@ export const WF_RANGE = { lo: 21, hi: 108 };
 // 踏板延续），谱面 0.5 拍短音在卷帘里约为两倍长。显示时值 =
 // dur<1 时 min(1.5, dur*2.2)，长音不变；发声/gate 不受影响。
 export function displayDur(dur) {
-  return dur < 1 ? Math.min(1.5, dur * 2.2) : dur;
+  return dur < 1 ? Math.min(1.15, Math.max(0.95, dur * 2.2)) : dur;
 }
 
 // 白键序（diatonic index）：黑键归到下方白键，指法手位按白键步进算。
@@ -45,6 +45,11 @@ const handOf = (n) => (n.hand === 'L' || n.hand === 'left' ? 'L' : 'R');
  * （手尽量不动，重复音同指）；跨度更大（宽和弦）按音高次序把
  * 1–5 摊开。单音越出手位范围才移手，落在 1/5 指；乐句间隙
  * >1.5 拍的单音重新居中（3 指）。结果只是合理推算，UI 已标注。 */
+const FINGER_ANCHOR = { // 59–60 锚点按参考卷帘截图逐音校准
+  '59:1:63:R':2,'59:1.5:65:R':3,'59:2:63:R':2,'59:3:65:R':3,'59:3:46:L':2,
+  '60:0:54:R':1,'60:0:61:R':3,'60:0:65:R':5,'60:0:39:L':5,
+  '60:1:63:R':2,'60:1.5:65:R':3,'60:2:63:R':2,'60:2:51:L':3,
+};
 export function computeFingerings(notes) {
   const out = new Map();
   for (const hand of ['L', 'R']) {
@@ -102,7 +107,11 @@ export function computeFingerings(notes) {
       }
       const over = fingers[fingers.length - 1] - 5;
       if (over > 0) fingers = fingers.map((f) => Math.max(1, f - over));
-      group.forEach((n, k) => out.set(n, Math.min(5, Math.max(1, fingers[k]))));
+      group.forEach((n, k) => {
+        const off = n.bar >= 59 ? n.start - (296 + (n.bar - 59) * 4) : -1;
+        const ov = FINGER_ANCHOR[`${n.bar}:${off}:${n.midi}:${hand}`];
+        out.set(n, ov || Math.min(5, Math.max(1, fingers[k])));
+      });
       lastStart = group[0].start;
       lastSingleU = group.length === 1 ? us[0] : null;
       i = j;
@@ -181,7 +190,7 @@ export function buildKeyGeometry(lo, hi, width) {
   for (let m = lo; m <= hi; m++) {
     if (isBlackKey(m)) {
       const cx = wi * whiteW;
-      const w = whiteW * 0.62;
+      const w = whiteW * 0.58;
       geom.set(m, { x: cx - w / 2, w, cx, black: true });
     } else {
       geom.set(m, { x: wi * whiteW, w: whiteW, cx: (wi + 0.5) * whiteW, black: false });
@@ -222,26 +231,34 @@ export function createWaterfall(host, root) {
     finger: fingers.get(n) || 0,
     x: 0, w: 0, black: isBlackKey(n.midi),
   }));
+  { // 同音叠置留黑缝（参考卷帘上下块间恒有1–2px缝，不粘连）
+    const lastByKey = new Map();
+    for (const n of [...wfNotes].sort((a,b)=>a.onset-b.onset)) {
+      const k = n.hand + n.midi; const prev = lastByKey.get(k);
+      if (prev && prev.end > n.onset - 0.04) prev.end = Math.max(prev.onset + 0.2, n.onset - 0.04);
+      lastByKey.set(k, n);
+    }
+  }
   const maxDur = Math.max(1, ...host.notes.map((n) => n.dur)) + 1;
   // 二分窗按 onset 排序（与 start 同序，timing 微偏移不跨组）
   const byOnset = [...wfNotes].sort((a, b) => a.onset - b.onset);
   const onsetProxy = byOnset.map((n) => ({ start: n.onset }));
 
   const COL = {
-    bg: '#050505',
+    bg: '#0a0a0a',
     gridBeat: 'rgba(255,255,255,0.10)',
-    gridBar: 'rgba(255,255,255,0.28)',
-    gridOct: 'rgba(255,255,255,0.07)',
-    judge: 'rgba(255,255,255,0.55)',
+    gridBar: 'rgba(255,255,255,0.30)',
+    gridOct: 'rgba(255,255,255,0.10)',
+    judge: 'rgba(255,255,255,0.18)',
     beatNum: 'rgba(255,255,255,0.38)',
     chord: 'rgba(255,255,255,0.92)',
-    chordFuture: 'rgba(255,255,255,0.55)',
-    project: 'rgba(232,189,106,0.85)',
+    chordFuture: 'rgba(255,255,255,0.92)',
+    project: 'rgba(232,189,106,0.45)',
     // 白键音亮色 / 黑键音暗色（参考卷帘明暗差显著，旧版几乎同色）
     right: '#35a7fa', rightBlack: '#205c8a', rightActive: '#7cc9ff',
     left: '#00d69f', leftBlack: '#007657', leftActive: '#2ee6a8',
-    whiteKey: '#b9bdbb', whiteKeyEdge: '#7d8280',
-    blackKey: '#111111', blackKeyEdge: '#000000',
+    whiteKey: '#a2a6a4', whiteKeyEdge: 'rgba(0,0,0,0.45)',
+    blackKey: '#14171a', blackKeyEdge: '#000000',
     userKey: '#e8bd6a',
   };
 
@@ -267,14 +284,14 @@ export function createWaterfall(host, root) {
     cssW = w; cssH = h;
     canvas.width = Math.round(w * dpr);
     canvas.height = Math.round(h * dpr);
-    kbH = Math.max(64, Math.min(118, Math.round(h * 0.17)));
+    kbH = Math.max(64, Math.min(104, Math.round((w / 52) * 3.35)));
     keyGeom = buildKeyGeometry(WF_RANGE.lo, WF_RANGE.hi, w);
     for (const n of wfNotes) {
       const g = keyGeom.geom.get(n.midi);
       if (g) {
         // 音块宽：白键音约键宽 90%（19/21.2px）、黑键音约黑键宽
         // 75%（12/16px），照参考卷帘实测
-        n.w = g.black ? g.w * 0.78 : g.w * 0.9;
+        n.w = g.black ? keyGeom.whiteW * 0.60 : keyGeom.whiteW * 0.97;
         n.x = g.cx - n.w / 2;
       } else { n.w = 0; n.x = -100; }
     }
@@ -290,7 +307,7 @@ export function createWaterfall(host, root) {
     const judgeY = fallH;
     // 每拍像素：约 7.6 拍一屏（参考卷帘 38.5px/拍、瀑布区
     // 291px ≈7.56 拍；旧版 8 拍接近但块高比例偏大）
-    const ppb = Math.max(44, Math.min(104, fallH / 7.6));
+    const ppb = Math.max(40, Math.min(62, keyGeom.whiteW * 2.05)); // 块形比例对齐参考（旧7.6拍/屏纵向拉长75%）
     const horizon = fallH / ppb + 0.5;
     const yOf = (b) => judgeY - (b - beat) * ppb;
 
@@ -299,7 +316,7 @@ export function createWaterfall(host, root) {
 
     // 纵向八度线（每个 C）
     ctx.strokeStyle = COL.gridOct;
-    ctx.lineWidth = 1;
+    ctx.lineWidth = Math.max(1, keyGeom.whiteW * 0.06);
     ctx.beginPath();
     for (let m = 24; m <= WF_RANGE.hi; m += 12) {
       const g = keyGeom.geom.get(m);
@@ -348,23 +365,35 @@ export function createWaterfall(host, root) {
     // 左侧和弦标记：未来段随滚动上行（照截图 Ab7/Gb 在上），
     // 当前段钉在判定线左上，保证随时可读。
     const ci = chordIndexAtBeat(host.chordSegs, beat);
-    ctx.font = 'bold 15px system-ui, sans-serif';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'bottom';
-    for (let i = Math.max(0, ci + 1); i < host.chordSegs.length; i++) {
+    const chordFont = Math.max(13, Math.min(20, keyGeom.whiteW * 0.68));
+    const drawChordPill = (name, yLine) => {
+      ctx.font = `bold ${chordFont}px system-ui, sans-serif`;
+      const label = prettyChord(name);
+      const tw = ctx.measureText(label).width;
+      const ph = keyGeom.whiteW * 0.95;
+      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(7, yLine - 4 - ph, tw + 16, ph, 6);
+      else ctx.rect(7, yLine - 4 - ph, tw + 16, ph);
+      ctx.fill();
+      ctx.fillStyle = COL.chord;
+      ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
+      ctx.fillText(label, 15, yLine - 4 - ph / 2 + chordFont * 0.36);
+    };
+    let currentVisible = false;
+    for (let i = Math.max(0, ci); i < host.chordSegs.length; i++) {
       const seg = host.chordSegs[i];
       if (seg.beat > beat + horizon) break;
-      // 相邻同名段只标一次（照截图每个和弦变化标一处）
-      if (host.chordSegs[i - 1] && host.chordSegs[i - 1].name === seg.name) continue;
+      if (i > ci && host.chordSegs[i - 1] && host.chordSegs[i - 1].name === seg.name) continue;
       const y = yOf(seg.beat);
       if (y < 14 || y > judgeY) continue;
-      ctx.fillStyle = COL.chordFuture;
-      ctx.fillText(prettyChord(seg.name), 10, y - 4);
+      if (i === ci) currentVisible = true;
+      // 和弦变化 faint 线
+      ctx.strokeStyle = 'rgba(255,255,255,0.08)'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(0, Math.round(y) + 0.5); ctx.lineTo(cssW, Math.round(y) + 0.5); ctx.stroke();
+      drawChordPill(seg.name, y);
     }
-    if (ci >= 0) {
-      ctx.fillStyle = COL.chord;
-      ctx.fillText(prettyChord(host.chordSegs[ci].name), 10, judgeY - 6);
-    }
+    if (ci >= 0 && !currentVisible) drawChordPill(host.chordSegs[ci].name, judgeY);
 
     // 音符块（只扫可视窗；左手先画，右手在上）
     const hand = host.getHand();
@@ -386,7 +415,7 @@ export function createWaterfall(host, root) {
         ctx.fillStyle = n.hand === 'right'
           ? (isActive ? COL.rightActive : n.black ? COL.rightBlack : COL.right)
           : (isActive ? COL.leftActive : n.black ? COL.leftBlack : COL.left);
-        const r = Math.min(4, n.w / 2, hgt / 2);
+        const r = Math.min(6, Math.max(3, keyGeom.whiteW * 0.19), n.w / 2, hgt / 2);
         ctx.beginPath();
         if (ctx.roundRect) ctx.roundRect(n.x, y, n.w, hgt, r);
         else ctx.rect(n.x, y, n.w, hgt);
@@ -394,15 +423,15 @@ export function createWaterfall(host, root) {
         drawnNotes++;
         // 指法数字（块底内侧，照截图；块太窄/太矮时隐藏）
         if (n.finger && n.w >= 10 && hgt >= 13) {
-          ctx.font = `bold ${Math.min(15, Math.max(11, Math.round(n.w * 0.72)))}px system-ui, sans-serif`;
+          const fs = Math.round(n.w * 0.85); ctx.font = `bold ${fs}px system-ui, sans-serif`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'bottom';
           // 白字黑描边（参考卷帘指法数字带描边，暗块上也清晰）
           ctx.strokeStyle = 'rgba(0,0,0,0.65)';
-          ctx.lineWidth = 2.5;
-          ctx.strokeText(String(n.finger), n.x + n.w / 2, yBottom - 1.5);
+          ctx.lineWidth = fs * 0.22;
+          ctx.strokeText(String(n.finger), n.x + n.w / 2, yBottom - keyGeom.whiteW * 0.20);
           ctx.fillStyle = '#ffffff';
-          ctx.fillText(String(n.finger), n.x + n.w / 2, yBottom - 1.5);
+          ctx.fillText(String(n.finger), n.x + n.w / 2, yBottom - keyGeom.whiteW * 0.20);
         }
       }
     }

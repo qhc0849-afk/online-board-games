@@ -114,7 +114,7 @@ test('validateMapping：越界/未知/冲突检出，合法映射为空', () => 
 test('SCORE 结构：129 小节（严格逐音转录版）、双手、排序、动机', async () => {
   assert.equal(SCORE.bars, 129);
   assert.equal(SCORE.totalBeats, 580, '引子 32 小节×6 拍 + 其余 97 小节×4 拍');
-  assert.equal(SCORE.notes.length, 2184, '2027-01-02 全曲卷帘对照修正版音数');
+  assert.equal(SCORE.notes.length, 2202, '2027-01-02 项目2一一对应修正版音数');
   assert.match(SCORE.keySignature, /Bb minor/);
   assert.equal(SCORE.tempo, 100, '主题基准速度照谱面 ♩=100');
   assert.ok(SCORE.pedalEvents.length > 300, '演奏层踏板事件非空');
@@ -125,7 +125,7 @@ test('SCORE 结构：129 小节（严格逐音转录版）、双手、排序、�
   const notesHash = createHash('sha256')
     .update(JSON.stringify(SCORE.notes.map((n) => [n.midi, n.start, n.dur, n.hand, n.bar])))
     .digest('hex');
-  assert.equal(notesHash, '3a1dcafcdcbd6b98cb1c2880c3a46fe995a33009ed55f11c118379813fbcea06',
+  assert.equal(notesHash, '65c3679cc42afa0f89c24573820e64fc11ddc801f486df44f70f41ce0eb4f1ea',
     '谱面音符与2027-01-02全曲对照修正版逐音一致');
 
   // 段落首尾相接覆盖全曲（小节与拍双定位一致）
@@ -246,9 +246,9 @@ test('follow 跟弹：对/错/和弦部分/完成/手过滤', () => {
   const real = createFollowState(SCORE.notes, 'R');
   assert.deepEqual(real.target, [89]);
   // 演奏层不改跟弹目标：组数与严格版一致
-  assert.equal(real.groups.length, 782, '右手跟弹组数（全曲对照修正）');
-  assert.equal(createFollowState(SCORE.notes, 'L').groups.length, 567, '左手跟弹组数（全曲对照修正）');
-  assert.equal(createFollowState(SCORE.notes, 'both').groups.length, 928, '双手跟弹组数');
+  assert.equal(real.groups.length, 779, '右手跟弹组数（全曲对照修正）');
+  assert.equal(createFollowState(SCORE.notes, 'L').groups.length, 572, '左手跟弹组数（全曲对照修正）');
+  assert.equal(createFollowState(SCORE.notes, 'both').groups.length, 926, '双手跟弹组数');
 });
 
 test('noteParams 单调性与谐波结构', () => {
@@ -466,7 +466,7 @@ test('演奏层示范：总时长/谱面速度标记/timing rubato/力度分层/
   /* E7 soundMidi：仅 63–64 右手 >68 发声降四度 8 音，谱面
      midi/跟弹目标不变；范围外 soundMidi 恒等于 midi。 */
   const soundDiffs = SCORE.notes.filter((n) => n.soundMidi !== n.midi);
-  assert.equal(soundDiffs.length, 8, 'E7：soundMidi 映射仅 8 音');
+  assert.equal(soundDiffs.length, 0, '63–64重读后旧降五度soundMidi映射已撤销');
   assert.ok(soundDiffs.every((n) => n.bar >= 63 && n.bar <= 64 && n.hand === 'R'
     && n.midi > 68 && n.soundMidi === n.midi - 5 && n.start >= 313 && n.start < 508),
   'E7：63–64 右手 >68 发声降四度、谱面音高保留');
@@ -510,7 +510,7 @@ test('演奏层示范：总时长/谱面速度标记/timing rubato/力度分层/
   const avg = (a) => a.reduce((x, y) => x + y, 0) / a.length;
   assert.ok(avg(topInner) > 0, `旋律突出于内声部（均差 ${avg(topInner).toFixed(3)}）`);
   assert.ok(avg(topBass) > 0.04, `旋律突出于低音（均差 ${avg(topBass).toFixed(3)}）`);
-  assert.ok(topInner6679.length === 27 && avg(topInner6679) > -0.04,
+  assert.ok(topInner6679.length === 26 && avg(topInner6679) > -0.04,
     `全曲迭代：66–79 顶音恢复后与内声部接近齐平（均差 ${avg(topInner6679).toFixed(3)}，E7 时每组 ≤−0.03）`);
 
   /* 和弦进行层（2027-01-01 用户指和弦标记块）：踏板在段内和弦
