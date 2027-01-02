@@ -9,9 +9,9 @@
 import {
   KEY_LAYOUT, PRESETS, SCORE, midiToName, nameToMidi,
   createFollowState, followAdvance,
-} from './piano-score.js?v=20270102l';
-import { createPianoAudio } from './piano-audio.js?v=20270102l';
-import { createWaterfall } from './piano-waterfall.js?v=20270102l';
+} from './piano-score.js?v=20270102m';
+import { createPianoAudio } from './piano-audio.js?v=20270102m';
+import { createWaterfall } from './piano-waterfall.js?v=20270102m';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -87,17 +87,17 @@ const DICT = {
   middleC: { zh: '中央C', en: 'Middle C' },
   demoPiece: { zh: '示范曲', en: 'Demo piece' },
   wfOpen: { zh: '瀑布流 ▶', en: 'Waterfall ▶' },
-  wfSubtitle: { zh: '瀑布流 · 项目 1 → 2 → 3', en: 'Waterfall · Projects 1 → 2 → 3' },
+  wfSubtitle: { zh: '瀑布流 · 113 小节原谱', en: 'Waterfall · 113-bar score' },
   wfVertical: { zh: '纵向', en: 'Vertical' },
   wfPerform: { zh: '演奏', en: 'Perform' },
   wfPlay: { zh: '▶ 播放', en: '▶ Play' },
   wfPause: { zh: '⏸ 暂停', en: '⏸ Pause' },
   wfClickPlay: { zh: '点击播放', en: 'Click to play' },
-  wfProject: { zh: '项目 {n}', en: 'Project {n}' },
-  wfProject1: { zh: '项目 1', en: 'Project 1' },
-  wfProject2: { zh: '项目 2', en: 'Project 2' },
-  wfProject3: { zh: '项目 3', en: 'Project 3' },
-  wfPos: { zh: '项目 {p} · 第 {bar} 小节 · 第 {beat} 拍 · {cur} / {total} ♩', en: 'Project {p} · Bar {bar} · Beat {beat} · {cur} / {total} ♩' },
+  wfProject: { zh: '段落 {n}', en: 'Part {n}' },
+  wfProject1: { zh: '引子+主题', en: 'Intro+Theme' },
+  wfProject2: { zh: '桥+高潮', en: 'Bridge+Climax' },
+  wfProject3: { zh: '再现+尾声', en: 'Reprise+Coda' },
+  wfPos: { zh: '段落 {p} · 第 {bar} 小节 · 第 {beat} 拍 · {cur} / {total} ♩', en: 'Part {p} · Bar {bar} · Beat {beat} · {cur} / {total} ♩' },
   wfFingerNote: { zh: '块上数字为推算指法', en: 'Numbers are estimated fingering' },
   // 动态提示
   editModeOn: { zh: '编辑模式：点一个电脑键选中，再点钢琴键完成映射。', en: 'Edit mode: click a computer key, then a piano key to map it.' },
@@ -164,7 +164,7 @@ const FAQ = [
   },
   {
     q: { zh: '瀑布流是什么？', en: 'What is the waterfall view?' },
-    a: { zh: '点「瀑布流」进入纵向音符块视图：右手蓝块、左手绿块从上落下，块长就是时值，落到键盘判定线时正好发声；块上数字是按手位推算的指法（1 拇指到 5 小指），左侧是滚动的和弦标记。整首曲子按项目 1→2→3 完整拼接播放，可拖进度、跳项目、切速度（0.5–1.25×）和单手/双手；点画面播放/暂停，点底部键盘也能直接弹。', en: 'Tap “Waterfall” for the falling-note view: blue right-hand and green left-hand blocks fall toward the keyboard, block length is note length, and a block sounds exactly when it reaches the line. Numbers on blocks are estimated fingering (1 thumb to 5 pinky); chord symbols scroll on the left. The piece plays as Projects 1→2→3 joined together, with seeking, project jumps, 0.5–1.25× speed and one/both hands. Click the stage to play or pause; the keyboard at the bottom is playable too.' },
+    a: { zh: '点「瀑布流」进入纵向音符块视图：右手蓝块、左手绿块从上落下，块长就是时值，落到键盘判定线时正好发声；块上数字是按手位推算的指法（1 拇指到 5 小指），左侧是滚动的和弦标记。整首曲子是 113 小节原谱（484 拍）完整播放，可拖进度、跳段落（引子+主题 / 桥+高潮 / 再现+尾声）、切速度（0.5–1.25×）和单手/双手；点画面播放/暂停，点底部键盘也能直接弹。', en: 'Tap “Waterfall” for the falling-note view: blue right-hand and green left-hand blocks fall toward the keyboard, block length is note length, and a block sounds exactly when it reaches the line. Numbers on blocks are estimated fingering (1 thumb to 5 pinky); chord symbols scroll on the left. The piece is the full 113-bar score (484 beats), with seeking, part jumps (Intro+Theme / Bridge+Climax / Reprise+Coda), 0.5–1.25× speed and one/both hands. Click the stage to play or pause; the keyboard at the bottom is playable too.' },
   },
   {
     q: { zh: '手机上能弹吗？', en: 'Can I play on a phone?' },
@@ -392,7 +392,7 @@ function normScore(raw) {
     if (vel > 1.5) vel /= 127;
     notes.push({
       midi,
-      // 演奏层发声音高（313–507 拍感知偏高修正）：示范发声与音块/
+      // 演奏层发声音高：示范发声与音块/
       // 亮键跟随 soundMidi，谱面 midi 与跟弹目标不变；缺省=midi。
       soundMidi: parseNote(n.soundMidi) ?? midi,
       start, dur,
@@ -410,7 +410,7 @@ function normScore(raw) {
   if (Array.isArray(rawTempo)) {
     tempoMap = rawTempo.map((e) => isObj(e)
       ? { beat: Number(e.beat ?? e.start ?? e.time ?? e.pos ?? 0) || 0, bpm: Number(e.bpm ?? e.tempo ?? e.value) || 90 }
-      : { beat: 0, bpm: Number(e) || 90 }).filter((e) => e.bpm > 20 && e.bpm < 1000); // 上限含拼接休止压缩段（680，非演奏速度）
+      : { beat: 0, bpm: Number(e) || 90 }).filter((e) => e.bpm > 20 && e.bpm < 1000);
   }
   if (!tempoMap.length) tempoMap = [{ beat: 0, bpm: Number(src.bpm ?? src.tempo) || 92 }];
   tempoMap.sort((a, b) => a.beat - b.beat);
@@ -507,7 +507,7 @@ const state = {
   speed: 1, sectionIdx: -1, // -1 = 全曲
   hand: 'both', follow: false, metronome: false, countIn: false,
 };
-// 瀑布流打开时播放范围恒为全曲（项目 1→2→3 完整拼接），与示范
+// 瀑布流打开时播放范围恒为全曲（113 小节原谱 484 拍），与示范
 // 共用同一调度器；关闭后恢复教学区分段范围。
 let wfOpen = false;
 const sectionRange = () => (!wfOpen && state.sectionIdx >= 0 && PIECE.sections[state.sectionIdx])
@@ -1618,7 +1618,7 @@ function beatToSec(beat) {
 function bpmAt(beat) {
   let bpm = tempoSegs[0].bpm;
   for (const s of tempoSegs) { if (beat >= s.beat) bpm = s.bpm; else break; }
-  return Math.min(bpm, 240); // 拼接休止压缩段（680）不作节拍器/预备拍速度
+  return Math.min(bpm, 240); // 节拍器/预备拍速度上限
 }
 
 /* ================= 节拍器 click ================= */
@@ -1924,8 +1924,8 @@ let lastPhraseText = '';
 function updatePhrase(beat) {
   const idx = PIECE.sections.findIndex((s) => beat >= s.start && beat < s.end);
   const sec = idx >= 0 ? PIECE.sections[idx] : PIECE.sections[PIECE.sections.length - 1];
-  // 引子 6/4（前 32 小节共 192 拍），其余 4/4：小节号按真实谱面算
-  const INTRO_BEATS = 192, INTRO_BARS = 32;
+  // 引子 12/8（前 16 小节共 96 四分拍），其余 4/4：小节号按真实谱面算
+  const INTRO_BEATS = 96, INTRO_BARS = 16;
   const bar = beat < INTRO_BEATS
     ? Math.floor(beat / 6) + 1
     : INTRO_BARS + Math.floor((beat - INTRO_BEATS) / PIECE.beatsPerBar) + 1;
@@ -2311,14 +2311,14 @@ function wireControls() {
 
 /* ================= 瀑布流视图 =================
  * 与示范共用同一播放调度（demoBeatNow 即发声时间轴），打开时
- * 范围切全曲（项目 1→2→3），关闭时暂停并恢复教学区分段。 */
+ * 范围切全曲（113 小节原谱），关闭时暂停并恢复教学区分段。 */
 const waterfall = createWaterfall({
   notes: PIECE.notes,
   chordSegs: (SCORE && SCORE.chordSegs) || [],
   barStartBeat: (SCORE && SCORE.barStartBeat)
     || Array.from({ length: Math.ceil(TOTAL_BEATS / 4) + 1 }, (_, i) => i * 4),
   projects: (SCORE && SCORE.projects)
-    || [{ id: 1, startBar: 1, endBar: 129, startBeat: 0, endBeat: TOTAL_BEATS }],
+    || [{ id: 1, startBar: 1, endBar: 113, startBeat: 0, endBeat: TOTAL_BEATS }],
   totalBeats: TOTAL_BEATS,
   getBeat: () => (demo.playing ? demoBeatNow() : demo.beat),
   isPlaying: () => demo.playing,

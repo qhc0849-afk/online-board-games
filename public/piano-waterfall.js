@@ -26,19 +26,18 @@ export const WF_RANGE = { lo: 21, hi: 108 };
 
 // 显示块长（Played 形态，分角色）：参考卷帘的块高是演奏门控，
 // 不是谱面时值的统一拉长——旋律八分约 0.85 拍，内声部/高 damp
-// 八分约 0.38 拍（尾声 113+ 稀疏段 0.26），同音重复 ostinato
-// （81 高 damp、82–88 顶声部和弦组、122–128 十六/三十二分）
+// 八分约 0.38 拍（尾声 105+ 稀疏段 0.26），同音重复 ostinato
+// （高潮/再现顶声部和弦组、尾声震音三十二分）
 // 是 0.07 拍细线（参考 2–4px，指法悬在线上方），左手四分重复
 // 和弦约 0.55 拍短块列，长音不变。旧版把所有 dur<1 拉到
 // 0.95–1.15 拍，八分比四分还长、同音裁剪后叠成粗虚线柱
-// （2027-01-02 三图对照根因；同日 356 拍后审计再细化分角色
-// 块长与指法锁定）。发声/gate 不受影响，键盘亮键仍按 gate。
+// （2027-01-02 三图对照根因）。发声/gate 不受影响，键盘亮键仍按 gate。
 export function displayDur(dur) {
   return dur < 1 ? Math.min(1.15, Math.max(0.95, dur * 2.2)) : dur;
 }
 
 export const WF_BLOCK_W = { white: 0.82, black: 0.50 }; // ×whiteW，照参考卷帘量测收窄
-export const WF_THIN_DUR = 0.07; // 356拍后审计：0.13→0.07，贴参考 2–4px 细线
+export const WF_THIN_DUR = 0.07; // 贴参考 2–4px 细线
 
 // 每拍像素：基准 ppb≈whiteW×3.3（钳 36–96，参考卷帘
 // ppb/whiteW≈3.5），再受 fallH 约束把一屏压到约 7.6–9.5 拍
@@ -60,29 +59,26 @@ export function fingerFontSize(whiteW) {
 }
 
 /* 分角色显示时值：返回 Map note -> { dur, thin, role }。
- * 判定顺序（先到先得，2027-01-02 356 拍后审计版）：
+ * 判定顺序（先到先得）：
  * 1. thin 0.07 拍：同手同音间距 ≤0.55、连续 run≥3、dur≤0.5 的
  *    重复 run，且（damp≥0.2 或 dur≤0.25 或同起音组≥2 音）。
- *    右手 run 整组判定——96 小节 65 单/双音交替、106 小节 87
- *    内/顶交替的同音块长跳变由此统一为细线；82–88 顶声部
- *    （damp=0 但在和弦组内）与 122–128 十六/三十二分
+ *    右手 run 整组判定——同音单/双音交替的块长跳变由此
+ *    统一为细线；高潮顶声部和弦组与尾声震音
  *    （dur≤0.25）全细线。左手逐音判定，且同起音组条款只在
- *    尾声前（bar<113）生效——113 左手重复和弦组 damp 低、
- *    dur0.5，保持 repeat-short 零细线（尾声稀疏形态），
- *    114 仅 dur0.25 的十六分本身细线。59–60 锚点无此 run，
- *    零细线不回归。
+ *    尾声前（bar<105）生效——尾声左手震音 dur0.125 本身细线，
+ *    右手长和弦保持柱块形态。
  * 2. repeat-short 0.42 拍：重复 run 不满足 thin 条件者——
  *    单音旋律重复（同起音组 1 音、damp<0.2、dur>0.25）与
  *    尾声左手重复和弦。
  * 3. repeat-chord 0.55 拍：左手 ≥3 音四分和弦、下一左手起音
- *    ≤1.05 拍（77–79 小节），或左手同音四分重复 run≥2，
+ *    ≤1.05 拍（高潮左手四分和弦），或左手同音四分重复 run≥2，
  *    呈短块列不粘连成长柱。
- * 4. 高 damp（≥0.45）内声部：八分 0.38 拍（74–94 内声部；
- *    bar≥113 尾声稀疏段 0.26）、四分 0.55、更长 ×0.75。
+ * 4. 高 damp（≥0.45）内声部：八分 0.38 拍（高潮/再现内声部；
+ *    bar≥105 尾声稀疏段 0.26）、四分 0.55、更长 ×0.75。
  * 5. 旋律（右手同起音组最高音）八分延长封顶 0.85 拍
  *    （旧 1.05）；装饰音（dur<0.4）≤同手下一音间距×0.9
  *    封顶，十六分/三连音/倚音不与下一音重叠；其余短音
- *    （内声部/左手伴奏）左 0.45/右 0.38，bar≥113 一律 0.26。
+ *    （内声部/左手伴奏）左 0.45/右 0.38，bar≥105 一律 0.26。
  * 6. 长音不变。 */
 export function classifyDisplayNotes(notes) {
   const list = notes || [];
@@ -155,10 +151,10 @@ export function classifyDisplayNotes(notes) {
   // thin / repeat-short 分流：右手 run 整组、左手逐音（见上注）
   const thinSet = new Set();
   const repeatShortSet = new Set();
-  // 尾声（bar>=113）稀疏重复和弦是分段柱块非细线（项目3卷帘形态），
+  // 尾声（bar>=105）右手长和弦是柱块非细线，
   // damp 条款只在尾声前生效；十六/三十二分（dur<=0.25）仍细线。
-  const thinQual = (n) => ((n.damp ?? 0) >= 0.2 && (n.bar ?? 0) < 113) || n.dur <= 0.25
-    || ((groupOf.get(hand(n) + '@' + n.start) || []).length >= 2 && (n.bar ?? 0) < 113);
+  const thinQual = (n) => ((n.damp ?? 0) >= 0.2 && (n.bar ?? 0) < 105) || n.dur <= 0.25
+    || ((groupOf.get(hand(n) + '@' + n.start) || []).length >= 2 && (n.bar ?? 0) < 105);
   for (const run of repeatRuns) {
     if (hand(run[0]) === 'right' && run.some(thinQual)) {
       run.forEach((n) => thinSet.add(n));
@@ -178,7 +174,7 @@ export function classifyDisplayNotes(notes) {
     } else if (repeatChord.has(n)) {
       dur = 0.55; role = 'repeat-chord';
     } else if (damp >= 0.45 && n.dur <= 0.5) {
-      dur = (n.bar ?? 0) >= 113 ? 0.26 : 0.38; role = 'inner-short';
+      dur = (n.bar ?? 0) >= 105 ? 0.26 : 0.38; role = 'inner-short';
     } else if (damp >= 0.45 && n.dur <= 1) {
       dur = 0.55; role = 'inner-short';
     } else if (damp >= 0.45) {
@@ -193,7 +189,7 @@ export function classifyDisplayNotes(notes) {
         const gap = (nextStart[hand(n)].get(n.start) ?? Infinity) - n.start;
         if (Number.isFinite(gap)) dur = Math.round(Math.min(dur, gap * 0.9) * 10000) / 10000;
       } else {
-        dur = (n.bar ?? 0) >= 113 ? 0.26 : hand(n) === 'left' ? 0.45 : 0.38;
+        dur = (n.bar ?? 0) >= 105 ? 0.26 : hand(n) === 'left' ? 0.45 : 0.38;
         role = 'accomp-short';
       }
     } else {
@@ -218,15 +214,11 @@ const handOf = (n) => (n.hand === 'L' || n.hand === 'left' ? 'L' : 'R');
  * （手尽量不动，重复音同指）；跨度更大（宽和弦）按音高次序把
  * 1–5 摊开。单音越出手位范围才移手，落在 1/5 指；乐句间隙
  * >1.5 拍的单音重新居中（3 指）。结果只是合理推算，UI 已标注。 */
-const FINGER_ANCHOR = { // 59–60 锚点按参考卷帘截图逐音校准
-  '59:1:63:R':2,'59:1.5:65:R':3,'59:2:63:R':2,'59:3:65:R':3,'59:3:46:L':2,
-  '60:0:54:R':1,'60:0:61:R':3,'60:0:65:R':5,'60:0:39:L':5,
-  '60:1:63:R':2,'60:1.5:65:R':3,'60:2:63:R':2,'60:2:51:L':3,
-};
+const FINGER_ANCHOR = {}; // 旧 songscription 59–60 锚点随换谱废弃，指法纯推算
 export function computeFingerings(notes) {
   const out = new Map();
   const anchorOf = (n, hand) => {
-    const off = n.bar >= 59 ? n.start - (296 + (n.bar - 59) * 4) : -1;
+    const off = -1;
     return FINGER_ANCHOR[`${n.bar}:${off}:${n.midi}:${hand}`];
   };
   for (const hand of ['L', 'R']) {
@@ -414,7 +406,7 @@ export function barBeatAt(barStartBeat, beat) {
   return { bar, beatInBar: b - start, beatsInBar };
 }
 
-// 项目 1/2/3 定位（beat 落在哪个拼接项目）。
+// 段落 1/2/3 定位（beat 落在哪个跳转段落）。
 export function projectAtBeat(projects, beat) {
   for (const p of projects) if (beat >= p.startBeat && beat < p.endBeat) return p;
   return beat < projects[0].startBeat ? projects[0] : projects[projects.length - 1];
@@ -595,7 +587,7 @@ export function createWaterfall(host, root) {
       ctx.fillText('1', cssW - 6, y - 3);
     }
 
-    // 项目 1→2→3 边界线（金色，带标记）
+    // 段落边界线（金色，带标记）
     ctx.font = 'bold 12px system-ui, sans-serif';
     ctx.textAlign = 'left';
     for (const p of host.projects) {
