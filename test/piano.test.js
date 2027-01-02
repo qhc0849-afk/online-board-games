@@ -114,7 +114,7 @@ test('validateMapping：越界/未知/冲突检出，合法映射为空', () => 
 test('SCORE 结构：129 小节（严格逐音转录版）、双手、排序、动机', async () => {
   assert.equal(SCORE.bars, 129);
   assert.equal(SCORE.totalBeats, 580, '引子 32 小节×6 拍 + 其余 97 小节×4 拍');
-  assert.equal(SCORE.notes.length, 2174, '第200拍后重读修正版音数（2187-13）');
+  assert.equal(SCORE.notes.length, 2184, '2027-01-02 全曲卷帘对照修正版音数');
   assert.match(SCORE.keySignature, /Bb minor/);
   assert.equal(SCORE.tempo, 100, '主题基准速度照谱面 ♩=100');
   assert.ok(SCORE.pedalEvents.length > 300, '演奏层踏板事件非空');
@@ -125,8 +125,8 @@ test('SCORE 结构：129 小节（严格逐音转录版）、双手、排序、�
   const notesHash = createHash('sha256')
     .update(JSON.stringify(SCORE.notes.map((n) => [n.midi, n.start, n.dur, n.hand, n.bar])))
     .digest('hex');
-  assert.equal(notesHash, 'e4c359c849d83e0259a9ec6698b66fce9eee4f7c6e14232835092fdbb78ea8f8',
-    '谱面音符与第200拍后修正版逐音一致');
+  assert.equal(notesHash, '3a1dcafcdcbd6b98cb1c2880c3a46fe995a33009ed55f11c118379813fbcea06',
+    '谱面音符与2027-01-02全曲对照修正版逐音一致');
 
   // 段落首尾相接覆盖全曲（小节与拍双定位一致）
   assert.equal(SCORE.sections[0].startBar, 1);
@@ -175,7 +175,8 @@ test('SCORE 结构：129 小节（严格逐音转录版）、双手、排序、�
   assert.deepEqual(last, [30, 42, 89, 94, 101]);
   // B/C 重读修正抽查：高潮顶音 Eb6/Bb6、宽 voicing 底音、低八度左手、C 段补漏删多
   const at = (bar, hand) => SCORE.notes.filter((n) => n.bar === bar && n.hand === hand).map((n) => n.midi);
-  assert.ok(at(105, 'R').includes(87) && at(108, 'R').includes(94), 'B47 顶 Eb6、B50 顶 Bb6');
+  assert.ok(at(105, 'R').includes(87) && at(108, 'R').includes(89) && !at(108, 'R').includes(94), 'B47 顶 Eb6、B50 谱面 Db6/F6 无 Bb6');
+  assert.deepEqual(at(59, 'R'), [63, 65, 63, 65], '项目2首小节谱面 Eb-F-Eb-F');
   assert.ok(at(90, 'R').includes(56) && at(102, 'R').includes(56), 'B32/44 右手底音 Ab3');
   assert.ok(at(89, 'L').includes(30) && at(90, 'L').includes(32), 'B31/32 左手低八度首音');
   assert.ok(at(125, 'R').includes(72) && at(127, 'R').includes(84), 'C13 补 C5、C15 补 C6');
@@ -245,9 +246,9 @@ test('follow 跟弹：对/错/和弦部分/完成/手过滤', () => {
   const real = createFollowState(SCORE.notes, 'R');
   assert.deepEqual(real.target, [89]);
   // 演奏层不改跟弹目标：组数与严格版一致
-  assert.equal(real.groups.length, 781, '右手跟弹组数（第200拍后修正）');
-  assert.equal(createFollowState(SCORE.notes, 'L').groups.length, 566, '左手跟弹组数（51/55 重击）');
-  assert.equal(createFollowState(SCORE.notes, 'both').groups.length, 929, '双手跟弹组数');
+  assert.equal(real.groups.length, 782, '右手跟弹组数（全曲对照修正）');
+  assert.equal(createFollowState(SCORE.notes, 'L').groups.length, 567, '左手跟弹组数（全曲对照修正）');
+  assert.equal(createFollowState(SCORE.notes, 'both').groups.length, 928, '双手跟弹组数');
 });
 
 test('noteParams 单调性与谐波结构', () => {
@@ -411,8 +412,8 @@ test('演奏层示范：总时长/谱面速度标记/timing rubato/力度分层/
   assert.ok(SCORE.notes.filter((n) => n.bar >= 59 && n.midi >= 94
     && !(n.bar === 108 && n.midi === 94))
     .every((n) => n.vel <= 0.12), 'B/C ≥94 音示范近乎不出声、谱面保留（108 Bb6 除外；128 随尾声抬至 0.11）');
-  assert.equal(SCORE.notes.find((n) => n.bar === 108 && n.midi === 94).vel, 0.6,
-    '全曲迭代：108 Bb6 顶声部恢复 E7 前 75% 至 0.60（E7 0.36 压过头）');
+  assert.ok(!SCORE.notes.some((n) => n.bar === 108 && n.midi === 94),
+    '全曲对照：108 谱面为 Db6/F6 类和弦，无 Bb6');
   /* 声部层（313 轮，63–111 小节）：66–79 顶音 ≥84 恢复为真
      旋律、80–104 顶音降到 pad/低音层下、105–111 双层；
      C 段 113–127 顶音压制与 A 段不回归 */
@@ -891,8 +892,8 @@ test('瀑布流键盘几何：音域覆盖全曲、C4 定位、黑白键排布',
   assert.ok(Math.min(...midis) >= WF_RANGE.lo && Math.max(...midis) <= WF_RANGE.hi,
     '全曲音高须落在瀑布流键盘音域内');
   const { whiteCount, whiteW, geom } = buildKeyGeometry(WF_RANGE.lo, WF_RANGE.hi, 1440);
-  assert.equal(whiteCount, 48);
-  assert.equal(whiteW, 30);
+  assert.equal(whiteCount, 52);
+  assert.ok(Math.abs(whiteW - 1440 / 52) < 1e-9);
   assert.equal(geom.size, WF_RANGE.hi - WF_RANGE.lo + 1);
   const c4 = geom.get(60);
   assert.equal(c4.black, false);
@@ -906,5 +907,5 @@ test('瀑布流键盘几何：音域覆盖全曲、C4 定位、黑白键排布',
   }
   // 窄屏几何等比缩小
   const small = buildKeyGeometry(WF_RANGE.lo, WF_RANGE.hi, 390);
-  assert.ok(Math.abs(small.whiteW - 390 / 48) < 1e-9);
+  assert.ok(Math.abs(small.whiteW - 390 / 52) < 1e-9);
 });

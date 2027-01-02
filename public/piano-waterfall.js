@@ -19,9 +19,17 @@
 const BLACK_PC = new Set([1, 3, 6, 8, 10]);
 export const isBlackKey = (midi) => BLACK_PC.has(((midi % 12) + 12) % 12);
 
-// 瀑布流键盘音域：覆盖全曲 29–101 并留边距，48 个白键整幅排布
-// （桌面白键约 30px，窄屏自动变窄、指法数字按块宽隐藏）。
-export const WF_RANGE = { lo: 24, hi: 105 };
+// 瀑布流键盘音域：完整 88 键 A0–C8（52 个白键），与参考卷帘
+// 一致——裁切音域会让同一音的横向位置整体偏移（2027-01-02 对照
+// 截图确认：他们 52 白键/21.2px，我们原 48 白键/35px）。
+export const WF_RANGE = { lo: 21, hi: 108 };
+
+// 显示块长（Played 形态）：参考卷帘短音块约 1–1.5 拍（手指保持+
+// 踏板延续），谱面 0.5 拍短音在卷帘里约为两倍长。显示时值 =
+// dur<1 时 min(1.5, dur*2.2)，长音不变；发声/gate 不受影响。
+export function displayDur(dur) {
+  return dur < 1 ? Math.min(1.5, dur * 2.2) : dur;
+}
 
 // 白键序（diatonic index）：黑键归到下方白键，指法手位按白键步进算。
 const PC_STEP = [0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6];
@@ -205,13 +213,14 @@ export function createWaterfall(host, root) {
 
   const fingers = computeFingerings(host.notes);
   const wfNotes = host.notes.map((n) => ({
-    midi: n.soundMidi ?? n.midi, // 音块/亮键与发声一致（演奏层音高）
+    midi: n.midi, // 音块按谱面音高（参考卷帘是谱面/转写音高，
+    // 演奏层 soundMidi 映射只影响发声，不挪块位）
     hand: n.hand,
     onset: n.start + (n.timing || 0), // 到达判定线 = 发声时刻
-    end: n.start + (n.timing || 0) + n.dur,
+    end: n.start + (n.timing || 0) + displayDur(n.dur),
     gateEnd: n.start + (n.timing || 0) + n.dur * (n.gate ?? 1),
     finger: fingers.get(n) || 0,
-    x: 0, w: 0, black: isBlackKey(n.soundMidi ?? n.midi),
+    x: 0, w: 0, black: isBlackKey(n.midi),
   }));
   const maxDur = Math.max(1, ...host.notes.map((n) => n.dur)) + 1;
   // 二分窗按 onset 排序（与 start 同序，timing 微偏移不跨组）
@@ -228,9 +237,10 @@ export function createWaterfall(host, root) {
     chord: 'rgba(255,255,255,0.92)',
     chordFuture: 'rgba(255,255,255,0.55)',
     project: 'rgba(232,189,106,0.85)',
-    right: '#35a7f5', rightBlack: '#2b93dd', rightActive: '#7cc9ff',
-    left: '#0eb57f', leftBlack: '#0a9c6e', leftActive: '#2ee6a8',
-    whiteKey: '#e8e8e8', whiteKeyEdge: '#9a9a9a',
+    // 白键音亮色 / 黑键音暗色（参考卷帘明暗差显著，旧版几乎同色）
+    right: '#35a7fa', rightBlack: '#205c8a', rightActive: '#7cc9ff',
+    left: '#00d69f', leftBlack: '#007657', leftActive: '#2ee6a8',
+    whiteKey: '#b9bdbb', whiteKeyEdge: '#7d8280',
     blackKey: '#111111', blackKeyEdge: '#000000',
     userKey: '#e8bd6a',
   };
@@ -262,8 +272,9 @@ export function createWaterfall(host, root) {
     for (const n of wfNotes) {
       const g = keyGeom.geom.get(n.midi);
       if (g) {
-        // 音块宽：白键音占键宽 82%，黑键音占黑键宽 92%（照截图块宽）
-        n.w = g.black ? g.w * 0.92 : g.w * 0.82;
+        // 音块宽：白键音约键宽 90%（19/21.2px）、黑键音约黑键宽
+        // 75%（12/16px），照参考卷帘实测
+        n.w = g.black ? g.w * 0.78 : g.w * 0.9;
         n.x = g.cx - n.w / 2;
       } else { n.w = 0; n.x = -100; }
     }
@@ -277,8 +288,9 @@ export function createWaterfall(host, root) {
     lastBeat = beat;
     const fallH = cssH - kbH;
     const judgeY = fallH;
-    // 每拍像素：桌面约 8 拍一屏（照截图块高比例），窄屏保底 52
-    const ppb = Math.max(52, Math.min(112, fallH / 8));
+    // 每拍像素：约 7.6 拍一屏（参考卷帘 38.5px/拍、瀑布区
+    // 291px ≈7.56 拍；旧版 8 拍接近但块高比例偏大）
+    const ppb = Math.max(44, Math.min(104, fallH / 7.6));
     const horizon = fallH / ppb + 0.5;
     const yOf = (b) => judgeY - (b - beat) * ppb;
 
@@ -297,25 +309,24 @@ export function createWaterfall(host, root) {
     }
     ctx.stroke();
 
-    // 横向拍/小节网格 + 右侧拍号（照截图右侧 1/2/3）
-    const firstBeatLine = Math.ceil(beat - 0.001);
+    // 横向网格：参考卷帘无拍线，只有小节/和弦线 + 右侧小节拍号
+    // （每小节一条线、右侧标 1）。旧版每拍一条线，观感密一倍。
     ctx.font = '11px system-ui, sans-serif';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'bottom';
-    for (let b = firstBeatLine; b <= beat + horizon; b++) {
+    for (let bar = 1; bar <= host.barStartBeat.length - 1; bar++) {
+      const b = host.barStartBeat[bar - 1];
+      if (b < beat - 0.001) continue;
+      if (b > beat + horizon) break;
       const y = yOf(b);
       if (y < -2 || y > judgeY + 2) continue;
-      const pos = barBeatAt(host.barStartBeat, Math.min(b, host.totalBeats));
-      const isBar = Math.abs(pos.beatInBar) < 1e-6 && b < host.totalBeats;
-      ctx.strokeStyle = isBar ? COL.gridBar : COL.gridBeat;
+      ctx.strokeStyle = COL.gridBar;
       ctx.beginPath();
       ctx.moveTo(0, Math.round(y) + 0.5);
       ctx.lineTo(cssW, Math.round(y) + 0.5);
       ctx.stroke();
-      if (b < host.totalBeats) {
-        ctx.fillStyle = COL.beatNum;
-        ctx.fillText(String(Math.floor(pos.beatInBar) + 1), cssW - 6, y - 3);
-      }
+      ctx.fillStyle = COL.beatNum;
+      ctx.fillText('1', cssW - 6, y - 3);
     }
 
     // 项目 1→2→3 边界线（金色，带标记）
@@ -331,7 +342,7 @@ export function createWaterfall(host, root) {
       ctx.lineTo(cssW, Math.round(y) + 0.5);
       ctx.stroke();
       ctx.fillStyle = COL.project;
-      ctx.fillText(host.t('wfProject', { n: p.id }), 10, y - 5);
+      ctx.fillText(host.t('wfProject', { n: p.id }), 110, y - 5);
     }
 
     // 左侧和弦标记：未来段随滚动上行（照截图 Ab7/Gb 在上），
@@ -382,11 +393,15 @@ export function createWaterfall(host, root) {
         ctx.fill();
         drawnNotes++;
         // 指法数字（块底内侧，照截图；块太窄/太矮时隐藏）
-        if (n.finger && n.w >= 11 && hgt >= 13) {
-          ctx.fillStyle = '#ffffff';
-          ctx.font = `bold ${Math.min(14, Math.round(n.w * 0.72))}px system-ui, sans-serif`;
+        if (n.finger && n.w >= 10 && hgt >= 13) {
+          ctx.font = `bold ${Math.min(15, Math.max(11, Math.round(n.w * 0.72)))}px system-ui, sans-serif`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'bottom';
+          // 白字黑描边（参考卷帘指法数字带描边，暗块上也清晰）
+          ctx.strokeStyle = 'rgba(0,0,0,0.65)';
+          ctx.lineWidth = 2.5;
+          ctx.strokeText(String(n.finger), n.x + n.w / 2, yBottom - 1.5);
+          ctx.fillStyle = '#ffffff';
           ctx.fillText(String(n.finger), n.x + n.w / 2, yBottom - 1.5);
         }
       }
@@ -409,8 +424,8 @@ export function createWaterfall(host, root) {
       if (g.black) continue;
       const hand = active.get(m);
       // 谱面亮键优先于用户按压色（示范音也进 activeNotes，不能盖掉手色）
-      ctx.fillStyle = hand === 'right' ? COL.right
-        : hand === 'left' ? COL.left
+      ctx.fillStyle = hand === 'right' ? COL.rightBlack
+        : hand === 'left' ? COL.leftBlack
         : userActive.has(m) ? COL.userKey
         : COL.whiteKey;
       ctx.fillRect(g.x, top, g.w, kbH);
