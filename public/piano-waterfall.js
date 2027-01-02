@@ -24,11 +24,147 @@ export const isBlackKey = (midi) => BLACK_PC.has(((midi % 12) + 12) % 12);
 // 截图确认：他们 52 白键/21.2px，我们原 48 白键/35px）。
 export const WF_RANGE = { lo: 21, hi: 108 };
 
-// 显示块长（Played 形态）：参考卷帘短音块约 1–1.5 拍（手指保持+
-// 踏板延续），谱面 0.5 拍短音在卷帘里约为两倍长。显示时值 =
-// dur<1 时 min(1.5, dur*2.2)，长音不变；发声/gate 不受影响。
+// 显示块长（Played 形态，分角色）：参考卷帘的块高是演奏门控，
+// 不是谱面时值的统一拉长——旋律短音约 1–1.2 拍，内声部/高 damp
+// 短音只有 0.22–0.3 拍，81 小节一类同音八分 ostinato 是
+// 0.13 拍细线（指法悬在线上方），左手四分重复和弦约 0.62 拍
+// 短块列，长音不变。旧版把所有 dur<1 拉到 0.95–1.15 拍，
+// 八分比四分还长、同音裁剪后叠成粗虚线柱（2027-01-02 三图
+// 对照根因）。发声/gate 不受影响，键盘亮键仍按 gate。
 export function displayDur(dur) {
   return dur < 1 ? Math.min(1.15, Math.max(0.95, dur * 2.2)) : dur;
+}
+
+export const WF_BLOCK_W = { white: 0.82, black: 0.50 }; // ×whiteW，照参考卷帘量测收窄
+export const WF_THIN_DUR = 0.13;
+
+// 每拍像素：基准 ppb≈whiteW×3.3（钳 36–96，参考卷帘
+// ppb/whiteW≈3.5），再受 fallH 约束把一屏压到约 7.6–9.5 拍
+// （分屏半宽旧版下限钳 40、一屏 17.6 拍 4.4 小节）。窄高屏
+// （手机）两者不可兼得时 ppb/whiteW 封顶 5，保块形不拉成
+// 细长条，一屏拍数让步。
+export function waterfallPpb(whiteW, fallH) {
+  let ppb = Math.max(36, Math.min(96, whiteW * 3.3));
+  if (fallH > 0) {
+    ppb = Math.min(Math.max(ppb, fallH / 9.5), fallH / 7.6);
+    ppb = Math.min(ppb, Math.max(36, whiteW * 5));
+  }
+  return Math.max(36, Math.min(96, ppb));
+}
+
+// 指法字号：约 11px 级（参考卷帘），不随块宽放大。
+export function fingerFontSize(whiteW) {
+  return Math.round(Math.max(10, Math.min(12, whiteW * 0.55)));
+}
+
+/* 分角色显示时值：返回 Map note -> { dur, thin, role }。
+ * 判定顺序（先到先得）：
+ * 1. thin：同手同音间距 ≤0.55、连续 run≥3、dur≤0.5 且
+ *    damp≥0.2（门控短）→ 0.13 拍细线。81 小节 40 音全中，
+ *    59–60 锚点 0 中（单测锁定）。damp<0.2 的同型重复
+ *    （高潮/尾声顶声部，gate 长）不压成细线，走 repeat-short。
+ * 2. repeat-short：同型重复但门控长 → 0.42 拍短块。
+ * 3. repeat-chord：左手 ≥3 音四分和弦、下一左手起音 ≤1.05 拍
+ *    （77–79 小节），或左手同音四分重复 run≥2 → 0.62 拍，
+ *    呈短块列不粘连成长柱。
+ * 4. 高 damp（≥0.45）内声部：八分 0.26、四分 0.55、
+ *    更长 ×0.75。
+ * 5. 旋律（右手同起音组最高音）短音延长到 0.95–1.2 拍；
+ *    其余短音（内声部/左手伴奏）0.38–0.45 拍。
+ * 6. 长音不变。 */
+export function classifyDisplayNotes(notes) {
+  const list = notes || [];
+  const hand = (n) => (n.hand === 'L' || n.hand === 'left' ? 'left' : 'right');
+  const groupOf = new Map(); // hand@start -> 同起音组
+  for (const n of list) {
+    const k = hand(n) + '@' + n.start;
+    if (!groupOf.has(k)) groupOf.set(k, []);
+    groupOf.get(k).push(n);
+  }
+  const leftStarts = [...new Set(list.filter((n) => hand(n) === 'left').map((n) => n.start))]
+    .sort((a, b) => a - b);
+  const nextLeft = new Map(leftStarts.map((s, i) => [s, leftStarts[i + 1]]));
+
+  const repeatRun = new Set();
+  const repeatChord = new Set();
+  const byPitch = new Map();
+  for (const n of list) {
+    const k = hand(n) + ':' + n.midi;
+    if (!byPitch.has(k)) byPitch.set(k, []);
+    byPitch.get(k).push(n);
+  }
+  for (const arr of byPitch.values()) {
+    const sorted = [...arr].sort((a, b) => a.start - b.start);
+    let run = [sorted[0]];
+    const flush = (set, minRun, ok) => {
+      if (run.length >= minRun && run.every(ok)) run.forEach((n) => set.add(n));
+    };
+    for (let i = 1; i <= sorted.length; i++) {
+      const prev = sorted[i - 1];
+      const cur = sorted[i];
+      const gap = cur ? cur.start - prev.start : Infinity;
+      if (cur && gap <= 0.55 && cur.dur <= 0.5 && prev.dur <= 0.5) {
+        run.push(cur);
+      } else {
+        flush(repeatRun, 3, () => true);
+        run = cur ? [cur] : [];
+      }
+    }
+    // 左手同音四分重复（80 小节一类，run≥2 且在和弦组内）
+    run = [sorted[0]];
+    const chordOk = (n) => hand(n) === 'left' && n.dur >= 0.9 && n.dur <= 1.1
+      && (groupOf.get('left@' + n.start) || []).length >= 2;
+    for (let i = 1; i <= sorted.length; i++) {
+      const prev = sorted[i - 1];
+      const cur = sorted[i];
+      const gap = cur ? cur.start - prev.start : Infinity;
+      if (cur && gap >= 0.9 && gap <= 1.1 && chordOk(cur) && chordOk(prev)) {
+        run.push(cur);
+      } else {
+        flush(repeatChord, 2, chordOk);
+        run = cur ? [cur] : [];
+      }
+    }
+  }
+  for (const n of list) {
+    if (hand(n) !== 'left' || n.dur < 0.9 || n.dur > 1.1) continue;
+    const g = groupOf.get('left@' + n.start) || [];
+    const gap = (nextLeft.get(n.start) ?? Infinity) - n.start;
+    if (g.length >= 3 && gap <= 1.05) repeatChord.add(n);
+  }
+
+  const out = new Map();
+  for (const n of list) {
+    const damp = n.damp ?? 0;
+    let dur; let role; let thin = false;
+    if (repeatRun.has(n) && damp >= 0.2) {
+      dur = WF_THIN_DUR; role = 'thin'; thin = true;
+    } else if (repeatRun.has(n)) {
+      dur = 0.42; role = 'repeat-short';
+    } else if (repeatChord.has(n)) {
+      dur = 0.62; role = 'repeat-chord';
+    } else if (damp >= 0.45 && n.dur <= 0.5) {
+      dur = 0.26; role = 'inner-short';
+    } else if (damp >= 0.45 && n.dur <= 1) {
+      dur = 0.55; role = 'inner-short';
+    } else if (damp >= 0.45) {
+      dur = Math.max(0.8, n.dur * 0.75); role = 'inner-long';
+    } else if (n.dur < 1) {
+      const g = groupOf.get(hand(n) + '@' + n.start) || [n];
+      const isTop = hand(n) === 'right' && n.midi === Math.max(...g.map((x) => x.midi));
+      if (isTop && n.dur >= 0.4) {
+        dur = Math.min(1.2, Math.max(0.95, n.dur * 2.1)); role = 'melody';
+      } else if (isTop) {
+        dur = Math.min(0.6, Math.max(0.3, n.dur * 1.6)); role = 'ornament';
+      } else {
+        dur = hand(n) === 'left' ? 0.45 : 0.38; role = 'accomp-short';
+      }
+    } else {
+      dur = n.dur; role = 'long';
+    }
+    out.set(n, { dur, thin, role });
+  }
+  return out;
 }
 
 // 白键序（diatonic index）：黑键归到下方白键，指法手位按白键步进算。
@@ -221,25 +357,25 @@ export function createWaterfall(host, root) {
   const performBtn = $('#wf-perform');
 
   const fingers = computeFingerings(host.notes);
-  const wfNotes = host.notes.map((n) => ({
-    midi: n.midi, // 音块按谱面音高（参考卷帘是谱面/转写音高，
-    // 演奏层 soundMidi 映射只影响发声，不挪块位）
-    hand: n.hand,
-    onset: n.start + (n.timing || 0), // 到达判定线 = 发声时刻
-    end: n.start + (n.timing || 0) + displayDur(n.dur),
-    gateEnd: n.start + (n.timing || 0) + n.dur * (n.gate ?? 1),
-    finger: fingers.get(n) || 0,
-    x: 0, w: 0, black: isBlackKey(n.midi),
-  }));
-  { // 同音叠置留黑缝（参考卷帘上下块间恒有1–2px缝，不粘连）
-    const lastByKey = new Map();
-    for (const n of [...wfNotes].sort((a,b)=>a.onset-b.onset)) {
-      const k = n.hand + n.midi; const prev = lastByKey.get(k);
-      if (prev && prev.end > n.onset - 0.04) prev.end = Math.max(prev.onset + 0.2, n.onset - 0.04);
-      lastByKey.set(k, n);
-    }
-  }
-  const maxDur = Math.max(1, ...host.notes.map((n) => n.dur)) + 1;
+  const display = classifyDisplayNotes(host.notes);
+  const wfNotes = host.notes.map((n) => {
+    const d = display.get(n) || { dur: displayDur(n.dur), thin: false };
+    return {
+      midi: n.midi, // 音块按谱面音高（参考卷帘是谱面/转写音高，
+      // 演奏层 soundMidi 映射只影响发声，不挪块位）
+      hand: n.hand,
+      onset: n.start + (n.timing || 0), // 到达判定线 = 发声时刻
+      end: n.start + (n.timing || 0) + d.dur,
+      gateEnd: n.start + (n.timing || 0) + n.dur * (n.gate ?? 1),
+      thin: d.thin,
+      finger: fingers.get(n) || 0,
+      x: 0, w: 0, black: isBlackKey(n.midi),
+    };
+  });
+  // 不再同音裁剪：旋律重复音的长块与下一同音块叠置成带指法
+  // 分段的长柱（照参考卷帘），裁剪正是旧版 0.46 拍粗虚线柱
+  // 的成因；细线/内声部短块本身不叠置。
+  const maxDur = Math.max(1, ...wfNotes.map((n) => Math.max(n.end, n.gateEnd) - n.onset)) + 0.5;
   // 二分窗按 onset 排序（与 start 同序，timing 微偏移不跨组）
   const byOnset = [...wfNotes].sort((a, b) => a.onset - b.onset);
   const onsetProxy = byOnset.map((n) => ({ start: n.onset }));
@@ -273,6 +409,7 @@ export function createWaterfall(host, root) {
   let lastPlayState = null;
   let frameTimes = []; // 近帧时间戳，debug fps
   let drawnNotes = 0;
+  let lastPpb = 0;
   let lastBeat = 0;
 
   function resize() {
@@ -289,9 +426,9 @@ export function createWaterfall(host, root) {
     for (const n of wfNotes) {
       const g = keyGeom.geom.get(n.midi);
       if (g) {
-        // 音块宽：白键音约键宽 90%（19/21.2px）、黑键音约黑键宽
-        // 75%（12/16px），照参考卷帘实测
-        n.w = g.black ? keyGeom.whiteW * 0.60 : keyGeom.whiteW * 0.97;
+        // 音块宽：白键音 0.82×whiteW、黑键音 0.50×whiteW
+        // （旧 0.97/0.60 绝对像素比参考大 1.5 倍）
+        n.w = keyGeom.whiteW * (g.black ? WF_BLOCK_W.black : WF_BLOCK_W.white);
         n.x = g.cx - n.w / 2;
       } else { n.w = 0; n.x = -100; }
     }
@@ -305,9 +442,11 @@ export function createWaterfall(host, root) {
     lastBeat = beat;
     const fallH = cssH - kbH;
     const judgeY = fallH;
-    // 每拍像素：约 7.6 拍一屏（参考卷帘 38.5px/拍、瀑布区
-    // 291px ≈7.56 拍；旧版 8 拍接近但块高比例偏大）
-    const ppb = Math.max(40, Math.min(62, keyGeom.whiteW * 2.05)); // 块形比例对齐参考（旧7.6拍/屏纵向拉长75%）
+    // 每拍像素：ppb≈whiteW×3.3 + fallH 约束一屏 7.6–9.5 拍
+    // （旧 max(40,min(62,whiteW×2.05)) 分屏被下限钳住，
+    // 一屏 17.6 拍 4.4 小节，块形比例与参考对不上）
+    const ppb = waterfallPpb(keyGeom.whiteW, fallH);
+    lastPpb = ppb;
     const horizon = fallH / ppb + 0.5;
     const yOf = (b) => judgeY - (b - beat) * ppb;
 
@@ -404,34 +543,41 @@ export function createWaterfall(host, root) {
       if (hand !== 'both' && hand !== passHand) continue;
       for (let i = lo; i < hi; i++) {
         const n = byOnset[i];
-        if (n.hand !== passHand || n.end <= beat || n.w <= 0) continue;
+        // 过滤用 max(end, gateEnd)：显示块短于 gate 时键盘亮键
+        // 仍保持 gate 时长，不随块消失
+        if (n.hand !== passHand || Math.max(n.end, n.gateEnd) <= beat || n.w <= 0) continue;
+        const isActive = beat >= n.onset && beat < n.gateEnd;
+        if (isActive) active.set(n.midi, n.hand);
+        if (n.end <= beat) continue; // 块已过判定线，只留亮键
         const yBottom = Math.min(judgeY, yOf(n.onset));
         const yTop = yOf(n.end);
         if (yTop >= judgeY) continue;
-        const isActive = beat >= n.onset && beat < n.gateEnd;
-        if (isActive) active.set(n.midi, n.hand);
-        const hgt = Math.max(3, yBottom - Math.max(0, yTop));
+        const hgt = Math.max(n.thin ? 2 : 3, yBottom - Math.max(0, yTop));
         const y = yBottom - hgt;
         ctx.fillStyle = n.hand === 'right'
           ? (isActive ? COL.rightActive : n.black ? COL.rightBlack : COL.right)
           : (isActive ? COL.leftActive : n.black ? COL.leftBlack : COL.left);
-        const r = Math.min(6, Math.max(3, keyGeom.whiteW * 0.19), n.w / 2, hgt / 2);
+        const r = n.thin ? Math.min(2, hgt / 2)
+          : Math.min(6, Math.max(3, keyGeom.whiteW * 0.19), n.w / 2, hgt / 2);
         ctx.beginPath();
         if (ctx.roundRect) ctx.roundRect(n.x, y, n.w, hgt, r);
         else ctx.rect(n.x, y, n.w, hgt);
         ctx.fill();
         drawnNotes++;
-        // 指法数字（块底内侧，照截图；块太窄/太矮时隐藏）
-        if (n.finger && n.w >= 10 && hgt >= 13) {
-          const fs = Math.round(n.w * 0.85); ctx.font = `bold ${fs}px system-ui, sans-serif`;
+        // 指法数字约 11px：普通块在块底内侧，细线悬在线条上方
+        // （照参考卷帘 81 小节）；块太窄时仍画，数字可宽于块
+        if (n.finger && n.w >= 7 && (n.thin || hgt >= 12)) {
+          const fs = fingerFontSize(keyGeom.whiteW);
+          ctx.font = `bold ${fs}px system-ui, sans-serif`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'bottom';
+          const fy = n.thin ? y - 2 : yBottom - 3;
           // 白字黑描边（参考卷帘指法数字带描边，暗块上也清晰）
           ctx.strokeStyle = 'rgba(0,0,0,0.65)';
           ctx.lineWidth = fs * 0.22;
-          ctx.strokeText(String(n.finger), n.x + n.w / 2, yBottom - keyGeom.whiteW * 0.20);
+          ctx.strokeText(String(n.finger), n.x + n.w / 2, fy);
           ctx.fillStyle = '#ffffff';
-          ctx.fillText(String(n.finger), n.x + n.w / 2, yBottom - keyGeom.whiteW * 0.20);
+          ctx.fillText(String(n.finger), n.x + n.w / 2, fy);
         }
       }
     }
@@ -651,6 +797,8 @@ export function createWaterfall(host, root) {
       return {
         open, beat: lastBeat, playing: host.isPlaying(),
         hand: host.getHand(), drawnNotes,
+        ppb: Math.round(lastPpb * 10) / 10,
+        beatsPerScreen: lastPpb ? Math.round(((cssH - kbH) / lastPpb) * 10) / 10 : 0,
         fps: recent.length,
         bar: pos.bar, beatInBar: Math.floor(pos.beatInBar) + 1,
         project: projectAtBeat(host.projects, lastBeat).id,

@@ -14,6 +14,7 @@ import {
   WF_RANGE, diaIndex, computeFingerings, visibleRange,
   chordIndexAtBeat, chordAtBeat, barBeatAt, projectAtBeat,
   prettyChord, buildKeyGeometry, isBlackKey,
+  classifyDisplayNotes, waterfallPpb, fingerFontSize, WF_BLOCK_W, WF_THIN_DUR,
 } from '../public/piano-waterfall.js';
 
 test('midiToName / nameToMidi 往返（含升降号拼写）', () => {
@@ -114,7 +115,7 @@ test('validateMapping：越界/未知/冲突检出，合法映射为空', () => 
 test('SCORE 结构：129 小节（严格逐音转录版）、双手、排序、动机', async () => {
   assert.equal(SCORE.bars, 129);
   assert.equal(SCORE.totalBeats, 580, '引子 32 小节×6 拍 + 其余 97 小节×4 拍');
-  assert.equal(SCORE.notes.length, 2202, '2027-01-02 项目2一一对应修正版音数');
+  assert.equal(SCORE.notes.length, 2205, '2027-01-02 65–112 审计补修版音数（2202+71补3音）');
   assert.match(SCORE.keySignature, /Bb minor/);
   assert.equal(SCORE.tempo, 100, '主题基准速度照谱面 ♩=100');
   assert.ok(SCORE.pedalEvents.length > 300, '演奏层踏板事件非空');
@@ -125,8 +126,8 @@ test('SCORE 结构：129 小节（严格逐音转录版）、双手、排序、�
   const notesHash = createHash('sha256')
     .update(JSON.stringify(SCORE.notes.map((n) => [n.midi, n.start, n.dur, n.hand, n.bar])))
     .digest('hex');
-  assert.equal(notesHash, '65c3679cc42afa0f89c24573820e64fc11ddc801f486df44f70f41ce0eb4f1ea',
-    '谱面音符与2027-01-02全曲对照修正版逐音一致');
+  assert.equal(notesHash, '86c2675352e72dacc2bfb4d56f0ce617b0c6245a426ce0058d3819c6dfed3950',
+    '谱面音符与2027-01-02 65–112审计补修版逐音一致');
 
   // 段落首尾相接覆盖全曲（小节与拍双定位一致）
   assert.equal(SCORE.sections[0].startBar, 1);
@@ -195,6 +196,28 @@ test('SCORE 结构：129 小节（严格逐音转录版）、双手、排序、�
   '51 左手 Db4 琶音 + @2 重击');
   assert.ok(!SCORE.notes.some((n) => n.bar === 38 && n.midi === 60), '38 删多编 C4');
   assert.ok(!SCORE.notes.some((n) => n.bar === 58 && n.midi === 65), '58 删多编 F4');
+  // 2027-01-02 65–112 逐小节审计补修抽查（高置信三处）：
+  // 71 右手三和弦内音、75@1.5 模板复制错、80@3 全错音高；
+  // 77/78 四分重复与 81 八分重复为实写不删（音数锁定）
+  const rhAtBeat = (st) => SCORE.notes.filter((n) => n.hand === 'R' && n.start === st);
+  assert.deepEqual(rhAtBeat(344).map((n) => n.midi), [77, 82, 87], '71@0 三和弦含内音77');
+  assert.deepEqual(rhAtBeat(344.5).map((n) => n.midi), [80, 84, 89], '71@0.5 三和弦含内音80');
+  assert.deepEqual(rhAtBeat(345).map((n) => n.midi), [77, 82, 87], '71@1 三和弦含内音77');
+  assert.deepEqual(rhAtBeat(361.5).map((n) => n.midi), [65, 70], '75@1.5 应65/70非70/75');
+  assert.deepEqual(rhAtBeat(383).map((n) => n.midi), [54, 58, 63], '80@3 应54/58/63非61/65/70');
+  assert.ok(rhAtBeat(344).every((n) => n.dur === 0.5)
+    && rhAtBeat(361.5).every((n) => n.dur === 0.5)
+    && rhAtBeat(383).every((n) => n.dur === 0.5), '补修音 dur 均 0.5');
+  // 演奏层随新声部：71 补音 vel 与同柱内声部相等、gate/damp 同内声部；
+  // 75@1.5 65 内声部退后半制音、70 顶声部立住近连
+  assert.equal(rhAtBeat(344)[0].vel, rhAtBeat(344)[1].vel, '71补音77 vel随同柱内声部82');
+  assert.equal(rhAtBeat(344.5)[0].vel, rhAtBeat(344.5)[1].vel, '71补音80 vel随同柱内声部84');
+  const [inner65, top70] = rhAtBeat(361.5);
+  assert.ok(inner65.vel < top70.vel && inner65.gate < top70.gate
+    && inner65.damp > top70.damp, '75@1.5 65内/70顶 vel/gate/damp 分层');
+  assert.equal(SCORE.notes.filter((n) => n.bar === 77).length, 18, '77 四分重复实写保留');
+  assert.equal(SCORE.notes.filter((n) => n.bar === 78).length, 24, '78 四分重复实写保留');
+  assert.equal(SCORE.notes.filter((n) => n.bar === 81).length, 40, '81 八分重复实写保留');
 });
 
 test('follow 跟弹：对/错/和弦部分/完成/手过滤', () => {
@@ -246,9 +269,15 @@ test('follow 跟弹：对/错/和弦部分/完成/手过滤', () => {
   const real = createFollowState(SCORE.notes, 'R');
   assert.deepEqual(real.target, [89]);
   // 演奏层不改跟弹目标：组数与严格版一致
-  assert.equal(real.groups.length, 779, '右手跟弹组数（全曲对照修正）');
+  assert.equal(real.groups.length, 779, '右手跟弹组数（审计补音同起音不增组）');
   assert.equal(createFollowState(SCORE.notes, 'L').groups.length, 572, '左手跟弹组数（全曲对照修正）');
   assert.equal(createFollowState(SCORE.notes, 'both').groups.length, 926, '双手跟弹组数');
+  // 跟弹目标随审计补修同步（71补内音、75/80改音高）
+  const groupAt = (st) => real.groups.find((g) => g.start === st).midis;
+  assert.deepEqual(groupAt(344), [77, 82, 87], '跟弹71@0含补音77');
+  assert.deepEqual(groupAt(344.5), [80, 84, 89], '跟弹71@0.5含补音80');
+  assert.deepEqual(groupAt(361.5), [65, 70], '跟弹75@1.5为65/70');
+  assert.deepEqual(groupAt(383), [54, 58, 63], '跟弹80@3为54/58/63');
 });
 
 test('noteParams 单调性与谐波结构', () => {
@@ -908,4 +937,40 @@ test('瀑布流键盘几何：音域覆盖全曲、C4 定位、黑白键排布',
   // 窄屏几何等比缩小
   const small = buildKeyGeometry(WF_RANGE.lo, WF_RANGE.hi, 390);
   assert.ok(Math.abs(small.whiteW - 390 / 52) < 1e-9);
+
+  // ppb 比例：ppb≈whiteW×3.3 + fallH 约束一屏 7.6–9.5 拍
+  // 分屏半宽 808px（用户三图几何）：旧版一屏 17.6 拍 4.4 小节
+  const splitPpb = waterfallPpb(808 / 52, 704);
+  assert.ok(704 / splitPpb >= 7.6 && 704 / splitPpb <= 9.5, `分屏一屏 ${704 / splitPpb} 拍`);
+  assert.ok(splitPpb > 40, '分屏不再被旧下限 40 钳住');
+  const fullPpb = waterfallPpb(1440 / 52, 760);
+  assert.ok(Math.abs(fullPpb / (1440 / 52) - 3.3) < 0.01, '全屏 ppb/whiteW≈3.3');
+  assert.ok(760 / fullPpb >= 7.6 && 760 / fullPpb <= 9.5);
+  assert.equal(waterfallPpb(530 / 52, 296), 36, '参考面板几何 ppb 钳下限 36');
+  assert.ok(waterfallPpb(390 / 52, 680) <= (390 / 52) * 5 + 0.01, '窄高屏 ppb/whiteW 封顶 5 保块形');
+  assert.deepEqual(WF_BLOCK_W, { white: 0.82, black: 0.50 });
+  assert.ok(fingerFontSize(808 / 52) >= 10 && fingerFontSize(1440 / 52) <= 12, '指法约 11px 级');
+
+  // 分角色显示时值（2027-01-02 三图对照）
+  const wfNotes = SCORE.notes.map((n) => ({ ...n, hand: n.hand === 'L' ? 'left' : 'right' }));
+  const disp = classifyDisplayNotes(wfNotes);
+  const inBar = (b) => wfNotes.filter((n) => n.bar === b);
+  assert.ok(inBar(81).every((n) => disp.get(n).thin && disp.get(n).dur === WF_THIN_DUR),
+    '81 小节 40 音全细线 0.13 拍');
+  assert.equal([...inBar(59), ...inBar(60)].filter((n) => disp.get(n).thin).length, 0,
+    '59–60 锚点零细线不回归');
+  const at = (bar, off, hand, midi) => wfNotes.find((n) => n.bar === bar
+    && Math.abs(n.start - SCORE.barStartBeat[bar - 1] - off) < 1e-6
+    && n.hand === hand && n.midi === midi);
+  assert.equal(disp.get(at(75, 0, 'right', 70)).dur, 0.26, '75 内声部高 damp 缩短');
+  assert.equal(disp.get(at(75, 0, 'right', 75)).dur, 1.05, '75 旋律短音延长');
+  assert.equal(disp.get(at(75, 0, 'left', 46)).dur, 1, '75 左手稀疏长音不变');
+  for (const b of [77, 78, 79]) {
+    assert.ok(inBar(b).filter((n) => n.hand === 'left')
+      .every((n) => disp.get(n).dur === 0.62 && disp.get(n).role === 'repeat-chord'),
+    `${b} 左手四分重复和弦短块列 0.62 拍`);
+  }
+  assert.equal(disp.get(at(82, 0, 'right', 61)).dur, 0.42, '高潮顶声部重复短块不压细线');
+  assert.ok(disp.get(at(82, 0, 'right', 58)).thin, '高潮内声部高 damp 细线');
+  assert.equal(inBar(113).filter((n) => disp.get(n).thin).length, 0, '尾声门控长不细线');
 });
