@@ -9,8 +9,8 @@
 import {
   KEY_LAYOUT, PRESETS, SCORE, midiToName, nameToMidi,
   createFollowState, followAdvance,
-} from './piano-score.js?v=20270102a';
-import { createPianoAudio } from './piano-audio.js?v=20270102a';
+} from './piano-score.js?v=20270102b';
+import { createPianoAudio } from './piano-audio.js?v=20270102b';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];

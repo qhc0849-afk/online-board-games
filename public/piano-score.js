@@ -2755,6 +2755,27 @@ const SECTIONS = [
  *     ≥84 的内声部音 +0.12；80–104 不动；105–111 顶声部
  *     vel×0.45、内声部 +0.12（82 层成主导）。范围外逐音
  *     不变；踏板/gate/damp/timing 不回归。
+ * 2027-01-02 全曲认真迭代（用户「照网站乐谱/演奏认真改、
+ * 自己听几遍毫无违和感」；离线采样等价渲染全曲 vs 原曲逐段
+ * 量化 5 轮变体选优，底稿 proactivity/20270102-piano-full-iter/；
+ * 谱面音符/跟弹/200 拍前逐音冻结、踏板事件不变）：
+ *  13. 基线违和排序高潮<桥<高八度<尾声<骨架<主题<引子，主因
+ *     力度弧太扁（安静段 RMS 高出录音 +2~+4dB、高潮/尾声偏
+ *     低）+ 声部层逐段错位。修正（演奏层 vel/gate/damp/
+ *     timing）：主题旋律 ×1.18、其余 ×0.88 立主导线；桥 63–64
+ *     顶再 ×0.6（还原谱面音高实测更差、保留降四度发声）、
+ *     59–64 更延音（damp×0.4/gate+0.08）；高八度 65–72 顶恢
+ *     复至 E7 前 80%、73–79 顶还原、非旋律 ×0.82 瘦身；
+ *     高潮旋律 ×1.55 封顶 0.80、内右 ×1.18、低音 ×0.88（旧
+ *     顶 0.40–0.50 主导差 −3 半音、重心 −4.2，抬回录音层）；
+ *     骨架顶恢复 E7 前 75%、内右 −0.06；尾声整体 ×1.15 更
+ *     连（damp 减半）、121–128 再 ×1.3 且 damp=0 融合 pad
+ *     层、113–120 旋律 ×0.85（旧 vel 0.85–0.95 主导高于录
+ *     音）；段落力度弧再拉开（桥 ×0.88/高八度 ×0.9/高潮
+ *     ×1.05/尾声 ×1.05）；35–112 非旋律 damp+0.15/gate−0.05
+ *     加深停连谷值；65–81/105–112/121–128 rubato ×1.5。
+ *     回滚项：桥还原音高、82–88 旋律升八度、尾声抬顶、整体
+ *     rubato 增减、tempo 改动均实测变差未保留。
  * 全部由音符数据确定性生成，无随机数。 */
 
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
@@ -3344,6 +3365,67 @@ function buildScore() {
         }
         n.gate = roundTo(clamp(gate, 0.4, 1.05), 3);
         n.damp = roundTo(clamp(damp, 0, 0.75), 3);
+      }
+
+      /* ---- 全曲迭代层（见演奏层注释 13；只动 35 小节起
+         vel/gate/damp/timing，谱面音符/跟弹/踏板/200 拍前
+         逐音不变；顺序与离线变体选优一致） ---- */
+      if (n.bar >= 35 && n.bar <= 128) {
+        const capV = (x, hi = 0.95) => clamp(x, 0.05, hi);
+        if (n.bar <= 58) { // 主题：旋律立、伴奏退
+          n.vel = capV(n.vel * (role === 'melody' ? 1.18 : 0.88));
+        }
+        if (n.bar >= 63 && n.bar <= 64 && n.hand === 'R' && n.midi > 68) {
+          n.vel = capV(n.vel * 0.6); // 桥顶再退（降四度发声保留）
+        }
+        if (n.bar >= 65 && n.bar <= 81) { // 高八度：顶恢复、织体瘦身
+          if (role === 'melody' && n.bar <= 72) n.vel = capV(n.vel / 0.45 * 0.8);
+          else if (role === 'melody' && n.bar <= 79) n.vel = capV(n.vel / 0.85);
+          else n.vel = capV(n.vel * 0.82);
+        }
+        if (n.bar >= 82 && n.bar <= 104) { // 高潮：旋律抬回录音层
+          if (role === 'melody') n.vel = capV(n.vel * 1.55, 0.80);
+          else if (role === 'innerR') n.vel = capV(n.vel * 1.18, 0.85);
+          else if (role === 'innerL') n.vel = capV(n.vel * 1.05);
+          else n.vel = capV(n.vel * 0.88);
+        }
+        if (n.bar >= 105 && n.bar <= 111) { // 骨架：顶恢复 75%
+          if (role === 'melody') n.vel = capV(n.vel / 0.45 * 0.75);
+          else if (role === 'innerR') n.vel = capV(n.vel - 0.06);
+        }
+        if (n.bar >= 113) { // 尾声：更响更连
+          n.vel = capV(n.vel * 1.15);
+          n.damp = roundTo(n.damp * 0.5, 3);
+          n.gate = roundTo(Math.min(1.05, n.gate + 0.06), 3);
+        }
+        // 段落力度弧拉开（安静段退、高潮/尾声进）
+        const dyn = n.bar >= 59 && n.bar <= 64 ? 0.88
+          : n.bar >= 65 && n.bar <= 81 ? 0.9
+            : n.bar >= 82 && n.bar <= 104 ? 1.05
+              : n.bar >= 113 ? 1.05 : 1;
+        if (dyn !== 1) n.vel = capV(n.vel * dyn);
+        if (n.bar <= 112 && role !== 'melody') { // 停连谷值加深
+          n.damp = roundTo(Math.min(0.75, n.damp + 0.15), 3);
+          n.gate = roundTo(Math.max(0.4, n.gate - 0.05), 3);
+        }
+        if (n.bar >= 59 && n.bar <= 64) { // 桥段延音融合
+          n.damp = roundTo(n.damp * 0.4, 3);
+          n.gate = roundTo(Math.min(1.05, n.gate + 0.08), 3);
+          n.vel = capV(n.vel * 0.92);
+        }
+        if (n.bar >= 121) { // 尾声后段 pad 融合：响且不断
+          n.vel = capV(n.vel * 1.3);
+          n.damp = 0;
+          n.gate = roundTo(Math.min(1.05, n.gate + 0.05), 3);
+        }
+        if (n.bar >= 113 && n.bar <= 120 && role === 'melody' && n.midi < 84) {
+          n.vel = capV(n.vel * 0.85); // 尾声前段旋律旧过响
+        }
+        n.vel = roundTo(n.vel, 3);
+        if ((n.bar >= 65 && n.bar <= 81) || (n.bar >= 105 && n.bar <= 112)
+          || (n.bar >= 121 && n.bar <= 128)) {
+          n.timing = roundTo(n.timing * 1.5, 4); // 选择性 rubato 加深
+        }
       }
     }
     for (const n of group) {
